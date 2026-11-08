@@ -1,0 +1,121 @@
+import asyncio
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from test_lifecycle_contract import poll
+
+from hostbox.api.app import create_app
+from hostbox.daemon import FAKE_TEMPLATE, host_from
+from hostbox.domain.capabilities import Capabilities
+from hostbox.runtime.base import RuntimeUnavailable
+from hostbox.runtime.fake import FakeRuntime
+from hostbox.store.store import Store
+
+TOKEN = {"Authorization": "Bearer hbo_t", "Host": "127.0.0.1:8817"}
+CREATE = {"desiredState": "stopped", "persistentDiskGiB": 1}
+
+
+def key(name):
+    return TOKEN | {"Idempotency-Key": name}
+
+
+@pytest.fixture
+def served(tmp_path):
+    store = Store(tmp_path / "hostbox.sqlite3")
+    caps = Capabilities(False, False, False, False, 0)
+    runtime = FakeRuntime(caps, store.meta.install_id, templates=(FAKE_TEMPLATE,))
+    host = host_from({"limits": {"disk_budget_gib": 1}})
+    with TestClient(create_app(store, runtime, host, "hbo_t"), headers=TOKEN) as client:
+        yield client, runtime
+    store.close()
+
+
+def using(runtime, used):
+    async def measure_disks():
+        return {"m_gone": used}
+
+    runtime.measure_disks = measure_disks
+
+
+def succeeded_after_a_retry(operation):
+    time.sleep(0.01)
+    return operation["state"] == "succeeded"
+
+
+def measure(client):
+    client.app.state.reconciler.measured_at = None
+    assert client.post("/v1/admin/reap").status_code == 200
+
+
+def test_a_create_past_the_budget_is_refused_and_not_retryable(served):
+    client, runtime = served
+    using(runtime, 2**30 + 1)
+    measure(client)
+    answer = client.post("/v1/machines", json=CREATE, headers=key("a"))
+    assert answer.status_code == 429, answer.text
+    error = answer.json()["error"]
+    assert (error["code"], error["retryable"]) == ("quota_exceeded", False)
+    assert "disk" in error["message"]
+
+
+def test_at_the_budget_a_create_still_goes(served):
+    client, runtime = served
+    using(runtime, 2**30)
+    measure(client)
+    assert client.post("/v1/machines", json=CREATE, headers=key("a")).status_code == 202
+
+
+def test_a_freed_disk_opens_the_budget_at_the_next_measurement(served):
+    client, runtime = served
+    using(runtime, 2**31)
+    measure(client)
+    assert client.post("/v1/machines", json=CREATE, headers=key("a")).status_code == 429
+    using(runtime, 0)
+    measure(client)
+    assert client.post("/v1/machines", json=CREATE, headers=key("b")).status_code == 202
+
+
+def test_a_stopped_machine_can_still_start_past_the_budget(served):
+    client, runtime = served
+    made = client.post("/v1/machines", json=CREATE, headers=key("a")).json()
+    asyncio.run(asyncio.sleep(0.2))
+    using(runtime, 2**31)
+    measure(client)
+    started = client.post(f"/v1/machines/{made['machineId']}/start", headers=key("b"))
+    assert started.status_code == 202, started.text
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "response_lost"])
+def test_a_delete_at_the_budget_lets_the_next_create_through_at_once(served, lost):
+    client, runtime = served
+    made = client.post("/v1/machines", json=CREATE, headers=key("a")).json()
+    id = made["machineId"]
+    poll(client, made["id"], lambda op: op["state"] == "succeeded")
+    measured = []
+
+    async def measure_disks():
+        measured.append(id)
+        return {id: 2**30 + 1}
+
+    runtime.measure_disks = measure_disks
+    measure(client)
+    assert client.post("/v1/machines", json=CREATE, headers=key("b")).status_code == 429
+
+    remove_disk = runtime.remove_disk
+
+    async def losing_the_response(machine_id):
+        await remove_disk(machine_id)
+        raise RuntimeUnavailable("the removal worked and its response was lost")
+
+    if lost:
+        runtime.remove_disk = losing_the_response
+    confirmed = key("d") | {"X-Confirm-Delete": id}
+    gone = client.delete(f"/v1/machines/{id}", headers=confirmed)
+    assert gone.status_code == 202, gone.text
+    poll(client, gone.json()["id"], succeeded_after_a_retry)
+
+    again = client.post("/v1/machines", json=CREATE, headers=key("c"))
+    assert again.status_code == 202, again.text
+    assert client.get("/v1/pool").json()["disk"]["usedGiB"] == 0
+    assert len(measured) == 1

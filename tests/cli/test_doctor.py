@@ -1,0 +1,133 @@
+import dataclasses
+import json
+import os
+from importlib.metadata import version
+from unittest.mock import Mock
+
+import pytest
+from cli_rig import Rig
+
+from hostbox.cli.doctor import contained, crowd, isolation_text
+from hostbox.host.plan import VmCheck, isolation, pick_runtime
+from hostbox.isolation.attacks import Attack
+from hostbox.isolation.lab import DidNotRun, Report
+
+
+def test_doctor_says_what_it_found_and_needs_no_hostboxd(tmp_path):
+    done = Rig(tmp_path)("doctor")
+    assert "Traceback" not in done.stderr
+    assert done.returncode in (0, 1)
+    for check in ("Root", "Disk", "Port", "Other workloads"):
+        assert check in done.stdout
+
+
+def test_doctor_json_lists_each_check_with_its_verdict(tmp_path):
+    done = Rig(tmp_path)("doctor", "--json")
+    answer = json.loads(done.stdout)
+    assert {"check", "verdict", "said"} == answer["findings"][0].keys()
+    assert done.returncode == (0 if answer["ready"] else 1)
+
+
+def test_version_says_the_version_and_needs_no_command(tmp_path):
+    done = Rig(tmp_path)("--version")
+    assert done.returncode == 0
+    assert done.stdout == f"hostbox {version('hostbox')}\n"
+
+
+class ScriptedLab:
+    disk_limit = False
+    guest_root = None
+
+    def __init__(self, client, crowd):
+        self.crowd = crowd
+
+    def contain(self, attack):
+        return attack.strike()
+
+    def clean(self):
+        ScriptedLab.cleaned += 1
+
+
+def client(max_instances=8):
+    found = Mock()
+    found.host.return_value = {"pool": {"maxInstances": max_instances}}
+    return found
+
+
+def attack(row, report=None, needs_disk_limit=False, held=True):
+    return Attack(
+        row, f"attack {row}", lambda: report, lambda _: held,
+        needs_disk_limit=needs_disk_limit,
+    )  # fmt: skip
+
+
+def test_isolation_counts_a_skip_apart_and_never_as_a_pass():
+    ScriptedLab.cleaned = 0
+    found = contained(client(), {
+        "held": attack(1, Report({})),
+        "open": attack(4, needs_disk_limit=True),
+    }, ScriptedLab)  # fmt: skip
+    assert [row["verdict"] for row in found["rows"]] == ["held", "skipped"]
+    assert found["summary"].startswith("1 held, 0 failed, 1 skipped.")
+    assert "no disk_pool" in found["rows"][1]["said"]
+    assert ScriptedLab.cleaned == 1
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [attack(1, Report({}, ["it slowed"])), attack(1, Report({}), held=False)],
+    ids=["a-problem", "a-limit-that-never-fired"],
+)
+def test_isolation_fails_on_harm_or_on_a_limit_that_did_not_fire(broken):
+    found = contained(client(), {"broken": broken}, ScriptedLab)
+    assert found["ready"] is False
+    assert found["rows"][0]["verdict"] == "failed"
+    assert isolation_text(found).endswith(found["summary"])
+
+
+def test_isolation_fails_an_attack_that_did_not_run():
+    broken = dataclasses.replace(attack(1), strike=Mock(side_effect=DidNotRun("127")))
+    row = contained(client(), {"broken": broken}, ScriptedLab)["rows"][0]
+    assert (row["verdict"], row["said"]) == ("failed", "the attack did not run: 127")
+
+
+def test_isolation_skips_a_crowd_it_has_no_room_for():
+    lonely = dataclasses.replace(attack(7, Report({})), needs_crowd=True)
+    row = contained(client(3), {"cpu": lonely}, ScriptedLab)["rows"][0]
+    assert row["verdict"] == "skipped"
+
+
+def test_isolation_skips_a_row_that_needs_root_in_the_guest():
+    rooted = dataclasses.replace(attack(19, Report({})), needs_guest_root=True)
+    found = contained(client(), {"death": rooted}, ScriptedLab)
+    assert found["rows"][0]["verdict"] == "skipped"
+    assert found["summary"].startswith("0 held, 0 failed, 1 skipped.")
+
+
+def test_isolation_never_asks_for_harm():
+    def refuses(_):
+        raise AssertionError("doctor must not look for harm")
+
+    harmless = dataclasses.replace(attack(1, Report({})), harmed=refuses)
+    assert contained(client(), {"row": harmless}, ScriptedLab)["ready"]
+
+
+def test_the_crowd_fits_the_pool():
+    assert crowd(client(4)) == 1
+    assert crowd(client(1000)) == os.cpu_count() + 1
+
+
+def test_the_host_answers_the_statement_the_installer_wrote(tmp_path):
+    wall = pick_runtime(VmCheck.DEVICE, False, virt="kvm")
+    written = isolation(wall, nested=True)
+    (tmp_path / ".hostbox").mkdir()
+    lines = "".join(f"{k} = {json.dumps(v)}\n" for k, v in written.items())
+    (tmp_path / ".hostbox/config.toml").write_text(f"[isolation]\n{lines}")
+    rig = Rig(tmp_path).up()
+    try:
+        token = {"HOSTBOX_TOKEN": (tmp_path / ".hostbox/token").read_text()}
+        host = json.loads(rig("status", "--json", **token).stdout)["host"]
+    finally:
+        rig.stop()
+    assert host["isolation"] == written
+    assert written["boundary"] == "shared_kernel"

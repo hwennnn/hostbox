@@ -1,0 +1,195 @@
+import asyncio
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import replace
+from datetime import UTC, datetime
+from time import perf_counter
+from uuid import uuid4
+
+from hostbox.client.client import Client, HostboxError
+from hostbox.domain.capabilities import Capabilities
+from hostbox.runtime import base
+from hostbox.runtime.docker import DockerRuntime
+from hostbox.runtime.fake import FakeRuntime
+
+ONE_COMMAND_SECONDS = 60
+SETTLE_SECONDS = 300
+HOME = "/data/home"
+
+
+class WrongWork(Exception):
+    pass
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.began = self.last = perf_counter()
+        self.phases: dict[str, float] = {}
+        self.total: float | None = None
+
+    def mark(self, name: str) -> None:
+        now = perf_counter()
+        self.phases[name] = round((now - self.last) * 1000, 3)
+        self.last = now
+
+    def finish(self) -> None:
+        self.total = round((perf_counter() - self.began) * 1000, 3)
+
+
+def check(exit_code: int, stdout: str, nonce: str) -> None:
+    if exit_code != 0 or stdout.strip() != nonce:
+        raise WrongWork(f"exit {exit_code}, said {stdout[:80]!r}, wanted {nonce}")
+
+
+def runtime_view(kind: str, install_id: str, data) -> Callable[[], base.Runtime]:
+    """The runtime's own list, read beside hostboxd and never written."""
+    if kind == "docker":
+        docker = DockerRuntime(install_id)
+        return lambda: docker
+    caps = Capabilities(True, False, False, False, 0)
+    return lambda: FakeRuntime(caps, install_id, state_dir=data / "fake")
+
+
+async def held_by(runtime: base.Runtime, machine_id: str) -> int:
+    instances = await runtime.list_instances()
+    disks = await runtime.list_disks()
+    return sum(item.machine_id == machine_id for item in (*instances, *disks))
+
+
+async def clear(runtime: base.Runtime) -> None:
+    for instance in await runtime.list_instances():
+        await runtime.destroy_instance(instance.instance_id, 0)
+    for disk in await runtime.list_disks():
+        await runtime.remove_disk(disk.machine_id)
+
+
+class Hostbox:
+    name = "hostbox"
+
+    def __init__(
+        self, client: Client, view: Callable[[], base.Runtime],
+        template: str | None = None,
+    ) -> None:  # fmt: skip
+        self.client, self.view, self.template = client, view, template
+        self.prefix = f"bench-{uuid4().hex[:8]}"
+        self.digest = None
+
+    def settled(self, answer: dict) -> dict:
+        final = self.client.settle(answer, SETTLE_SECONDS)
+        if "machineId" in final and final["state"] in ("queued", "running"):
+            said = f"{final['type']} still {final['state']} after {SETTLE_SECONDS} s"
+            raise WrongWork(said)
+        return final
+
+    def create(self, clock: Clock, nonce: str) -> dict:
+        body = {"name": f"{self.prefix}-{nonce}"}
+        if self.template:
+            body["templateId"] = self.template
+        answer = self.client.create(body)
+        clock.mark("accept")
+        machine = self.settled(answer)
+        clock.mark("converge")
+        digest = machine["template"]["digest"]
+        self.digest = self.digest or digest
+        if digest != self.digest:
+            raise WrongWork(f"the template changed: {self.digest} to {digest}")
+        return machine
+
+    def start(self, machine: dict, clock: Clock) -> dict:
+        answer = self.client.act(machine["id"], "start")
+        clock.mark("accept")
+        machine = self.settled(answer)
+        clock.mark("converge")
+        return machine
+
+    def stop(self, machine: dict) -> None:
+        body = {"timeoutSeconds": 0}
+        self.settled(self.client.act(machine["id"], "stop", body))
+
+    def run(self, machine: dict, nonce: str) -> None:
+        said = self.client.exec(machine["id"], {"argv": ["echo", nonce]})
+        check(said["exitCode"], said["stdout"], nonce)
+
+    def delete(self, machine: dict) -> None:
+        self.settled(self.client.delete(machine["id"], machine["id"]))
+
+    def left(self, machine: dict) -> int:
+        return asyncio.run(held_by(self.view(), machine["id"]))
+
+    def sweep(self) -> None:
+        for machine in self.client.machines():
+            if machine["name"].startswith(self.prefix):
+                with suppress(HostboxError, WrongWork):
+                    self.delete(machine)
+
+    def close(self) -> None:
+        pass
+
+
+class Raw:
+    """The calls the converger makes, made directly: no API, no database, no loop."""
+
+    name = "raw"
+
+    def __init__(self, machine: dict) -> None:
+        self.install_id = f"bench-{uuid4().hex}"
+        self.runtime = DockerRuntime(self.install_id)
+        self.spec, self.digest = machine["spec"], machine["template"]["digest"]
+        self.runner = asyncio.Runner()
+
+    def _spec(self, machine_id: str) -> base.InstanceSpec:
+        return base.InstanceSpec(
+            f"i_{uuid4().hex[:26]}", machine_id, self.install_id,
+            datetime.now(UTC).isoformat(), self.digest, self.spec["vcpus"],
+            self.spec["memMiB"], base.NoNetwork(), {}, restore=False,
+        )  # fmt: skip
+
+    def _launch(self, spec: base.InstanceSpec) -> base.InstanceSpec:
+        status = self.runner.run(self.runtime.ensure_instance(spec))
+        if status.phase != "ready":
+            raise WrongWork(f"{spec.instance_id} is {status.phase}")
+        return spec
+
+    def create(self, clock: Clock, nonce: str) -> base.InstanceSpec:
+        spec = self._spec(f"m_{nonce[:26]}")
+        size = self.spec["persistentDiskGiB"]
+        self.runner.run(self.runtime.ensure_disk(spec.machine_id, size, None))
+        clock.mark("disk")
+        self._launch(spec)
+        clock.mark("launch")
+        return spec
+
+    def start(self, spec: base.InstanceSpec, clock: Clock) -> base.InstanceSpec:
+        spec = self._launch(replace(spec, instance_id=f"i_{uuid4().hex[:26]}"))
+        clock.mark("launch")
+        return spec
+
+    def stop(self, spec: base.InstanceSpec) -> None:
+        self.runner.run(self.runtime.destroy_instance(spec.instance_id, 0))
+
+    def run(self, spec: base.InstanceSpec, nonce: str) -> None:
+        command = base.ExecSpec(
+            ["echo", nonce], HOME, {}, None, "agent", ONE_COMMAND_SECONDS
+        )
+
+        async def once() -> tuple[int, str]:
+            handle = await self.runtime.exec(spec.instance_id, command)
+            parts = [data async for stream, data in handle.output()
+                     if stream == "stdout"]  # fmt: skip
+            status = await handle.wait()
+            return status.exit_code, b"".join(parts).decode()
+
+        check(*self.runner.run(once()), nonce)
+
+    def delete(self, spec: base.InstanceSpec) -> None:
+        self.stop(spec)
+        self.runner.run(self.runtime.remove_disk(spec.machine_id))
+
+    def left(self, spec: base.InstanceSpec) -> int:
+        return self.runner.run(held_by(self.runtime, spec.machine_id))
+
+    def sweep(self) -> None:
+        self.runner.run(clear(self.runtime))
+
+    def close(self) -> None:
+        self.runner.close()

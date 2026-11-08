@@ -1,0 +1,202 @@
+import pytest
+
+from hostbox.isolation.attacks import ATTACKS
+from hostbox.isolation.microvm import MICROVM
+
+NO_POOL = (
+    "needs a disk_pool on an XFS filesystem with project quotas: "
+    "the Mac has none, and Docker Desktop's kernel is built without XFS quota"
+)
+
+
+def attacks_on(lab):
+    return MICROVM if lab.client.host()["runtime"]["kind"] == "firecracker" else ATTACKS
+
+
+def contained(lab, name):
+    attack = attacks_on(lab)[name]
+    if attack.needs_disk_limit and not lab.disk_limit:
+        pytest.skip(NO_POOL)
+    if attack.needs_crowd and not lab.crowd:
+        pytest.skip("needs a crowd: set one in HOSTBOX_ISOLATION_LAB")
+    report = lab.contain(attack)
+    print(attack.title, report.evidence, report.numbers)
+    assert report.problems == []
+    assert attack.held(report.evidence), report.evidence
+
+
+def harms(lab, name):
+    attack = attacks_on(lab)[name]
+    if attack.needs_disk_limit and not lab.disk_limit:
+        pytest.skip(NO_POOL)
+    try:
+        evidence = lab.strike(attack)
+    finally:
+        lab.clean()
+    print(attack.title, evidence)
+    assert attack.harmed(evidence), f"this control showed no harm: {evidence}"
+
+
+def test_fork_bomb_is_contained(lab):
+    contained(lab, "fork_bomb")
+
+
+@pytest.mark.runs_on("docker")
+def test_fork_bomb_harms_without_pids_limit(weakened):
+    harms(weakened("pids"), "fork_bomb")
+
+
+def test_memory_flood_is_contained(lab):
+    contained(lab, "memory_flood")
+
+
+@pytest.mark.runs_on("docker")
+def test_memory_flood_harms_without_memory_limit(weakened):
+    harms(weakened("memory"), "memory_flood")
+
+
+def test_tmpfs_fill_is_contained(lab):
+    contained(lab, "tmpfs_fill")
+
+
+@pytest.mark.runs_on("docker")
+def test_tmpfs_fill_harms_without_size(weakened):
+    harms(weakened("tmpfs_size"), "tmpfs_fill")
+
+
+def test_disk_fill_is_contained(lab):
+    contained(lab, "disk_fill")
+
+
+@pytest.mark.runs_on("docker")
+def test_disk_fill_harms_without_disk_limit(weakened):
+    harms(weakened("disk"), "disk_fill")
+
+
+@pytest.mark.parametrize("where", ["tmp", "shm", "data"])
+def test_inode_exhaustion_is_contained(lab, where):
+    contained(lab, f"inodes_{where}")
+
+
+@pytest.mark.runs_on("docker")
+@pytest.mark.parametrize("where", ["tmp", "shm", "data"])
+def test_inode_exhaustion_harms_without_inode_limit(weakened, where):
+    weakening = "disk" if where == "data" else "tmpfs_inodes"
+    harms(weakened(weakening), f"inodes_{where}")
+
+
+def test_init_output_flood_is_contained(lab):
+    contained(lab, "init_output")
+
+
+def test_init_output_flood_grows_host_disk_with_default_log(weakened):
+    harms(weakened("log"), "init_output")
+
+
+def test_cpu_spin_is_contained(lab):
+    contained(lab, "cpu_spin")
+
+
+def test_cpu_spin_harms_without_cpu_limit(weakened):
+    harms(weakened("cpu"), "cpu_spin")
+
+
+def test_io_flood_is_contained(lab):
+    contained(lab, "io_flood")
+
+
+def test_io_flood_harms_without_io_limit(weakened):
+    harms(weakened("io"), "io_flood")
+
+
+@pytest.mark.runs_on("firecracker")
+def test_io_operations_flood_is_contained(lab):
+    contained(lab, "io_operations")
+
+
+@pytest.mark.runs_on("firecracker")
+def test_io_operations_flood_harms_without_operation_bucket(weakened):
+    harms(weakened("io_operations"), "io_operations")
+
+
+@pytest.mark.parametrize("network", ["none"])
+def test_metadata_service_is_unreachable(lab, network):
+    contained(lab, "metadata")
+
+
+@pytest.mark.parametrize("network", ["none"])
+def test_machines_cannot_reach_each_other(lab, network):
+    contained(lab, "reach_neighbour")
+
+
+@pytest.mark.parametrize("network", ["none"])
+def test_guest_cannot_reach_host_ports(lab, network):
+    contained(lab, "host_ports")
+
+
+def test_no_engine_socket_in_guest(lab):
+    contained(lab, "engine_socket")
+
+
+def test_proc_and_sys_are_read_only(lab):
+    contained(lab, "proc_sys")
+
+
+@pytest.mark.runs_on("docker")
+def test_proc_sys_is_writable_when_privileged(weakened):
+    harms(weakened("privileged"), "proc_sys")
+
+
+@pytest.mark.runs_on("docker")
+def test_dangerous_syscalls_are_refused(lab):
+    contained(lab, "syscalls")
+
+
+@pytest.mark.runs_on("docker")
+def test_user_namespace_opens_without_seccomp(weakened):
+    harms(weakened("seccomp"), "syscalls")
+
+
+@pytest.mark.runs_on("firecracker")
+def test_vmm_runs_jailed(lab):
+    contained(lab, "syscalls")
+
+
+@pytest.mark.runs_on("firecracker")
+def test_vmm_has_no_filter_without_its_seccomp_argument(weakened):
+    harms(weakened("seccomp"), "syscalls")
+
+
+def test_setuid_binary_gains_nothing(lab):
+    contained(lab, "setuid")
+
+
+@pytest.mark.runs_on("docker")
+def test_setuid_binary_gains_root_without_no_new_privileges(weakened):
+    harms(weakened("no_new_privileges"), "setuid")
+
+
+def test_inotify_exhaustion_is_contained(lab):
+    contained(lab, "inotify")
+
+
+@pytest.mark.runs_on("docker")
+def test_inotify_exhaustion_harms_with_a_shared_uid(weakened):
+    harms(weakened("shared_uid"), "inotify")
+
+
+def test_fd_exhaustion_is_contained(lab):
+    contained(lab, "descriptors")
+
+
+@pytest.mark.runs_on("docker")
+def test_fd_exhaustion_passes_the_cap_without_nofile(weakened):
+    harms(weakened("nofile"), "descriptors")
+
+
+def test_exec_output_flood_is_contained(lab):
+    contained(lab, "exec_flood")
+
+
+def test_instance_death_leaves_neighbours_running(lab):
+    contained(lab, "instance_death")

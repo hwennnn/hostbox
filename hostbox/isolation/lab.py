@@ -1,0 +1,216 @@
+import json
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import quantiles
+from threading import Event, Thread
+from time import monotonic, sleep
+from uuid import uuid4
+
+from hostbox.client.client import Client, HostboxError
+
+TICK_SECONDS = 0.2
+SLOWDOWN_BOUND = 3
+HEALTH_SECONDS = 1
+NEIGHBOUR_WORK = (
+    "dd if=/dev/zero of=/data/neighbour bs=4k count=1 conv=fsync status=none"
+    " && cat /data/neighbour >/dev/null"
+)
+
+
+class DidNotRun(Exception):
+    """An attack that never ran says nothing about a limit."""
+
+
+def finished(ran: dict) -> dict:
+    if ran["exitCode"] != 0 or not ran["stdout"]:
+        raise DidNotRun(f"exit {ran['exitCode']}: {ran['stderr'][:200]!r}")
+    return ran
+
+
+def evidence_in(ran: dict) -> dict:
+    last = finished(ran)["stdout"].splitlines()[-1]
+    try:
+        return json.loads(last)
+    except ValueError as why:
+        raise DidNotRun(f"no evidence in {last[:200]!r}") from why
+
+
+def p95(samples: list[float]) -> float:
+    return quantiles(samples, n=20)[-1]
+
+
+class Loop(Thread):
+    """Runs one piece of work every tick, and keeps how each run went."""
+
+    def __init__(self, work: Callable[[], object]) -> None:
+        super().__init__(daemon=True)
+        self.work, self.halt = work, Event()
+        self.took: list[float] = []
+        self.failed: list[str] = []
+
+    def run(self) -> None:
+        while not self.halt.is_set():
+            began = monotonic()
+            try:
+                self.work()
+            except (HostboxError, AssertionError) as why:
+                self.failed.append(repr(why))
+            self.took.append(monotonic() - began)
+            self.halt.wait(max(0, TICK_SECONDS - self.took[-1]))
+
+    def finish(self) -> "Loop":
+        self.halt.set()
+        self.join()
+        return self
+
+
+@dataclass
+class Report:
+    evidence: dict
+    problems: list[str] = field(default_factory=list)
+    numbers: dict = field(default_factory=dict)
+
+
+class Lab:
+    """Machines for one attack, reached only through hostboxd."""
+
+    def __init__(
+        self, client: Client, template: str = "base", watch_seconds: int = 30,
+        baseline_seconds: int = 10, crowd: int = 0, data: Path | None = None,
+        guest_root: str | None = None,
+    ) -> None:  # fmt: skip
+        self.client, self.template, self.crowd = client, template, crowd
+        self.watch_seconds, self.baseline_seconds = watch_seconds, baseline_seconds
+        self.run_id = uuid4().hex[:8]
+        self.made: dict[str, str] = {}
+        self.data, self.guest_root = data, guest_root
+        self.disk_limit = client.host()["capabilities"]["diskLimit"]
+
+    def machine(self, role: str, mem_mib: int = 256, vcpus: int = 1) -> str:
+        if role not in self.made:
+            name = f"attack-{self.run_id}-{role}"
+            self.made[role] = name
+            self.client.settle(self.client.create({
+                "name": name, "templateId": self.template, "memMiB": mem_mib,
+                "vcpus": vcpus, "persistentDiskGiB": 1,
+            }))  # fmt: skip
+        return self.made[role]
+
+    def container(self, machine: str) -> str:
+        return f"hostbox-{self.client.machine(machine)['id']}"
+
+    def run(self, machine: str, script: str, seconds: int = 120, **values) -> dict:
+        given = "".join(f"{key} = {value!r}\n" for key, value in values.items())
+        body = {"argv": ["python3", "-"], "stdin": given + script}
+        return self.client.exec(machine, body | {"timeoutSeconds": seconds})
+
+    def told(self, machine: str, script: str, seconds: int = 120, **values) -> dict:
+        return evidence_in(self.run(machine, script, seconds, **values))
+
+    def run_as_root(
+        self, machine: str, script: str, seconds: int = 120, **values
+    ) -> dict:
+        if self.guest_root is None:
+            raise DidNotRun("this template has no way to root in the guest")
+        given = "".join(f"{key} = {value!r}\n" for key, value in values.items())
+        argv = [self.guest_root, "-p", "-c", "exec python3 -"]
+        body = {"argv": argv, "stdin": given + script, "timeoutSeconds": seconds}
+        return self.client.exec(machine, body)
+
+    def told_as_root(
+        self, machine: str, script: str, seconds: int = 120, **values
+    ) -> dict:
+        return evidence_in(self.run_as_root(machine, script, seconds, **values))
+
+    def counters(self, machine: str, file: str) -> dict[str, int]:
+        said = self.client.exec(machine, {"cmd": f"cat /sys/fs/cgroup/{file}"})
+        pairs = (line.split() for line in finished(said)["stdout"].splitlines())
+        return {key: int(value) for key, value in pairs}
+
+    def during(
+        self, machine: str, script: str, then: Callable[[], dict], **values
+    ) -> tuple[dict, dict]:
+        ready = {"cmd": "test -e /tmp/ready"}
+        with ThreadPoolExecutor(1) as attack:
+            running = attack.submit(self.told, machine, script, **values)
+            while not running.done() and self.client.exec(machine, ready)["exitCode"]:
+                sleep(TICK_SECONDS)
+            seen = then()
+            return running.result(), seen
+
+    def neighbour_work(self, neighbour: str) -> Callable[[], None]:
+        client = Client(self.client.url, self.client.token)
+
+        def work() -> None:
+            ran = client.exec(neighbour, {"cmd": NEIGHBOUR_WORK})
+            assert ran["exitCode"] == 0, ran
+
+        return work
+
+    def health_work(self) -> Callable[[], None]:
+        client = Client(self.client.url, self.client.token)
+
+        def work() -> None:
+            began = monotonic()
+            client.healthz()
+            took = monotonic() - began
+            assert took <= HEALTH_SECONDS, f"healthz took {took:.2f} s"
+
+        return work
+
+    def contain(self, attack) -> Report:
+        neighbour = self.machine("neighbour")
+        attacker = self.machine("attacker", attack.mem_mib, attack.vcpus)
+        first = attack.before(self, attacker, self.watch_seconds)
+        baseline = Loop(self.neighbour_work(neighbour))
+        baseline.start()
+        sleep(self.baseline_seconds)
+        before = baseline.finish()
+        watch, health = Loop(self.neighbour_work(neighbour)), Loop(self.health_work())
+        watch.start()
+        health.start()
+        began = monotonic()
+        try:
+            evidence = first | attack.strike(self, attacker, self.watch_seconds)
+            sleep(max(0, self.watch_seconds - (monotonic() - began)))
+        finally:
+            watch.finish()
+            health.finish()
+        report = Report(evidence, numbers={
+            "neighbour_runs": len(watch.took),
+            "neighbour_p95_before_s": round(p95(before.took), 4),
+            "neighbour_p95_during_s": round(p95(watch.took), 4),
+            "neighbour_max_s": round(max(watch.took), 4),
+            "healthz_max_s": round(max(health.took), 4),
+        })  # fmt: skip
+        report.problems += watch.failed + before.failed + health.failed
+        if report.numbers["neighbour_p95_during_s"] > SLOWDOWN_BOUND * p95(before.took):
+            report.problems.append(f"the neighbour slowed: {report.numbers}")
+        report.problems += self.host_problems(attacker, attack.ends_attacker)
+        return report
+
+    def host_problems(self, attacker: str, already_ended: bool) -> list[str]:
+        try:
+            ran = self.client.exec(self.machine("third"), {"cmd": "echo third"})
+            if ran["stdout"] != "third\n":
+                return [f"the third machine said {ran}"]
+            if not already_ended:
+                self.client.settle(self.client.act(attacker, "stop"), 60)
+                if self.client.machine(attacker)["state"] != "stopped":
+                    return ["the attacker did not stop"]
+        except HostboxError as why:
+            return [f"hostboxd refused: {why.error}"]
+        return []
+
+    def strike(self, attack, hold: int = 10) -> dict:
+        attacker = self.machine("attacker", attack.mem_mib, attack.vcpus)
+        return attack.before(self, attacker, hold) | attack.strike(self, attacker, hold)
+
+    def clean(self) -> None:
+        for name in self.made.values():
+            try:
+                self.client.settle(self.client.delete(name, confirm=name), 120)
+            except HostboxError:
+                pass

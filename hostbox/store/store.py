@@ -1,0 +1,536 @@
+import fcntl
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import UTC, datetime, timedelta
+from enum import EnumType
+from functools import cache
+from pathlib import Path
+from threading import RLock
+from types import UnionType
+from typing import Any, get_args, get_origin, get_type_hints
+from uuid import uuid4
+
+from hostbox.domain import types as t
+from hostbox.domain.admission import Waiting
+from hostbox.domain.errors import HttpErrorCode
+from hostbox.domain.lifecycle import supersede
+
+SCHEMA = Path(__file__).with_name("schema.sql")
+ACTIVE = "state IN ('queued', 'running')"
+WANTS_A_SLOT = """operations o JOIN machines m ON m.id = o.machine_id
+    WHERE o.state IN ('queued', 'running') AND m.instance_id IS NULL
+    AND m.desired_state = 'running'
+    AND m.state IN ('creating', 'starting', 'resuming')"""
+JOINED = "AND o.phase = 'waiting_for_slot'"
+QUEUE_ORDER = "o.priority = 'batch', o.enqueued_at, o.id"
+ENDS_LEASES = (
+    t.OperationType.STOP, t.OperationType.SUSPEND, t.OperationType.DELETE,
+)  # fmt: skip
+KEPT_FOR = timedelta(days=7)
+SCHEMA_VERSION = 2
+EXECS_KEPT = 200
+META = """CREATE TABLE IF NOT EXISTS meta (
+    install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL
+) STRICT"""
+
+
+MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: (
+        "ALTER TABLE machines ADD COLUMN token_id TEXT",
+        "ALTER TABLE snapshots ADD COLUMN token_id TEXT",
+        "ALTER TABLE operations ADD COLUMN token_id TEXT",
+        # Not an UPDATE: the new form of k can already be another caller's key.
+        """CREATE TEMP TABLE moved AS
+           SELECT 'owner/' || key AS key, fingerprint, status, response, created_at
+           FROM idempotency""",
+        "DELETE FROM idempotency",
+        "INSERT INTO idempotency SELECT * FROM moved",
+        "DROP TABLE moved",
+    ),
+}
+
+
+def migrate(
+    path: Path,
+    target: int = SCHEMA_VERSION,
+    steps: Mapping[int, tuple[str, ...]] = MIGRATIONS,
+) -> None:
+    database = sqlite3.connect(path, isolation_level=None)
+    try:
+        database.execute("BEGIN IMMEDIATE")
+        found = database.execute("SELECT schema_version FROM meta").fetchone()[0]
+        for version in range(found, target):
+            for statement in steps[version]:
+                database.execute(statement)
+        database.execute("UPDATE meta SET schema_version = ?", (max(found, target),))
+        database.execute("COMMIT")
+    finally:
+        database.close()
+
+
+@dataclass
+class Refused(Exception):
+    code: HttpErrorCode
+    operation_id: t.OperationId | None = None
+
+
+class NewerSchema(Exception):
+    pass
+
+
+def fingerprint(method: str, path: str, body: bytes) -> str:
+    parts = (method.encode(), path.encode(), body)
+    return hashlib.sha256(b"\0".join(parts)).hexdigest()
+
+
+def _encode(value: object) -> object:
+    if isinstance(value, datetime):
+        # Fixed width, so that text order is time order.
+        text = value.astimezone(UTC).isoformat(timespec="microseconds")
+        return text.replace("+00:00", "Z")
+    return json.dumps(value) if isinstance(value, tuple | Mapping) else value
+
+
+def _decode(hint: Any, raw: Any) -> object:
+    kind = get_args(hint)[0] if isinstance(hint, UnionType) else hint
+    kind = get_origin(kind) or kind
+    if raw is None:
+        return None
+    if kind is datetime:
+        return datetime.fromisoformat(raw)
+    if kind is bool:
+        return bool(raw)
+    if kind is tuple or kind is Mapping:
+        return (tuple if kind is tuple else dict)(json.loads(raw))
+    return kind(raw) if isinstance(kind, EnumType) else raw
+
+
+hints_of = cache(get_type_hints)
+
+
+def _load[T](record: type[T], row: sqlite3.Row) -> T:
+    decoded = {k: _decode(hint, row[k]) for k, hint in hints_of(record).items()}
+    return record(**decoded)
+
+
+def _row(record: Any) -> dict[str, object]:
+    return {f.name: _encode(getattr(record, f.name)) for f in fields(record)}
+
+
+@dataclass(frozen=True, slots=True)
+class Transaction:
+    _conn: sqlite3.Connection
+
+    def _one[T](self, record: type[T], sql: str, args: Any) -> T | None:
+        row = self._conn.execute(sql, args).fetchone()
+        return _load(record, row) if row else None
+
+    def _insert(self, table: str, record: Any) -> None:
+        row = _row(record)
+        names = ", ".join(f'"{name}"' for name in row)
+        values = ", ".join(f":{name}" for name in row)
+        self._conn.execute(f"INSERT INTO {table} ({names}) VALUES ({values})", row)
+
+    def _update[T](self, table: str, record: T, fixed: set[str], tail: str) -> T | None:
+        row = _row(record)
+        sets = ", ".join(f'"{name}" = :{name}' for name in row if name not in fixed)
+        sql = f"UPDATE {table} SET {sets}{tail} RETURNING *"
+        return self._one(type(record), sql, row)
+
+    def machine(self, id: t.MachineId) -> t.Machine | None:
+        return self._one(t.Machine, "SELECT * FROM machines WHERE id = ?", (id,))
+
+    def machines(self) -> list[t.Machine]:
+        """Every row, tombstones included, oldest first."""
+        rows = self._conn.execute("SELECT * FROM machines ORDER BY id")
+        return [_load(t.Machine, r) for r in rows]
+
+    def machine_by_ref(self, ref: str) -> t.Machine | None:
+        sql = """SELECT * FROM machines WHERE id = ?1 OR name = ?1
+                 ORDER BY state = 'deleted', id DESC LIMIT 1"""
+        return self._one(t.Machine, sql, (ref,))
+
+    def machine_page(
+        self, state: t.MachineState | None, labels: list[tuple[str, str]],
+        before: str | None, limit: int, mine: t.TokenId | None = None,
+    ) -> list[t.Machine]:  # fmt: skip
+        """Newest first. A tombstone shows only when its state is asked for."""
+        sql = """SELECT * FROM machines
+                 WHERE (state = ?1 OR (?1 IS NULL AND state <> 'deleted'))
+                 AND (?2 IS NULL OR
+                      rowid < (SELECT rowid FROM machines WHERE id = ?2))
+                 AND (?3 IS NULL OR token_id = ?3)"""
+        label = "SELECT 1 FROM json_each(metadata) WHERE key = ? AND value = ?"
+        sql += f" AND EXISTS ({label})" * len(labels)
+        args = [state, before, mine, *(part for pair in labels for part in pair), limit]
+        rows = self._conn.execute(f"{sql} ORDER BY rowid DESC LIMIT ?", args)
+        return [_load(t.Machine, r) for r in rows]
+
+    def count_machines_of(self, token_id: t.TokenId) -> int:
+        sql = "SELECT count(*) FROM machines WHERE token_id = ? AND state <> 'deleted'"
+        return self._conn.execute(sql, (token_id,)).fetchone()[0]
+
+    def insert_machine(self, machine: t.Machine) -> None:
+        try:
+            self._insert("machines", machine)
+        except sqlite3.IntegrityError as error:
+            taken = self.machine(machine.id) is None
+            code = HttpErrorCode.NAME_TAKEN if taken else HttpErrorCode.INTERNAL
+            raise Refused(code) from error
+
+    def write_machine(self, machine: t.Machine) -> t.Machine | None:
+        """None means a stale revision. instance_id moves only with the slot row."""
+        fixed = {"id", "revision", "instance_id"}
+        tail = ", revision = revision + 1 WHERE id = :id AND revision = :revision"
+        try:
+            return self._update("machines", machine, fixed, tail)
+        except sqlite3.IntegrityError as error:
+            raise Refused(HttpErrorCode.NAME_TAKEN) from error
+
+    def operation(self, id: t.OperationId) -> t.Operation | None:
+        return self._one(t.Operation, "SELECT * FROM operations WHERE id = ?", (id,))
+
+    def active_operations(self) -> list[t.Operation]:
+        sql = f"SELECT * FROM operations WHERE {ACTIVE} ORDER BY enqueued_at, id"
+        return [_load(t.Operation, r) for r in self._conn.execute(sql)]
+
+    def active_operation(self, machine_id: t.MachineId) -> t.Operation | None:
+        sql = f"SELECT * FROM operations WHERE machine_id = ? AND {ACTIVE}"
+        return self._one(t.Operation, sql, (machine_id,))
+
+    def last_run(self, machine_id: t.MachineId) -> t.Operation | None:
+        """The latest operation that asked for an instance, however it ended."""
+        sql = """SELECT * FROM operations WHERE machine_id = ?
+                 AND type IN ('create', 'start', 'resume')
+                 ORDER BY created_at DESC, id DESC LIMIT 1"""
+        return self._one(t.Operation, sql, (machine_id,))
+
+    def operation_page(
+        self, machine_id: t.MachineId | None, state: t.OperationState | None,
+        before: str | None, limit: int, mine: t.TokenId | None = None,
+    ) -> list[t.Operation]:  # fmt: skip
+        """Newest first."""
+        sql = """SELECT * FROM operations
+                 WHERE (?1 IS NULL OR machine_id = ?1) AND (?2 IS NULL OR state = ?2)
+                 AND (?3 IS NULL OR
+                      rowid < (SELECT rowid FROM operations WHERE id = ?3))
+                 AND (?5 IS NULL OR
+                      machine_id IN (SELECT id FROM machines WHERE token_id = ?5))
+                 ORDER BY rowid DESC LIMIT ?4"""
+        rows = self._conn.execute(sql, (machine_id, state, before, limit, mine))
+        return [_load(t.Operation, r) for r in rows]
+
+    def insert_operation(self, operation: t.Operation) -> None:
+        try:
+            self._insert("operations", operation)
+        except sqlite3.IntegrityError as error:
+            if self.operation(operation.id):
+                raise Refused(HttpErrorCode.INTERNAL) from error
+            active = self.active_operation(operation.machine_id)
+            raise Refused(HttpErrorCode.OPERATION_CONFLICT, active.id) from error
+
+    def write_operation(self, operation: t.Operation) -> t.Operation | None:
+        """None means the operation had already ended and nothing changed."""
+        tail = f" WHERE id = :id AND {ACTIVE}"
+        return self._update("operations", operation, {"id"}, tail)
+
+    def submit(
+        self, read: t.Machine, row: t.Machine, operation: t.Operation, *,
+        replaces: bool = False,
+    ) -> bool:  # fmt: skip
+        """The one way intent changes. False means read is stale and nothing did."""
+        if not self.write_machine(replace(row, revision=read.revision)):
+            return False
+        active = self.active_operation(read.id)
+        if active and (replaces or operation.type is t.OperationType.DELETE):
+            ended = supersede(active, operation.type, operation.created_at)
+            self.write_operation(ended)
+            self.settle_snapshot(read.id, None)
+        self.insert_operation(operation)
+        if operation.type in ENDS_LEASES:
+            self._conn.execute("DELETE FROM leases WHERE machine_id = ?", (read.id,))
+        return True
+
+    def repair(self, read: t.Machine, row: t.Machine) -> bool:
+        """The reconciler's commit. False means read is stale and nothing changed."""
+        if not self.write_machine(replace(row, revision=read.revision)):
+            return False
+        self.release_slot(read.id, row.updated_at)
+        self._conn.execute("DELETE FROM leases WHERE machine_id = ?", (read.id,))
+        return True
+
+    def snapshots(self) -> list[t.Snapshot]:
+        rows = self._conn.execute("SELECT * FROM snapshots ORDER BY id")
+        return [_load(t.Snapshot, r) for r in rows]
+
+    def snapshot_by_ref(self, ref: str) -> t.Snapshot | None:
+        sql = "SELECT * FROM snapshots WHERE id = ?1 OR name = ?1"
+        return self._one(t.Snapshot, sql, (ref,))
+
+    def insert_snapshot(self, snapshot: t.Snapshot) -> None:
+        try:
+            self._insert("snapshots", snapshot)
+        except sqlite3.IntegrityError as error:
+            raise Refused(HttpErrorCode.NAME_TAKEN) from error
+
+    def copying_from(self, id: t.SnapshotId) -> t.Operation | None:
+        """The create of a machine whose disk may not be copied from it yet."""
+        sql = """SELECT o.* FROM operations o JOIN machines m ON m.id = o.machine_id
+                 WHERE m.snapshot_id = ? AND m.state = 'creating'
+                 AND o.state IN ('queued', 'running') LIMIT 1"""
+        return self._one(t.Operation, sql, (id,))
+
+    def retire_snapshot(self, id: t.SnapshotId) -> None:
+        sql = "UPDATE snapshots SET state = ? WHERE id = ?"
+        self._conn.execute(sql, (t.SnapshotState.DELETING, id))
+
+    def settle_snapshot(self, machine_id: t.MachineId, size: int | None) -> None:
+        """Ends a machine's saving row. With no size, the row goes to be swept."""
+        sql = """UPDATE snapshots SET state = ?, size_bytes = coalesce(?, size_bytes)
+                 WHERE machine_id = ? AND state = 'saving'"""
+        state = t.SnapshotState.DELETING if size is None else t.SnapshotState.READY
+        self._conn.execute(sql, (state, size, machine_id))
+
+    def drop_snapshot(self, id: t.SnapshotId) -> None:
+        self._conn.execute("DELETE FROM snapshots WHERE id = ?", (id,))
+
+    def insert_token(self, token: t.Token) -> None:
+        self._insert("tokens", token)
+
+    def token_by_hash(self, sha256: str) -> t.Token | None:
+        return self._one(t.Token, "SELECT * FROM tokens WHERE sha256 = ?", (sha256,))
+
+    def token_by_ref(self, ref: str) -> t.Token | None:
+        """A name names the newest token that had it."""
+        sql = """SELECT * FROM tokens WHERE id = ?1 OR name = ?1
+                 ORDER BY id = ?1 DESC, rowid DESC LIMIT 1"""
+        return self._one(t.Token, sql, (ref,))
+
+    def tokens(self, revoked_since: datetime) -> list[t.Token]:
+        sql = "SELECT * FROM tokens WHERE revoked IS NULL OR revoked > ? ORDER BY rowid"
+        rows = self._conn.execute(sql, (_encode(revoked_since),))
+        return [_load(t.Token, row) for row in rows]
+
+    def token_live(self, id: t.TokenId, at: datetime) -> bool:
+        sql = """SELECT 1 FROM tokens WHERE id = ?1 AND revoked IS NULL
+                 AND (expires IS NULL OR expires > ?2)"""
+        return self._conn.execute(sql, (id, _encode(at))).fetchone() is not None
+
+    def revoke_token(self, id: t.TokenId, at: datetime) -> None:
+        sql = "UPDATE tokens SET revoked = coalesce(revoked, ?) WHERE id = ?"
+        self._conn.execute(sql, (_encode(at), id))
+
+    def token_used(self, id: t.TokenId, at: datetime) -> None:
+        sql = """UPDATE tokens SET last_used = ?1
+                 WHERE id = ?2 AND (last_used IS NULL OR last_used <= ?3)"""
+        self._conn.execute(sql, (_encode(at), id, _encode(at - timedelta(minutes=1))))
+
+    def wanting(self, overhead_mib: int, limit: int, *, joined: bool) -> list[Waiting]:
+        """In queue order. Those not joined are on their way, making a disk."""
+        sql = f"""SELECT o.*, m.vcpus AS vcpus, m.mem_mib + ? AS mem_mib
+                  FROM {WANTS_A_SLOT} {JOINED if joined else ""}
+                  ORDER BY {QUEUE_ORDER} LIMIT ?"""
+        return [
+            Waiting(
+                operation=_load(t.Operation, row), vcpus=row["vcpus"],
+                mem_mib=row["mem_mib"],
+            )
+            for row in self._conn.execute(sql, (overhead_mib, limit))
+        ]  # fmt: skip
+
+    def count_wanting(self) -> int:
+        sql = f"SELECT count(*) FROM {WANTS_A_SLOT}"
+        return self._conn.execute(sql).fetchone()[0]
+
+    def queue_position(self, id: t.OperationId) -> int | None:
+        queue = f"{WANTS_A_SLOT} {JOINED}"
+        sql = f"""SELECT count(*) FROM {queue} AND ({QUEUE_ORDER}) <=
+                  (SELECT {QUEUE_ORDER} FROM {queue} AND o.id = ?)"""
+        return self._conn.execute(sql, (id,)).fetchone()[0] or None
+
+    def slots(self) -> list[t.Slot]:
+        return [_load(t.Slot, r) for r in self._conn.execute("SELECT * FROM slots")]
+
+    def _set_instance(self, machine_id: str, instance_id: str | None, at: datetime):
+        sql = """UPDATE machines
+                 SET instance_id = ?, revision = revision + 1, updated_at = ?
+                 WHERE id = ?"""
+        self._conn.execute(sql, (instance_id, _encode(at), machine_id))
+
+    def acquire_slot(self, slot: t.Slot, budget: t.Budget) -> t.Slot | None:
+        """The slot the machine now holds, or None if this one does not fit."""
+        sql = "SELECT * FROM slots WHERE machine_id = ?"
+        if held := self._one(t.Slot, sql, (slot.machine_id,)):
+            return held
+        sql = """INSERT INTO slots
+                 SELECT :machine_id, :instance_id, :vcpus, :mem_mib, :acquired_at
+                 FROM (SELECT count(*) AS held, coalesce(sum(mem_mib), 0) AS mem,
+                              coalesce(sum(vcpus), 0) AS cpus FROM slots)
+                 WHERE held < :max_instances AND mem + :mem_mib <= :mem_budget_mib
+                   AND cpus + :vcpus <= :vcpu_budget"""
+        if not self._conn.execute(sql, _row(slot) | asdict(budget)).rowcount:
+            return None
+        self._set_instance(slot.machine_id, slot.instance_id, slot.acquired_at)
+        return slot
+
+    def release_slot(self, machine_id: t.MachineId, at: datetime) -> None:
+        sql = "DELETE FROM slots WHERE machine_id = ?"
+        if self._conn.execute(sql, (machine_id,)).rowcount:
+            self._set_instance(machine_id, None, at)
+
+    def hold_lease(self, lease: t.Lease, now: datetime, most: int) -> bool:
+        """False means the machine has its most leases and this is not one of them."""
+        sql = "DELETE FROM leases WHERE machine_id = ? AND expires_at <= ?"
+        self._conn.execute(sql, (lease.machine_id, _encode(now)))
+        sql = """INSERT INTO leases SELECT :machine_id, :lease_id, :expires_at
+                 WHERE :most > (SELECT count(*) FROM leases
+                                WHERE machine_id = :machine_id)
+                    OR EXISTS (SELECT 1 FROM leases WHERE machine_id = :machine_id
+                               AND lease_id = :lease_id)
+                 ON CONFLICT DO UPDATE SET expires_at = excluded.expires_at"""
+        return bool(self._conn.execute(sql, _row(lease) | {"most": most}).rowcount)
+
+    def release_lease(self, machine_id: t.MachineId, lease_id: str) -> bool:
+        sql = "DELETE FROM leases WHERE machine_id = ? AND lease_id = ?"
+        return bool(self._conn.execute(sql, (machine_id, lease_id)).rowcount)
+
+    def lease_ends(self) -> dict[t.MachineId, datetime]:
+        """When the last lease of each machine ends, expired ones included."""
+        sql = "SELECT machine_id, max(expires_at) FROM leases GROUP BY machine_id"
+        rows = self._conn.execute(sql)
+        return {id: datetime.fromisoformat(end) for id, end in rows}
+
+    def replay(self, key: str, fingerprint: str) -> t.Idempotency | None:
+        """The first response for this key, or None if the key is new."""
+        sql = "SELECT * FROM idempotency WHERE key = ?"
+        first = self._one(t.Idempotency, sql, (key,))
+        if first and first.fingerprint != fingerprint:
+            raise Refused(HttpErrorCode.IDEMPOTENCY_CONFLICT)
+        return first
+
+    def remember(self, row: t.Idempotency) -> None:
+        self._insert("idempotency", row)
+
+    def purge_idempotency(self, now: datetime) -> None:
+        sql = "DELETE FROM idempotency WHERE created_at < ?"
+        self._conn.execute(sql, (_encode(now - KEPT_FOR),))
+
+    def purge_tombstones(self, now: datetime) -> None:
+        """The rows of machines long deleted. Events stay: the log is append only."""
+        old = "FROM machines WHERE state = 'deleted' AND updated_at < ?"
+        cutoff = (_encode(now - KEPT_FOR),)
+        for table in ("operations", "leases"):
+            sql = f"DELETE FROM {table} WHERE machine_id IN (SELECT id {old})"
+            self._conn.execute(sql, cutoff)
+        self._conn.execute(f"DELETE {old}", cutoff)
+
+    def touch(self, machine_id: t.MachineId, at: datetime) -> None:
+        sql = """UPDATE machines SET last_activity_at = ?, revision = revision + 1
+                 WHERE id = ?"""
+        self._conn.execute(sql, (_encode(at), machine_id))
+
+    def begin_exec(self, row: t.Exec) -> None:
+        self._insert("execs", row)
+        self.touch(row.machine_id, row.started_at)
+        sql = """DELETE FROM execs
+                 WHERE machine_id = ?1 AND exit_code IS NOT NULL AND id NOT IN
+                 (SELECT id FROM execs WHERE machine_id = ?1
+                  ORDER BY id DESC LIMIT ?2)"""
+        self._conn.execute(sql, (row.machine_id, EXECS_KEPT))
+
+    def end_exec(self, row: t.Exec, at: datetime) -> None:
+        fixed = {"id", "machine_id", "command", "started_at"}
+        self._update("execs", row, fixed, " WHERE id = :id")
+        self.touch(row.machine_id, at)
+
+    def open_execs(self) -> list[t.Exec]:
+        sql = "SELECT * FROM execs WHERE exit_code IS NULL"
+        return [_load(t.Exec, r) for r in self._conn.execute(sql)]
+
+    def execs(self, machine_id: t.MachineId) -> list[t.Exec]:
+        """Newest first."""
+        sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC"
+        return [_load(t.Exec, r) for r in self._conn.execute(sql, (machine_id,))]
+
+    def append_event(
+        self,
+        at: datetime,
+        kind: str,
+        data: Mapping[str, object],
+        machine_id: t.MachineId | None = None,
+        operation_id: t.OperationId | None = None,
+    ) -> t.Event:
+        sql = """INSERT INTO events (at, kind, machine_id, operation_id, data)
+                 VALUES (?, ?, ?, ?, ?) RETURNING *"""
+        args = (_encode(at), kind, machine_id, operation_id, _encode(data))
+        return self._one(t.Event, sql, args)
+
+    def events_after(self, seq: int, limit: int) -> list[t.Event]:
+        sql = "SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?"
+        return [_load(t.Event, r) for r in self._conn.execute(sql, (seq, limit))]
+
+    def last_event(self) -> int:
+        sql = "SELECT coalesce(max(seq), 0) FROM events"
+        return self._conn.execute(sql).fetchone()[0]
+
+    def count_events(self, kind: str, since: datetime) -> int:
+        sql = "SELECT count(*) FROM events WHERE kind = ? AND at >= ?"
+        return self._conn.execute(sql, (kind, _encode(since))).fetchone()[0]
+
+
+class Store:
+    def __init__(self, path: Path):
+        self._lock = RLock()
+        self._conn = sqlite3.connect(
+            path, timeout=30, isolation_level=None, check_same_thread=False
+        )
+        self._conn.row_factory = sqlite3.Row
+        with path.with_name(f"{path.name}.open-lock").open("w") as lock:
+            # Switching a new file to WAL ignores the busy timeout.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.execute(META)
+            sql = """INSERT INTO meta (install_id, schema_version)
+                     SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM meta)"""
+            self._conn.execute(sql, (str(uuid4()), SCHEMA_VERSION))
+            sql = "SELECT install_id, schema_version FROM meta"
+            self.meta = _load(t.Meta, self._conn.execute(sql).fetchone())
+            if self.meta.schema_version > SCHEMA_VERSION:
+                self._conn.close()
+                raise NewerSchema(f"{path} has schema {self.meta.schema_version}")
+            if self.meta.schema_version < SCHEMA_VERSION:
+                migrate(path)
+                self.meta = replace(self.meta, schema_version=SCHEMA_VERSION)
+            self._conn.executescript(SCHEMA.read_text())
+        self._records = sqlite3.connect(
+            path, timeout=30, isolation_level=None, check_same_thread=False
+        )
+        self._records.row_factory = sqlite3.Row
+        self._records.execute("PRAGMA synchronous = NORMAL")
+
+    @contextmanager
+    def _atomically(self, conn: sqlite3.Connection) -> Iterator[Transaction]:
+        with self._lock:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield Transaction(conn)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def transaction(self) -> AbstractContextManager[Transaction]:
+        """Takes the write lock first, so reads inside cannot go stale. Never await."""
+        return self._atomically(self._conn)
+
+    def records(self) -> AbstractContextManager[Transaction]:
+        """A transaction for exec records. A power loss may lose its last commits."""
+        return self._atomically(self._records)
+
+    def close(self) -> None:
+        self._records.close()
+        self._conn.close()

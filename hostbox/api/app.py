@@ -1,0 +1,122 @@
+import asyncio
+import logging
+from collections.abc import Callable
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi import FastAPI, Request, Response
+from starlette.exceptions import HTTPException
+
+from hostbox.api.auth import MCP, admit, owner_token, refuse_an_ended_answer
+from hostbox.api.errors import ApiError
+from hostbox.api.exec import Seats
+from hostbox.api.host import Host
+from hostbox.api.limits import FAILED, BodyCap, Limits, Release
+from hostbox.api.mcp import Lapsing, serve
+from hostbox.api.pair import Pairing
+from hostbox.api.routes import ROUTES, refresh_templates, ulid
+from hostbox.domain.errors import HttpErrorCode as Http
+from hostbox.engine.converger import Converger
+from hostbox.engine.orphans import kill_orphans
+from hostbox.engine.reaper import Reaper
+from hostbox.engine.reconciler import Reconciler
+from hostbox.engine.sampler import Sampler
+from hostbox.store.store import Refused
+
+SAID = {
+    Http.IDEMPOTENCY_CONFLICT: "this Idempotency-Key was used for a different request",
+    Http.NAME_TAKEN: "this name is taken",
+    Http.OPERATION_CONFLICT: "another operation is active on this machine",
+}
+
+
+def create_app(
+    store, runtime, host: Host, token: str,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    token_file: Path | None = None,
+    mcp: Callable | None = None,
+) -> FastAPI:  # fmt: skip
+    converger = Converger(store, runtime, host.budget)
+    reaper = Reaper(store, runtime, converger, now=now)
+    reconciler = Reconciler(store, runtime, converger, now=now)
+    sampler = Sampler(store, runtime, reconciler, converger.metrics, now=now)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        with store.transaction() as tx:
+            orphans = tx.open_execs()
+        converger.recover()
+        await refresh_templates(app.state)
+        tasks = (
+            reaper.run(), reconciler.run(), sampler.run(),
+            kill_orphans(store, runtime, orphans),
+        )  # fmt: skip
+        ticking = [asyncio.create_task(task) for task in tasks]
+        yield
+        for task in ticking:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        await asyncio.gather(*(run.stop() for run in app.state.running.values()))
+
+    app = FastAPI(
+        lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
+        redirect_slashes=False,
+    )  # fmt: skip
+    app.state.store, app.state.runtime = store, runtime
+    app.state.converger, app.state.reaper = converger, reaper
+    app.state.reconciler, app.state.metrics = reconciler, converger.metrics
+    app.state.sampler = sampler
+    app.state.host = host
+    app.state.pairing, app.state.token = Pairing(), token
+    app.state.token_file, app.state.token_seen = token_file, None
+    app.state.templates = ()
+    app.state.seats, app.state.running = Seats(), {}
+    app.state.limits = limits = Limits()
+    for method, path, handler in ROUTES:
+        app.add_api_route(path, handler, methods=[method])
+    app.state.mcp = mcp
+    if mcp:
+        app.add_api_route(MCP, serve, methods=["POST"])
+
+    @app.exception_handler(HTTPException)
+    async def no_route(request: Request, error: HTTPException):
+        if request.url.path == MCP and error.status_code == 405:
+            return Response(status_code=405, headers={"Allow": "POST"})
+        said = f"no route {request.method} {request.url.path}"
+        return ApiError(Http.NOT_FOUND, said).render(request.state.id)
+
+    app.add_middleware(BodyCap)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        id = request.state.id = f"req_{ulid()}"
+        try:
+            try:
+                admit(
+                    request, owner_token(app.state), host.allowed_hosts, limits.hold
+                )
+            except ApiError as error:
+                if error.code not in FAILED:
+                    raise
+                raise limits.failed(request, error) from None
+            response = await call_next(request)
+            refuse_an_ended_answer(request)
+        except ApiError as error:
+            response = error.render(id)
+        except Refused as no:
+            active = no.operation_id
+            said = SAID.get(no.code, no.code)
+            response = ApiError(no.code, said, bool(active), active).render(id)
+        except Exception:
+            logging.exception(id)
+            response = ApiError(Http.INTERNAL, "a bug; see the log").render(id)
+        response.headers["X-Request-Id"] = id
+        if response.status_code == 401 and request.url.path == MCP:
+            response.headers["WWW-Authenticate"] = "Bearer"
+        return response
+
+    app.add_middleware(Lapsing, store=store)
+    app.add_middleware(Release)
+    return app

@@ -1,0 +1,52 @@
+import asyncio
+
+from hostbox.domain.capabilities import Capabilities
+from hostbox.runtime import base
+from hostbox.runtime.fake import COUNTER, FakeRuntime
+
+CAPS = Capabilities(True, False, False, False, 0)
+SPEC = base.InstanceSpec(
+    "i-a", "m-a", "ours", "r", "sha256:t", 1, 256, base.NoNetwork(), {}, False
+)
+
+
+def line(text):
+    return base.ExecSpec(["bash", "-c", text], "/", {}, None, "agent", 60)
+
+
+def test_every_effect_is_on_disk_before_the_call_returns(tmp_path):
+    def reopened():
+        return FakeRuntime(CAPS, "ours", state_dir=tmp_path / "fake")
+
+    async def scenario():
+        runtime = reopened()
+        await runtime.ensure_disk("m-a", 1, None)
+        assert [d.machine_id for d in await reopened().list_disks()] == ["m-a"]
+
+        await runtime.ensure_instance(SPEC)
+        await (await runtime.exec("i-a", line("echo kept > /data/f"))).wait()
+        await runtime.suspend_instance("i-a")
+        seen = reopened()
+        assert [i.machine_id for i in await seen.list_images()] == ["m-a"]
+        assert [i.phase for i in await seen.list_instances()] == ["exited"]
+
+        await runtime.destroy_instance("i-a")
+        assert await reopened().list_instances() == []
+        await runtime.ensure_instance(SPEC)
+        read = await reopened().exec("i-a", line("cat /data/f"))
+        assert [part async for part in read.output()][0] == ("stdout", b"kept\n")
+
+    asyncio.run(scenario())
+
+
+def test_a_command_that_ended_is_not_running_when_reloaded(tmp_path):
+    async def scenario():
+        runtime = FakeRuntime(CAPS, "ours", state_dir=tmp_path)
+        await runtime.ensure_disk("m-a", 1, None)
+        await runtime.ensure_instance(SPEC)
+        command = await runtime.exec("i-a", line(COUNTER))
+        await command.kill()
+        again = FakeRuntime(CAPS, "ours", state_dir=tmp_path)
+        assert again._host.instances["i-a"].memory.running == {}
+
+    asyncio.run(scenario())

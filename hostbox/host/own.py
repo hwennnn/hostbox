@@ -1,0 +1,273 @@
+import json
+import os
+import re
+import shutil
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from fnmatch import fnmatchcase
+from os.path import isfile, islink, lexists
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory, mkstemp
+
+from hostbox.host.box import Box, put, read, temporary
+from hostbox.host.plan import Refused
+from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, MARK
+
+OPT = "/opt/hostbox"
+LINK = "/usr/local/bin/hostbox"
+DATA = "/var/lib/hostbox"
+DATABASE = f"{DATA}/hostbox.sqlite3"
+BACKUPS = f"{DATA}/backup"
+TEMPLATES = f"{DATA}/templates"
+UPGRADING = f"{DATA}/upgrading.json"
+APPLYING = f"{DATA}/applying.json"
+CONFIG_DIR = "/etc/hostbox"
+CONFIG = f"{CONFIG_DIR}/config.toml"
+INSTALL_ID = f"{CONFIG_DIR}/install_id"
+TOKEN = f"{CONFIG_DIR}/token"
+SERVICE = "/etc/systemd/system/hostboxd.service"
+SLICE = f"/etc/systemd/system/{GUEST_SLICE}"
+SYSCTL = "/etc/sysctl.d/90-hostbox.conf"
+SETTINGS = (SERVICE, SLICE, SYSCTL, CONFIG, FIREWALL_PATH)
+WRITTEN = (*SETTINGS, TOKEN, INSTALL_ID, UPGRADING, APPLYING, f"{TEMPLATES}/*/*")
+MADE_MARK, DONE_MARK = "made-by-hostbox", "unpacked"
+TOKEN_FORM = r"hbo_[A-Za-z0-9_-]{43}"
+ID_FORM = r"[0-9a-f-]{36}\n"
+MARKER_FORM = r"[0-9a-f]{64}\n"
+
+type Proof = Callable[[Box, Path], bool]
+
+
+def foreign(*paths: Path) -> Refused:
+    names = ", ".join(map(str, paths))
+    return Refused(f"hostbox did not make {names}; move it away first")
+
+
+def stored_id(place: str) -> str | None:
+    try:
+        with closing(sqlite3.connect(place, uri=True)) as data:
+            found = data.execute("SELECT install_id FROM meta").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return found[0] if found else None
+
+
+def database_id(path: Path) -> str | None:
+    wal, shm = f"{path}-wal", f"{path}-shm"
+    if any(map(islink, (path, wal, shm))):
+        return None
+    if isfile(wal) and isfile(shm):
+        # Joins SQLite's locks and writes nothing, but only with both files there.
+        return stored_id(f"{path.as_uri()}?mode=ro&readonly_shm=1")
+    with TemporaryDirectory() as folder:
+        copy = f"{folder}/{path.name}"
+        # A connection starting now only moves frames out of the WAL, so copy it first.
+        for part, twin in ((wal, f"{copy}-wal"), (str(path), copy)):
+            if isfile(part):
+                shutil.copyfile(part, twin)
+        return stored_id(Path(copy).as_uri())
+
+
+def installed_version(box: Box) -> str | None:
+    link = box.at(LINK)
+    home = link.readlink().parent.parent if link.is_symlink() else None
+    return home.name if home and home.parent == box.at(OPT) else None
+
+
+def is_home(path: Path) -> bool:
+    marks = (path / MADE_MARK, path / DONE_MARK)
+    return not path.is_symlink() and any(mark.exists() for mark in marks)
+
+
+def homes(box: Box) -> list[Path]:
+    opt = box.at(OPT)
+    ours = opt.is_dir() and not opt.is_symlink()
+    return list(filter(is_home, opt.iterdir())) if ours else []
+
+
+def foreign_in_opt(box: Box) -> list[Path]:
+    opt = box.at(OPT)
+    if not lexists(opt):
+        return []
+    if opt.is_symlink() or not opt.is_dir():
+        return [opt]
+    found = list(opt.iterdir())
+    return [path for path in found if not is_home(path)] if found else [opt]
+
+
+def check_home(home: Path) -> None:
+    inside = home.resolve()
+    links = (path for path in home.rglob("*") if path.is_symlink())
+    if out := [path for path in links if not path.resolve().is_relative_to(inside)]:
+        raise foreign(*out)
+
+
+def check_opt(box: Box) -> None:
+    if taken := foreign_in_opt(box):
+        raise foreign(*taken)
+    for home in homes(box):
+        check_home(home)
+
+
+def plain(_: Box, path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def folder(_: Box, path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def shaped(form: str) -> Proof:
+    def proof(box: Box, path: Path) -> bool:
+        text = path.read_text(errors="replace") if plain(box, path) else ""
+        return re.fullmatch(form, text) is not None
+
+    return proof
+
+
+def marked(box: Box, path: Path) -> bool:
+    return plain(box, path) and path.read_bytes().startswith(MARK.encode())
+
+
+def our_link(box: Box, _: Path) -> bool:
+    return installed_version(box) is not None
+
+
+def record(box: Box, path: Path) -> bool:
+    try:
+        return plain(box, path) and set(json.loads(path.read_text())) == {"from", "to"}
+    except (ValueError, TypeError):
+        return False
+
+
+def unapplied(box: Box, path: Path) -> bool:
+    try:
+        found = json.loads(path.read_text()) if plain(box, path) else None
+    except ValueError:
+        return False
+    return isinstance(found, list) and all(name in SETTINGS for name in found)
+
+
+def database(box: Box, path: Path) -> bool:
+    return plain(box, path) and database_id(path) is not None
+
+
+def backup(box: Box, path: Path) -> bool:
+    ids = database_id(box.at(DATABASE)), read(box, INSTALL_ID).strip()
+    return plain(box, path) and database_id(path) in ids
+
+
+def data_folder(box: Box, path: Path) -> bool:
+    if not folder(box, path):
+        return False
+    return lexists(box.at(DATABASE)) or not any(path.iterdir())
+
+
+def config_folder(box: Box, path: Path) -> bool:
+    known = {box.at(place) for place in (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID)}
+    known |= set(map(temporary, known))
+    return folder(box, path) and set(path.iterdir()) <= known
+
+
+PROOFS: tuple[tuple[str, Proof], ...] = (
+    (LINK, our_link),
+    (SERVICE, marked),
+    (SLICE, marked),
+    (SYSCTL, marked),
+    (CONFIG_DIR, config_folder),
+    (CONFIG, marked),
+    (FIREWALL_PATH, marked),
+    (TOKEN, shaped(TOKEN_FORM)),
+    (INSTALL_ID, shaped(ID_FORM)),
+    (DATA, data_folder),
+    (UPGRADING, record),
+    (APPLYING, unapplied),
+    (DATABASE, database),
+    (f"{DATABASE}-*", plain),
+    (BACKUPS, folder),
+    (f"{BACKUPS}/[!.]*", backup),
+    (TEMPLATES, folder),
+    (f"{TEMPLATES}/*", folder),
+    (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
+    *((str(temporary(PurePosixPath(path))), plain) for path in WRITTEN),
+)
+
+
+def claim(box: Box, path: str) -> None:
+    place = PurePosixPath(path)
+    for step in (*reversed(place.parents), place):
+        proofs = [proof for row, proof in PROOFS if fnmatchcase(str(step), row)]
+        if step == place and not proofs:
+            raise KeyError(path)
+        if proofs and lexists(box.at(str(step))):
+            if not proofs[-1](box, box.at(str(step))):
+                raise foreign(box.at(str(step)))
+
+
+def check_data(box: Box, adopt: bool) -> None:
+    path = box.at(DATABASE)
+    recorded, found = read(box, INSTALL_ID).strip(), None
+    if lexists(path):
+        found = database_id(path)
+    if found is None or adopt or found == recorded:
+        return
+    if recorded or installed_version(box) is None:
+        raise Refused(f"{path.parent} holds install {found}; --adopt takes it over")
+
+
+def check_places(box: Box, adopt: bool = False) -> None:
+    for place, _ in PROOFS:
+        wild = "*" in place
+        found = box.root.glob(place.lstrip("/")) if wild else [box.at(place)]
+        for path in found:
+            claim(box, f"/{path.relative_to(box.root)}")
+    check_data(box, adopt)
+
+
+def check_host(box: Box, adopt: bool = False) -> None:
+    check_opt(box)
+    check_places(box, adopt)
+
+
+def installed_here(box: Box) -> bool:
+    data = read(box, INSTALL_ID) and lexists(box.at(DATABASE))
+    return bool(installed_version(box) or homes(box) or data)
+
+
+def write(
+    box: Box, path: str, text: str, mode: int = 0o644, group: str | None = None
+) -> bool:
+    claim(box, path)
+    return put(box, path, text, mode, group)
+
+
+def remove(box: Box, path: str) -> None:
+    claim(box, path)
+    box.at(path).unlink(missing_ok=True)
+
+
+def remove_temporaries(box: Box) -> None:
+    for row in WRITTEN:
+        for path in box.root.glob(str(temporary(PurePosixPath(row))).lstrip("/")):
+            claim(box, f"/{path.relative_to(box.root)}")
+            path.unlink()
+
+
+def remove_tree(box: Box, path: str) -> None:
+    claim(box, path)
+    if box.at(path).exists():
+        shutil.rmtree(box.at(path))
+
+
+def remove_homes(box: Box, *keep: str) -> None:
+    for home in homes(box):
+        if home.name not in keep:
+            check_home(home)
+            shutil.rmtree(home)
+
+
+def spare(beside: Path) -> Path:
+    made, name = mkstemp(prefix=f".{beside.name}.", dir=beside.parent)
+    os.close(made)
+    return Path(name)

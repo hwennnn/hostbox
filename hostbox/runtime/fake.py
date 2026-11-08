@@ -1,0 +1,652 @@
+import asyncio
+import inspect
+import pickle
+import posixpath
+import shlex
+import signal
+from base64 import b64encode
+from collections.abc import AsyncIterator, Callable, Iterable
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.types import Template
+from hostbox.runtime import base, guest_files
+
+COUNTER = 'i=0; while :; do i=$((i+1)); echo "$$ $i" >> /data/count; sleep 0.05; done'
+TRAP_TERM = (
+    "trap 'touch /data/term; exit' TERM; touch /data/armed; "
+    "while :; do sleep 0.05; done"
+)
+INTERLEAVED = "echo one; sleep 0.2; echo two >&2; sleep 0.2; echo three"
+SPLIT_CHARACTER = r"printf '\xc3'; sleep 0.2; printf '\xa9'"
+JUST_OVER_THE_HOLD = f"head -c {2**20 + 2**16} /dev/zero"
+FLOOD = "yes"
+WRITES_THEN_HANGS = f"{JUST_OVER_THE_HOLD}; sleep 30"
+SCRIPTED = {
+    JUST_OVER_THE_HOLD: (("stdout", bytes(2**20)), ("stdout", bytes(2**16))),
+    INTERLEAVED: (("stdout", b"one\n"), ("stderr", b"two\n"), ("stdout", b"three\n")),
+    SPLIT_CHARACTER: (("stdout", b"\xc3"), ("stdout", b"\xa9")),
+}
+DANGLING = ("|", "||", "&&", ">", "<")
+DIRECTORIES = ("/", "/data", "/data/home", "/tmp", "/usr")
+MOD_TIME = 1_800_000_000
+JOBS = "/data/.hostbox/jobs"
+JOB_LOG_PAGE = 768 * 2**10
+FILE_TYPE, DIR_BITS = 0o100000, 0o40755
+
+
+class Crashed(Exception):
+    pass
+
+
+@dataclass
+class FaultPlan:
+    fail_next: set[str] = field(default_factory=set)
+    crash_after: set[str] = field(default_factory=set)
+    stop_restore: Literal["load", "removal"] | None = None
+    unavailable: str | None = None
+
+    def reach(self, step: Literal["load", "removal"]) -> None:
+        if self.stop_restore == step:
+            self.stop_restore = None
+            raise Crashed(step)
+
+
+KILLED = base.ExitStatus(137, 9, False, False)
+TIMED_OUT = base.ExitStatus(124, None, True, False)
+
+
+@dataclass
+class _Process:
+    stdout: bytes = b""
+    stderr: bytes = b""
+    stop: Callable[[], object] = lambda: None
+    status: base.ExitStatus | None = None
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    parts: tuple[tuple[Literal["stdout", "stderr"], bytes], ...] = ()
+
+    def end(self, status: base.ExitStatus) -> None:
+        if self.status is None:
+            self.stop()
+            self.status = status
+            self.ended.set()
+
+    async def output(self) -> AsyncIterator[tuple[Literal["stdout", "stderr"], bytes]]:
+        await self.ended.wait()
+        for part in self.parts or (("stdout", self.stdout), ("stderr", self.stderr)):
+            yield part
+
+    async def wait(self) -> base.ExitStatus:
+        await self.ended.wait()
+        return self.status
+
+    async def kill(self) -> None:
+        self.end(KILLED)
+
+
+def _finished(code: int, stdout=b"", stderr=b"", oom_killed=False) -> _Process:
+    process = _Process(stdout, stderr)
+    process.end(base.ExitStatus(code, 9 if oom_killed else None, False, oom_killed))
+    return process
+
+
+def _is_mib(size: str) -> bool:
+    return size.endswith("M") and size[:-1].isdecimal()
+
+
+def _at(spec: base.ExecSpec, path: str) -> str:
+    return posixpath.normpath(posixpath.join(spec.cwd, path))
+
+
+@dataclass
+class _Disk:
+    install_id: str
+    size_gib: int
+    files: dict[str, bytes] = field(default_factory=dict)
+    modes: dict[str, int] = field(default_factory=dict)
+    links: dict[str, str] = field(default_factory=dict)
+
+
+def _written(disk: _Disk) -> int:
+    return sum(map(len, disk.files.values()))
+
+
+@dataclass
+class _Memory:
+    running: dict[int, str] = field(default_factory=dict)
+    counts: dict[int, int] = field(default_factory=dict)
+    tokens: dict[int, str | None] = field(default_factory=dict)
+    tmp: dict[str, bytes] = field(default_factory=dict)
+    jobs: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class _Instance:
+    install_id: str
+    spec: base.InstanceSpec
+    status: base.InstanceStatus
+    memory: _Memory
+    processes: list[_Process] = field(default_factory=list)
+
+    def __getstate__(self) -> dict[str, object]:
+        return self.__dict__ | {"processes": []}
+
+    def end_processes(self) -> None:
+        for process in self.processes:
+            process.end(KILLED)
+
+
+@dataclass
+class FakeHost:
+    disks: dict[str, _Disk] = field(default_factory=dict)
+    instances: dict[str, _Instance] = field(default_factory=dict)
+    images: dict[str, _Instance] = field(default_factory=dict)
+    snapshots: dict[str, _Disk] = field(default_factory=dict)
+
+
+def _with_faults(cls: type) -> type:
+    def faulted(name, method):
+        signature = inspect.signature(method)
+
+        async def call(self, *args, **kwargs):
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            received = {k: v for k, v in bound.arguments.items() if k != "self"}
+            self.calls.append((name, received))
+            if self.faults.unavailable is not None:
+                raise base.RuntimeUnavailable(self.faults.unavailable)
+            if name in self.faults.fail_next:
+                self.faults.fail_next.remove(name)
+                raise base.RuntimeUnavailable(f"fault plan failed {name}")
+            try:
+                result = await method(self, *args, **kwargs)
+            finally:
+                if not name.startswith("list_"):
+                    self._save()
+            if name in self.faults.crash_after:
+                self.faults.crash_after.remove(name)
+                raise Crashed(name)
+            return result
+
+        return call
+
+    for name, method in inspect.getmembers(cls, inspect.iscoroutinefunction):
+        setattr(cls, name, faulted(name, method))
+    return cls
+
+
+@_with_faults
+class FakeRuntime:
+    kind = "fake"
+
+    def __init__(
+        self,
+        capabilities: Capabilities,
+        install_id: str,
+        host: FakeHost | None = None,
+        templates: Iterable[Template] = (),
+        state_dir: Path | None = None,
+    ) -> None:
+        self.install_id = install_id
+        self.faults = FaultPlan()
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self._capabilities = capabilities
+        self._state = state_dir and state_dir / "host.pickle"
+        self._host = host or self._load()
+        self.templates = list(templates)
+
+    def _load(self) -> FakeHost:
+        if self._state and self._state.exists():
+            return pickle.loads(self._state.read_bytes())
+        return FakeHost()
+
+    def _save(self) -> None:
+        if self._state:
+            self._state.parent.mkdir(exist_ok=True)
+            temporary = self._state.with_suffix(".tmp")
+            temporary.write_bytes(pickle.dumps(self._host))
+            temporary.replace(self._state)
+
+    def capabilities(self) -> Capabilities:
+        return self._capabilities
+
+    async def list_templates(self) -> list[Template]:
+        return list(self.templates)
+
+    def lose_every_instance(self) -> None:
+        for instance in self._host.instances.values():
+            instance.end_processes()
+        self._host.instances.clear()
+        self._save()
+
+    def die(self, instance_id: str, reason: str = "exited") -> None:
+        instance = self._host.instances[instance_id]
+        instance.end_processes()
+        instance.status = replace(instance.status, phase="exited", exit_reason=reason)
+
+    def _mine[T](self, table: dict[str, T]) -> dict[str, T]:
+        return {k: v for k, v in table.items() if v.install_id == self.install_id}
+
+    def _refuse_foreign(self, machine_id: str, *others: _Instance | None) -> None:
+        host = self._host
+        held = (host.disks.get(machine_id), host.images.get(machine_id), *others)
+        if any(item and item.install_id != self.install_id for item in held):
+            raise base.DiskBusy(machine_id)
+
+    async def ensure_disk(
+        self, machine_id: str, size_gib: int, source: base.SnapshotRef | None
+    ) -> None:
+        self._refuse_foreign(machine_id)
+        saved = self._mine(self._host.snapshots)
+        if source and source not in saved and machine_id not in self._host.disks:
+            raise base.DiskMissing(machine_id)
+        new = deepcopy(saved.get(source, _Disk(self.install_id, size_gib)))
+        self._host.disks.setdefault(machine_id, replace(new, size_gib=size_gib))
+
+    async def remove_disk(self, machine_id: str) -> None:
+        if machine_id in self._mine(self._host.disks):
+            instances = self._mine(self._host.instances).values()
+            if any(i.spec.machine_id == machine_id for i in instances):
+                raise base.DiskBusy(machine_id)
+            del self._host.disks[machine_id]
+
+    async def list_disks(self) -> list[base.DiskInfo]:
+        disks = self._mine(self._host.disks)
+        return [base.DiskInfo(id, d.size_gib * 2**30) for id, d in disks.items()]
+
+    async def measure_disks(self) -> dict[str, int]:
+        disks = self._mine(self._host.disks).items()
+        return {id: _written(d) for id, d in disks}
+
+    async def plant_snapshot(self, snapshot_id: str) -> None:
+        self._host.snapshots[snapshot_id] = _Disk(self.install_id, 1)
+
+    async def save_snapshot(self, machine_id: str, snapshot_id: str) -> int:
+        if snapshot_id not in self._mine(self._host.snapshots):
+            self._refuse_foreign(machine_id, self._host.snapshots.get(snapshot_id))
+            if machine_id not in self._mine(self._host.disks):
+                raise base.DiskMissing(machine_id)
+            instances = self._mine(self._host.instances).values()
+            if any(i.spec.machine_id == machine_id for i in instances):
+                raise base.DiskBusy(machine_id)
+            self._host.snapshots[snapshot_id] = deepcopy(self._host.disks[machine_id])
+        return _written(self._host.snapshots[snapshot_id])
+
+    async def remove_snapshot(self, snapshot_id: str) -> None:
+        if snapshot_id in self._mine(self._host.snapshots):
+            del self._host.snapshots[snapshot_id]
+
+    async def list_snapshots(self) -> list[base.SnapshotInfo]:
+        mine = self._mine(self._host.snapshots).items()
+        return [base.SnapshotInfo(id, _written(d)) for id, d in mine]
+
+    async def ensure_instance(self, spec: base.InstanceSpec) -> base.InstanceStatus:
+        instances = self._host.instances
+        self._refuse_foreign(spec.machine_id, instances.get(spec.instance_id))
+        machines = {i.spec.machine_id: id for id, i in instances.items()}
+        if machines.get(spec.machine_id, spec.instance_id) != spec.instance_id:
+            raise base.DiskBusy(spec.machine_id)
+        if spec.machine_id not in self._host.disks:
+            raise base.DiskMissing(spec.machine_id)
+        if spec.instance_id not in instances:
+            image = self._mine(self._host.images).get(spec.machine_id)
+            if spec.restore and image is None:
+                raise base.ImageMissing(spec.machine_id)
+            phase = "starting" if spec.restore else "ready"
+            status = base.InstanceStatus(
+                spec.instance_id, spec.machine_id, phase, None, datetime.now(UTC)
+            )
+            memory = deepcopy(image.memory) if spec.restore else _Memory()
+            instance = _Instance(self.install_id, spec, status, memory)
+            instances[spec.instance_id] = instance
+            if spec.restore:
+                self.faults.reach("load")
+        instance = instances[spec.instance_id]
+        if instance.status.phase == "starting":
+            if spec.machine_id in self._mine(self._host.images):
+                del self._host.images[spec.machine_id]
+            self.faults.reach("removal")
+            instance.status = replace(instance.status, phase="ready")
+            self._tick(instance)
+        return instance.status
+
+    async def destroy_instance(self, instance_id: str, grace_seconds: int = 0) -> None:
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is None:
+            return
+        traps = TRAP_TERM in instance.memory.running.values()
+        if grace_seconds > 0 and traps and instance.status.phase == "ready":
+            self._write(instance, "/data/term", b"")
+        instance.end_processes()
+        del self._host.instances[instance_id]
+
+    async def list_instances(self) -> list[base.InstanceStatus]:
+        return [i.status for i in self._mine(self._host.instances).values()]
+
+    async def suspend_instance(self, instance_id: str) -> None:
+        if not self._capabilities.suspend:
+            raise base.Unsupported("suspend")
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is not None:
+            self._refuse_foreign(instance.spec.machine_id)
+            instance.status = replace(instance.status, phase="exited")
+            self._host.images[instance.spec.machine_id] = replace(
+                instance, memory=deepcopy(instance.memory), processes=[]
+            )
+
+    async def remove_image(self, machine_id: str) -> None:
+        if machine_id in self._mine(self._host.images):
+            del self._host.images[machine_id]
+
+    async def list_images(self) -> list[base.ImageInfo]:
+        return [
+            base.ImageInfo(id, i.spec.run, i.spec.mem_mib * 2**20)
+            for id, i in self._mine(self._host.images).items()
+        ]
+
+    async def exec(self, instance_id: str, spec: base.ExecSpec) -> _Process:
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is None or instance.status.phase != "ready":
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        self._tick(instance)
+        return self._run(instance, spec)
+
+    async def stats(self, instance_id: str) -> base.Stats:
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is None or instance.status.phase != "ready":
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        memory, disk = instance.memory, self._host.disks[instance.spec.machine_id]
+        return base.Stats(
+            cpu_seconds=sum(memory.counts.values()) * 0.05,
+            mem_bytes=sum(map(len, memory.tmp.values())),
+            mem_limit_bytes=instance.spec.mem_mib * 2**20,
+            pids=1 + len(memory.running),
+            disk_used_bytes=sum(map(len, disk.files.values())),
+        )
+
+    def _tick(self, instance: _Instance) -> None:
+        disk = self._host.disks.get(instance.spec.machine_id)
+        files = disk.files if disk else {}
+        memory = instance.memory
+        for pid, script in memory.running.items():
+            if script == COUNTER:
+                memory.counts[pid] += 1
+                line = f"{pid} {memory.counts[pid]}\n".encode()
+                files["/data/count"] = files.get("/data/count", b"") + line
+
+    def _files_at(self, instance: _Instance, path: str) -> dict[str, bytes] | None:
+        if path.startswith("/data/"):
+            return self._host.disks[instance.spec.machine_id].files
+        volatile = path.startswith(("/tmp/", "/run/"))
+        return instance.memory.tmp if volatile else None
+
+    def _write(self, instance: _Instance, path: str, data: bytes) -> _Process:
+        files = self._files_at(instance, path)
+        if files is None:
+            return _finished(1, stderr=b"Read-only file system")
+        if path.startswith("/data/"):
+            disk = self._host.disks[instance.spec.machine_id]
+            used = sum(map(len, (disk.files | {path: data}).values()))
+            if used > disk.size_gib * 2**30:
+                return _finished(1, stderr=b"No space left on device")
+        files[path] = data
+        return _finished(0)
+
+    def _run(self, instance: _Instance, spec: base.ExecSpec) -> _Process:
+        match spec.argv:
+            case ["bash" | "sh", "-c" | "-lc", line] | [
+                "bash" | "sh", "-c" | "-lc", "--", line,
+            ]:  # fmt: skip
+                return self._run_line(instance, spec, line)
+            case words:
+                return self._run_words(instance, spec, words)
+
+    def _run_line(
+        self, instance: _Instance, spec: base.ExecSpec, line: str
+    ) -> _Process:
+        if line in SCRIPTED:
+            return replace(_finished(0), parts=SCRIPTED[line])
+        if line in (COUNTER, TRAP_TERM, FLOOD, WRITES_THEN_HANGS):
+            memory = instance.memory
+            if line == TRAP_TERM:
+                self._write(instance, "/data/armed", b"")
+            pid = max(memory.counts, default=1) + 1
+            memory.counts[pid] = 0
+            memory.running[pid] = line
+            memory.tokens[pid] = spec.env.get(base.EXEC_TOKEN)
+
+            def stop() -> None:
+                memory.running.pop(pid, None)
+                self._save()
+
+            parts = SCRIPTED[JUST_OVER_THE_HOLD] if line == WRITES_THEN_HANGS else ()
+            process = _Process(stop=stop, parts=parts)
+            instance.processes.append(process)
+            loop = asyncio.get_running_loop()
+            loop.call_later(spec.timeout_seconds, process.end, TIMED_OUT)
+            return process
+
+        try:
+            words = shlex.split(line)
+        except ValueError as error:
+            return _finished(2, stderr=f"bash: {error}\n".encode())
+        match words:
+            case []:
+                return _finished(0)
+            case [*_, last] if last in DANGLING:
+                return _finished(2, stderr=b"bash: syntax error\n")
+            case ["echo", *text, ">", path]:
+                data = f"{' '.join(text)}\n".encode()
+                return self._write(instance, _at(spec, path), data)
+            case ["cat", ">" | ">>" as how, path]:
+                path = _at(spec, path)
+                kept = (self._files_at(instance, path) or {}).get(path, b"")
+                data = (kept if how == ">>" else b"") + (spec.stdin or b"")
+                return self._write(instance, path, data)
+            case ["head", "-c", size, "/dev/zero", ">", path] if _is_mib(size):
+                data = bytes(int(size[:-1]) * 2**20)
+                return self._write(instance, _at(spec, path), data)
+            case ["head", "-c", size, "/dev/zero", "|", "tail", ">", "/dev/null"] if (
+                _is_mib(size)
+            ):
+                too_big = int(size[:-1]) > instance.spec.mem_mib
+                return _finished(137, oom_killed=True) if too_big else _finished(0)
+            case _:
+                return self._run_words(instance, spec, words)
+
+    def _run_words(
+        self, instance: _Instance, spec: base.ExecSpec, words: list[str]
+    ) -> _Process:
+        def read(path: str) -> bytes | None:
+            return (self._files_at(instance, path) or {}).get(path)
+
+        match words:
+            case ["bash", "-c", guest_files.SCRIPT, _, op, *args]:
+                return self._file_helper(instance, spec, op, args)
+            case ["hostbox-job", *job_words]:
+                return self._job_helper(instance, spec, job_words)
+            case [*_, base.KILL_BY_TOKEN, token]:
+                memory = instance.memory
+                for pid in [p for p, t in memory.tokens.items() if t == token]:
+                    memory.running.pop(pid, None)
+                return _finished(0)
+            case ["true"] | ["sync"]:
+                return _finished(0)
+            case ["uname", "-a"]:
+                return _finished(0, b"Linux fake\n")
+            case ["test", "-d", path]:
+                return _finished(0 if path in DIRECTORIES else 1)
+            case ["test", "-L", path]:
+                return _finished(0 if path in self._links(instance) else 1)
+            case ["ln", "-s", target, path]:
+                self._links(instance)[_at(spec, path)] = target
+                return _finished(0)
+            case ["head", "-c", size, "/dev/zero"] if _is_mib(size):
+                return _finished(0, bytes(int(size[:-1]) * 2**20))
+            case ["cat"]:
+                return _finished(0, spec.stdin or b"")
+            case ["cat", "/proc/mounts"]:
+                return _finished(0, b"rootfs / ext4 ro,relatime 0 0\n")
+            case ["cat", path]:
+                data = read(_at(spec, path))
+                if data is None:
+                    return _finished(1, stderr=b"No such file or directory")
+                return _finished(0, data)
+            case ["rm", path]:
+                gone = (self._files_at(instance, _at(spec, path)) or {}).pop(
+                    _at(spec, path), None
+                )
+                return _finished(1 if gone is None else 0)
+            case ["touch" | "/usr/bin/touch", path]:
+                path = _at(spec, path)
+                return self._write(instance, path, read(path) or b"")
+            case ["echo", *text]:
+                return _finished(0, f"{' '.join(text)}\n".encode())
+            case ["fallocate", "-l", size, path] if _is_mib(size):
+                data = bytes(int(size[:-1]) * 2**20)
+                return self._write(instance, _at(spec, path), data)
+            case ["pwd"]:
+                return _finished(0, f"{spec.cwd}\n".encode())
+            case ["id", "-un"]:
+                return _finished(0, f"{spec.user}\n".encode())
+            case ["printenv", name]:
+                value = (instance.spec.env | spec.env).get(name)
+                found = value is not None
+                return _finished(0, f"{value}\n".encode()) if found else _finished(1)
+            case _:
+                return _finished(127, stderr=b"command not found")
+
+    def _links(self, instance: _Instance) -> dict[str, str]:
+        return self._host.disks[instance.spec.machine_id].links
+
+    def _bits(self, instance: _Instance, path: str) -> int:
+        modes = self._host.disks[instance.spec.machine_id].modes
+        return FILE_TYPE | modes.get(path, 0o644)
+
+    def _is_folder(self, instance: _Instance, path: str) -> bool:
+        files = self._files_at(instance, f"{path}/") or {}
+        return path in DIRECTORIES or any(p.startswith(f"{path}/") for p in files)
+
+    def _listing(self, instance: _Instance, path: str) -> bytes:
+        files = self._files_at(instance, f"{path}/") or {}
+        names = {
+            p[len(path) + 1 :].partition("/")[0]
+            for p in files
+            if p.startswith(f"{path}/")
+        }
+        lines = []
+        for name in sorted(names):
+            at = f"{path}/{name}"
+            kind, bits = (
+                ("f", self._bits(instance, at)) if at in files else ("d", DIR_BITS)
+            )
+            size = len(files.get(at, b""))
+            lines.append(f"{kind} {bits & 0o7777:o} {size} {MOD_TIME}.5 {name}\0")
+        return "".join(lines).encode()
+
+    def _file_helper(
+        self, instance: _Instance, spec: base.ExecSpec, op: str, args: list[str]
+    ) -> _Process:
+        path = _at(spec, args[0])
+        if op not in ("look", "read"):
+            return self._file_write(instance, spec, op, path, args[1:])
+        path = self._links(instance).get(path, path)
+        data = (self._files_at(instance, path) or {}).get(path)
+        if self._is_folder(instance, path):
+            if op == "read":
+                return _finished(guest_files.SPECIAL)
+            head = f"{DIR_BITS:x} 4096 {MOD_TIME}\n".encode()
+            return _finished(0, head + self._listing(instance, path))
+        if path.startswith("/dev/"):
+            return _finished(guest_files.SPECIAL)
+        if data is None:
+            return _finished(guest_files.MISSING)
+        head = f"{self._bits(instance, path):x} {len(data)} {MOD_TIME}\n".encode()
+        small = op == "read" or len(data) <= int(args[1])
+        return _finished(0, head + data if small else head)
+
+    def _job_helper(
+        self, instance: _Instance, spec: base.ExecSpec, words: list[str]
+    ) -> _Process:
+        memory = instance.memory
+        files = self._host.disks[instance.spec.machine_id].files
+
+        def state(job: str) -> str:
+            ended = files.get(f"{JOBS}/{job}/exit")
+            alive = "running" if memory.jobs.get(job) in memory.running else "lost"
+            return f"{job} {f'exited({int(ended)})' if ended else alive}\n"
+
+        match words:
+            case ["ls"]:
+                found = sorted(p.split("/")[-2] for p in files if p.endswith("/log"))
+                return _finished(0, "".join(map(state, found)).encode())
+            case ["start", job, "--", *command] if f"{JOBS}/{job}/log" not in files:
+                env = {k: v for k, v in spec.env.items() if k != base.EXEC_TOKEN}
+                asked = replace(spec, argv=command, env=env, timeout_seconds=86400)
+                run = self._run(instance, asked)
+                files[f"{JOBS}/{job}/log"] = run.stdout + run.stderr
+                if run.status is None:
+                    memory.jobs[job] = max(memory.running)
+                else:
+                    files[f"{JOBS}/{job}/exit"] = b"%d\n" % run.status.exit_code
+            case ["kill", _, name] if not hasattr(signal, f"SIG{name}"):
+                return _finished(45)
+            case [_, job, *_] if f"{JOBS}/{job}/log" not in files:
+                return _finished(44)
+            case ["logs", job, place] if place[0] == "+":
+                first = int(place) - 1
+                page = files[f"{JOBS}/{job}/log"][first : first + JOB_LOG_PAGE]
+                return _finished(0, b64encode(page))
+            case ["logs", job, lines]:
+                kept = files[f"{JOBS}/{job}/log"].splitlines(True)
+                return _finished(0, b"".join(kept[len(kept) - int(lines) :]))
+            case ["kill", job, name] if state(job).endswith(" running\n"):
+                memory.running.pop(memory.jobs[job])
+                code = 128 + getattr(signal, f"SIG{name}")
+                files[f"{JOBS}/{job}/exit"] = b"%d\n" % code
+        return _finished(0, state(words[1]).encode())
+
+    def _file_write(
+        self, instance: _Instance, spec: base.ExecSpec, op: str, path: str, args
+    ) -> _Process:
+        files = self._files_at(instance, path) or {}
+
+        def wrote(data: bytes, at: str) -> _Process:
+            done = self._write(instance, at, data)
+            failed = done.status.exit_code
+            return _finished(guest_files.CANNOT, stderr=done.stderr) if failed else done
+
+        match op, args:
+            case "begin", [folder, parents, temporary]:
+                special = path.startswith("/dev/") or self._is_folder(instance, path)
+                if special and path not in self._links(instance):
+                    return _finished(guest_files.SPECIAL)
+                if parents != "true" and not self._is_folder(instance, folder):
+                    return _finished(guest_files.NO_PARENT)
+                return wrote(b"", temporary)
+            case "append", []:
+                return wrote(files[path] + spec.stdin, path)
+            case "commit", [temporary, mode]:
+                self._host.disks[instance.spec.machine_id].modes[path] = int(mode, 8)
+                self._links(instance).pop(path, None)
+                files[path] = files.pop(temporary)
+            case "abort", []:
+                files.pop(path, None)
+        return _finished(0)
+
+    async def list_foreign(self) -> list[base.ForeignInfo]:
+        host = self._host
+        tables = {
+            "disk": host.disks, "instance": host.instances, "image": host.images,
+            "snapshot": host.snapshots,
+        }  # fmt: skip
+        return [
+            base.ForeignInfo(kind, name, item.install_id)
+            for kind, table in tables.items()
+            for name, item in table.items()
+            if item.install_id != self.install_id
+        ]

@@ -1,0 +1,285 @@
+import asyncio
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from hostbox.domain import types as t
+from hostbox.domain.admission import admit, fits_an_empty_pool
+from hostbox.domain.lifecycle import Observed, Step, granted, next_step, snapshot_of
+from hostbox.domain.lifecycle import SnapshotStep as Saving
+from hostbox.domain.lifecycle import StepKind as K
+from hostbox.domain.types import MachineState as S
+from hostbox.domain.types import OperationPhase as Phase
+from hostbox.domain.types import OperationState as OpState
+from hostbox.engine.metrics import Metrics
+from hostbox.engine.orphans import kill_orphan
+from hostbox.runtime import base
+from hostbox.store.store import Store
+
+ATTEMPT_SECONDS = 120
+BACKOFF_CAP_SECONDS = 30
+KEEPS_ITS_IMAGE = (S.SUSPENDING, S.SUSPENDED, S.RESUMING)
+ENDED = (OpState.SUCCEEDED, OpState.FAILED)
+PHASES = {
+    K.MAKE_DISK: Phase.MAKING_DISK, K.ACQUIRE_SLOT: Phase.WAITING_FOR_SLOT,
+    K.LAUNCH: Phase.LAUNCHING, K.SNAP_IMAGE: Phase.SAVING_MEMORY,
+    K.DESTROY: Phase.DESTROYING, K.DROP_IMAGE: Phase.DESTROYING,
+    K.REMOVE_DISK: Phase.REMOVING_DISK, Saving.SAVE: Phase.COPYING_DISK,
+}  # fmt: skip
+
+
+class _Stale(Exception):
+    pass
+
+
+class _Parked(Exception):
+    pass
+
+
+@dataclass
+class _Attempt:
+    deadline: datetime | None = None
+    delay: int = 1
+
+    def gave_up(self, now: datetime) -> bool:
+        return self.deadline is not None and now >= self.deadline
+
+    def next_delay(self, now: datetime) -> int:
+        delay, self.delay = self.delay, min(self.delay * 2, BACKOFF_CAP_SECONDS)
+        self.deadline = self.deadline or now + timedelta(seconds=ATTEMPT_SECONDS)
+        return delay
+
+
+def _assumed(machine: t.Machine, now: datetime) -> Observed:
+    """A machine that holds an image and no instance assumes its image, since no
+    image reads as image_missing and a suspend that finds none drops to stopping."""
+    resting = machine.state is S.SUSPENDING and not machine.instance_id
+    image = machine.state is S.RESUMING or resting
+    return Observed(now, False, image, machine.instance_id, False, gave_up=False)
+
+
+class Converger:
+    def __init__(
+        self, store: Store, runtime: base.Runtime, budget: t.Budget, *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:  # fmt: skip
+        self._store = store
+        self._runtime = runtime
+        self._budget = budget
+        self._now = now
+        self._sleep = sleep
+        self._tasks: dict[t.MachineId, asyncio.Task[None]] = {}
+        self._images: defaultdict[t.MachineId, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.draining = False
+        self.saving: set[t.SnapshotId] = set()
+        self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
+        self.metrics = Metrics()
+
+    def kick(self, machine_id: t.MachineId) -> None:
+        if machine_id not in self._tasks or self._tasks[machine_id].done():
+            self._tasks[machine_id] = asyncio.create_task(self._drive(machine_id))
+
+    def recover(self) -> None:
+        with self._store.transaction() as tx:
+            for operation in tx.active_operations():
+                self.kick(operation.machine_id)
+
+    def drain(self, on: bool) -> None:
+        self.draining = on
+        self.recover()
+
+    async def settle(self) -> None:
+        while running := [x for x in self._tasks.values() if not x.done()]:
+            await asyncio.gather(*running)
+
+    def cancel(self) -> None:
+        for task in self._tasks.values():
+            task.cancel()
+
+    async def _drive(self, machine_id: t.MachineId) -> None:
+        attempt = _Attempt()
+        while True:
+            with self._store.transaction() as tx:
+                machine = tx.machine(machine_id)
+                operation = tx.active_operation(machine_id)
+            if operation is None:
+                return
+            now = self._now()
+            try:
+                async with self._images[machine_id]:
+                    seen, listed = await self._observe(machine, now), True
+            except base.RuntimeUnavailable:
+                seen, listed = _assumed(machine, now), False
+            drained = self._drained(machine)
+            gave_up = attempt.gave_up(now) or self._never_fits(machine) or drained
+            seen = seen._replace(gave_up=gave_up, drained=drained)
+            step = next_step(machine, operation, seen)
+            if step is None:
+                return
+            try:
+                if listed or step.machine.state not in t.RESTING_STATES:
+                    await self._perform(machine, seen, step)
+                if not listed:
+                    raise base.RuntimeUnavailable("cannot list the runtime")
+                attempt = _Attempt()
+            except _Stale:
+                pass
+            except _Parked:
+                return
+            except base.DiskMissing:
+                attempt.deadline = now
+            except (base.RuntimeUnavailable, base.DiskBusy, base.ImageMissing):
+                await self._sleep(attempt.next_delay(now))
+
+    async def drop_stray_image(self, machine_id: t.MachineId) -> bool:
+        """Decides on the rows of this moment. An operation that begins after that
+        observes after the lock, so it never takes the doomed image for its own."""
+        async with self._images[machine_id]:
+            with self._store.transaction() as tx:
+                row, active = tx.machine(machine_id), tx.active_operation(machine_id)
+            if active or (row and row.state in KEEPS_ITS_IMAGE):
+                return False
+            await self._runtime.remove_image(machine_id)
+            return True
+
+    def _drained(self, machine: t.Machine) -> bool:
+        """A queued resume waits it out: giving up would drop its memory image."""
+        waiting = machine.state is S.STARTING and not machine.instance_id
+        return self.draining and waiting
+
+    def _never_fits(self, machine: t.Machine) -> bool:
+        """A smaller config can leave a waiter too big. It must not hold the queue."""
+        if machine.instance_id or machine.state not in (S.STARTING, S.RESUMING):
+            return False
+        mem_mib = machine.mem_mib + self._runtime.capabilities().overhead_mib
+        return not fits_an_empty_pool(machine.vcpus, mem_mib, self._budget)
+
+    async def _observe(self, machine: t.Machine, now: datetime) -> Observed:
+        instances = await self._runtime.list_instances()
+        deleting = machine.state is S.DELETING
+        listed = await self._runtime.list_disks()
+        disks = {d.machine_id for d in listed if d.complete or deleting}
+        images = {i.machine_id for i in await self._runtime.list_images()}
+        mine = [i for i in instances if i.machine_id == machine.id]
+        current = [i for i in mine if i.instance_id == machine.instance_id]
+        ready = any(i.phase == "ready" for i in current)
+        return Observed(
+            now, machine.id in disks, machine.id in images,
+            mine[0].instance_id if mine else None,
+            ready and not self._restored_orphans(machine), gave_up=False,
+        )  # fmt: skip
+
+    def _restored_orphans(self, machine: t.Machine) -> list[t.Exec]:
+        """A resume is not ready while the guest may hold a command nobody owns."""
+        if machine.state is not S.RESUMING:
+            return []
+        with self._store.transaction() as tx:
+            return [r for r in tx.open_execs() if r.machine_id == machine.id]
+
+    async def _perform(self, read: t.Machine, seen: Observed, step: Step) -> None:
+        if step.kind is K.COMMIT_DELETED:
+            self.disk_removed(step.machine.id)
+        if step.kind not in PHASES:
+            return self._commit(read, step)
+        self._begin(step, seen.at)
+        m, runtime = step.machine, self._runtime
+        match step.kind:
+            case K.ACQUIRE_SLOT:
+                self.admit()
+                if not self._holds_slot(m.id):
+                    raise _Parked
+            case K.MAKE_DISK:
+                await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
+            case K.LAUNCH:
+                status = await runtime.ensure_instance(self._spec(m))
+                if status.phase != "ready":
+                    raise base.RuntimeUnavailable(f"{status.instance_id} is not ready")
+                for row in self._restored_orphans(m):
+                    await kill_orphan(self._store, runtime, row)
+            case K.SNAP_IMAGE:
+                await runtime.suspend_instance(seen.instance)
+            case K.DESTROY:
+                grace = step.operation.grace_seconds or 0
+                await runtime.destroy_instance(seen.instance, grace)
+            case K.DROP_IMAGE:
+                await runtime.remove_image(m.id)
+            case K.REMOVE_DISK:
+                await runtime.remove_disk(m.id)
+            case Saving.SAVE:
+                size = await self._save(m.id, snapshot_of(step.operation))
+                ended = replace(
+                    step.operation, state=OpState.SUCCEEDED, updated_at=self._now(),
+                    phase=Phase.COPYING_DISK,
+                )  # fmt: skip
+                self._commit(read, step._replace(operation=ended), size)
+
+    async def _save(self, machine_id: t.MachineId, id: t.SnapshotId) -> int:
+        """A delete ends the operation, not the copy, and only the row can sweep what
+        the copy leaves. _begin refuses an ended operation, so none joins this set."""
+        self.saving.add(id)
+        try:
+            return await self._runtime.save_snapshot(machine_id, id)
+        finally:
+            self.saving.discard(id)
+
+    def _begin(self, step: Step, at: datetime) -> None:
+        to = OpState.QUEUED if step.kind is K.ACQUIRE_SLOT else OpState.RUNNING
+        op = replace(step.operation, state=to, phase=PHASES[step.kind], updated_at=at)
+        with self._store.transaction() as tx:
+            if not tx.write_operation(op):
+                raise _Stale
+
+    def admit(self) -> None:
+        """A kick after a grant is safe: a task parks only after reading its slot."""
+        if self.draining:
+            return
+        at, overhead = self._now(), self._runtime.capabilities().overhead_mib
+        with self._store.transaction() as tx:
+            slots = tx.slots()
+            room = self._budget.max_instances - len(slots)
+            queue = tx.wanting(overhead, max(room, 0) + 1, joined=True)
+            sizes = {entry.operation.id: entry for entry in queue}
+            chosen = admit(queue, slots, self._budget)
+            for operation in chosen:
+                id = operation.machine_id
+                slot = t.Slot(
+                    machine_id=id, instance_id=t.InstanceId(f"i_{uuid4().hex[:26]}"),
+                    vcpus=sizes[operation.id].vcpus,
+                    mem_mib=sizes[operation.id].mem_mib, acquired_at=at,
+                )  # fmt: skip
+                tx.acquire_slot(slot, self._budget)
+                tx.write_machine(granted(tx.machine(id), at))
+        for operation in chosen:
+            waited = (at - operation.enqueued_at).total_seconds()
+            self.metrics.queue_wait.labels(operation.priority).observe(waited)
+            self.kick(operation.machine_id)
+
+    def _holds_slot(self, machine_id: t.MachineId) -> bool:
+        with self._store.transaction() as tx:
+            return tx.machine(machine_id).instance_id is not None
+
+    def _commit(self, read: t.Machine, step: Step, saved: int | None = None) -> None:
+        machine = step.machine
+        with self._store.transaction() as tx:
+            written = tx.write_machine(replace(machine, revision=read.revision))
+            if not (written and tx.write_operation(step.operation)):
+                raise _Stale
+            if machine.instance_id is None:
+                tx.release_slot(machine.id, machine.updated_at)
+            if step.operation.type is t.OperationType.SNAPSHOT:
+                tx.settle_snapshot(machine.id, saved)
+        if step.operation.state in ENDED:
+            self.metrics.ended(machine, step.operation)
+        if machine.state in t.RESTING_STATES:
+            self.admit()
+
+    def _spec(self, machine: t.Machine) -> base.InstanceSpec:
+        return base.InstanceSpec(
+            machine.instance_id, machine.id, self._store.meta.install_id,
+            machine.run_started_at.isoformat(), machine.template_digest,
+            machine.vcpus, machine.mem_mib, base.NoNetwork(), dict(machine.env),
+            restore=machine.state is S.RESUMING,
+        )  # fmt: skip

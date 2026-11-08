@@ -1,0 +1,78 @@
+import re
+from itertools import product
+
+import pytest
+from api_page import CODE, PAGE, cells, section
+
+from hostbox.client.client import made_here
+from hostbox.domain.errors import HttpErrorCode
+from hostbox.mcp.tools import TOOLS, for_scope, next_step, offered
+
+MOST_DESCRIPTION = 600
+TOOL_SETS = {
+    "session": offered(), "admin": offered(admin=True), "machine": offered("m"),
+    "all": for_scope("all", None), "own": for_scope("own", None),
+}  # fmt: skip
+ARGUMENTS = {name for tool in TOOLS for name in tool.properties}
+MESSAGES = (
+    "said", "no snapshot x", "no operation x", "no job x", "no file x", "no secret x",
+    "template t is not on this host; run hostbox template install t",
+)  # fmt: skip
+
+
+def next_table():
+    text = section(PAGE, "What a tool tells an agent", 3)
+    for codes, says in cells(text):
+        for code in CODE.findall(codes):
+            if code != "Code":
+                yield code, set(CODE.findall(says))
+
+
+@pytest.mark.parametrize("name", TOOL_SETS)
+def test_every_description_is_at_most_600_characters(name):
+    for tool in TOOL_SETS[name].values():
+        assert len(tool.description) <= MOST_DESCRIPTION, tool.name
+
+
+def test_the_table_has_every_code_the_api_can_answer():
+    assert {code for code, _ in next_table()} == set(HttpErrorCode)
+
+
+def test_every_next_names_what_its_row_names():
+    known = {tool.name for tool in TOOLS}
+    for code, named in next_table():
+        steps = [
+            next_step("suspend_machine", made_here(code, "said", retryable), known)
+            for retryable in (True, False)
+        ]
+        assert all(s.endswith(".") and "\n" not in s for s in steps), code
+        found = {tool for tool in named & known if tool in " ".join(steps)}
+        assert found if code == "not_found" else found == named & known, code
+
+
+def test_not_found_names_the_list_tool_for_the_kind_in_the_message():
+    every = offered(admin=True)
+    said = {
+        "no machine x": "list_machines", "no snapshot x": "list_snapshots",
+        "no operation x": "list_operations",
+        "no job here by that id: list the machine's jobs": "list_jobs",
+        "no file agent can read at /x": "list_files",
+    }  # fmt: skip
+    for message, tool in said.items():
+        step = next_step("get_machine", made_here("not_found", message, False), every)
+        assert re.search(rf"\b{tool}\b", step), message
+    template = "template t is not on this host; run hostbox template install t"
+    step = next_step("create_machine", made_here("not_found", template, False), every)
+    assert "hostbox template install" in step and "person" in step
+
+
+@pytest.mark.parametrize("name", TOOL_SETS)
+def test_every_next_names_only_tools_its_scope_has(name):
+    tools = TOOL_SETS[name]
+    codes = {code for code, _ in next_table()}
+    for tool, code, retryable, message in product(
+        tools, codes, (True, False), MESSAGES
+    ):
+        step = next_step(tool, made_here(code, message, retryable), tools)
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", step)) - ARGUMENTS
+        assert named <= set(tools), (tool, code, retryable, step)

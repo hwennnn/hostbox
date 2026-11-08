@@ -1,0 +1,63 @@
+CREATE TABLE IF NOT EXISTS machines (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, desired_state TEXT NOT NULL, revision INTEGER NOT NULL,
+    template_id TEXT NOT NULL, template_version TEXT NOT NULL, template_digest TEXT NOT NULL,
+    vcpus INTEGER NOT NULL, mem_mib INTEGER NOT NULL, disk_gib INTEGER NOT NULL,
+    priority TEXT NOT NULL, idle_action TEXT NOT NULL, idle_after_seconds INTEGER NOT NULL,
+    max_run_minutes INTEGER NOT NULL, delete_at TEXT, egress_mode TEXT NOT NULL, egress_hosts TEXT NOT NULL,
+    secrets TEXT NOT NULL, metadata TEXT NOT NULL, env TEXT NOT NULL, snapshot_id TEXT, instance_id TEXT,
+    last_activity_at TEXT NOT NULL, auto_stopped_at TEXT, run_started_at TEXT, ready_at TEXT,
+    last_error_code TEXT, last_error_message TEXT, last_error_at TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS machines_live_name ON machines (name) WHERE state <> 'deleted';
+
+CREATE TABLE IF NOT EXISTS operations (
+    id TEXT PRIMARY KEY, machine_id TEXT NOT NULL,
+    type TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, "trigger" TEXT NOT NULL,
+    priority TEXT NOT NULL, enqueued_at TEXT NOT NULL, grace_seconds INTEGER,
+    error_code TEXT, error_message TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS operations_one_active ON operations (machine_id) WHERE state IN ('queued', 'running');
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, machine_id TEXT NOT NULL, template_id TEXT NOT NULL,
+    template_version TEXT NOT NULL, disk_gib INTEGER NOT NULL, size_bytes INTEGER NOT NULL,
+    state TEXT NOT NULL, created_at TEXT NOT NULL, token_id TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS tokens (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, machine_id TEXT, max_machines INTEGER NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT, last_used TEXT, revoked TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS slots (
+    machine_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL UNIQUE, vcpus INTEGER NOT NULL, mem_mib INTEGER NOT NULL, acquired_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS leases (
+    machine_id TEXT NOT NULL, lease_id TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (machine_id, lease_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS idempotency (
+    key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL, created_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, machine_id TEXT, operation_id TEXT, data TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS execs (
+    id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, command TEXT NOT NULL, exit_code INTEGER,
+    timed_out INTEGER NOT NULL, duration_ms INTEGER NOT NULL, started_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS execs_of_machine ON execs (machine_id, id);
+
+CREATE TRIGGER IF NOT EXISTS machine_made AFTER INSERT ON machines BEGIN
+    INSERT INTO events (at, kind, machine_id, data)
+    VALUES (new.updated_at, 'machine_state', new.id, json_object('state', new.state));
+END;
+CREATE TRIGGER IF NOT EXISTS machine_moved AFTER UPDATE OF state ON machines WHEN new.state <> old.state BEGIN
+    INSERT INTO events (at, kind, machine_id, data)
+    VALUES (new.updated_at, 'machine_state', new.id, json_object('state', new.state));
+END;

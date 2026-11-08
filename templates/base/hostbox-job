@@ -1,0 +1,62 @@
+#!/bin/bash
+root=/data/.hostbox/jobs
+run='dir=$1
+shift
+set -m
+"$@" >"$dir/log" 2>&1 &
+echo $! >"$dir/pid"
+while wait $!; kill -0 $! 2>/dev/null; do sleep 0.05; done
+wait $!
+echo $? >"$dir/exit.part"
+mv "$dir/exit.part" "$dir/exit"'
+
+# Every process of the job holds the lock, so it frees itself however they end.
+# Read it before the exit file: a job that ends between the two reads is not lost.
+status() {
+    [ -e "$root/$1/lock" ] || exit 44
+    flock -n "$root/$1/lock" true
+    free=$?
+    if [ -s "$root/$1/exit" ]; then
+        echo "$1 exited($(cat "$root/$1/exit"))"
+    elif [ "$free" = 0 ]; then
+        echo "$1 lost"
+    else
+        echo "$1 running"
+    fi
+}
+
+case $1:$3 in
+start:--)
+    job=$2 dir=$root/$2
+    shift 3
+    mkdir -p "$dir"
+    exec 9>>"$dir/lock"
+    if flock -w 1 9 && [ ! -e "$dir/pid" ]; then
+        unset HOSTBOX_EXEC
+        setsid bash -c "$run" job "$dir" "$@" </dev/null >/dev/null 2>&1 &
+        until [ -s "$dir/pid" ] || ! kill -0 $! 2>/dev/null; do sleep 0.01; done
+    fi
+    exec 9>&-
+    status "$job"
+    ;;
+ls:*)
+    for lock in "$root"/*/lock; do
+        [ ! -e "$lock" ] || status "$(basename "$(dirname "$lock")")"
+    done
+    ;;
+status:*) status "$2" ;;
+logs:*)
+    status "$2" >/dev/null
+    case $3 in
+    +*) tail -c "$3" "$root/$2/log" 2>/dev/null | head -c 786432 | base64 -w 0 ;;
+    *) tail -n "$3" "$root/$2/log" 2>/dev/null | tail -c 1048576 ;;
+    esac
+    ;;
+kill:*)
+    kill -l "$3" >/dev/null 2>&1 || exit 45
+    now=$(status "$2") || exit 44
+    [ "${now##* }" != running ] || kill -s "$3" -- "-$(cat "$root/$2/pid")" 2>/dev/null
+    status "$2"
+    ;;
+*) echo "usage: hostbox-job start <id> -- <cmd> | ls | status <id> | logs <id> <lines|+byte> | kill <id> <signal>" >&2; exit 2 ;;
+esac

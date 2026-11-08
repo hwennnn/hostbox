@@ -1,0 +1,148 @@
+import asyncio
+import threading
+from contextlib import suppress
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+from hostbox.runtime import agent_client as wire
+from hostbox.runtime import base
+from hostbox.runtime import firecracker as fc
+from hostbox.runtime.firecracker import FirecrackerRuntime, jailer_args, vm_config
+
+NETWORK = base.NoNetwork()
+SPEC = base.InstanceSpec(
+    "i-a", "m-a", "ours", "run-1", "sha256:b", 2, 256, NETWORK, {"A": "b"}, False
+)
+
+
+LIMITER = {
+    "bandwidth": {"size": 50 * 2**20, "refill_time": 1000},
+    "ops": {"size": 2000, "refill_time": 1000},
+}
+
+
+def test_vm_config_has_every_isolation_setting():
+    assert vm_config(SPEC, "panic=1 8250.nr_uarts=0") == {
+        "boot-source": {
+            "kernel_image_path": "vmlinux",
+            "boot_args": "panic=1 8250.nr_uarts=0",
+        },
+        "drives": [
+            {
+                "drive_id": "rootfs",
+                "path_on_host": "rootfs",
+                "is_root_device": True,
+                "is_read_only": True,
+                "rate_limiter": LIMITER,
+            },
+            {
+                "drive_id": "data",
+                "path_on_host": "data",
+                "is_root_device": False,
+                "is_read_only": False,
+                "cache_type": "Writeback",
+                "rate_limiter": LIMITER,
+            },
+        ],
+        "machine-config": {"vcpu_count": 2, "mem_size_mib": 256},
+        "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
+    }
+
+
+def test_a_microvm_has_no_metadata_device_and_no_network():
+    config = vm_config(SPEC, "panic=1")
+    assert "mmds-config" not in config and "network-interfaces" not in config
+
+
+def test_the_kernel_has_no_serial_console():
+    assert "8250.nr_uarts=0" in fc.BOOT_ARGS.read_text().split()
+
+
+def test_jailer_args_put_the_vm_in_its_own_uid_netns_and_cgroup():
+    argv = jailer_args(
+        "/bin/jailer", "/bin/firecracker", "/var/lib/jail", 200001, 256, 2
+    )
+    assert argv == [
+        "/bin/jailer",
+        "--id", "200001",
+        "--exec-file", "/bin/firecracker",
+        "--uid", "200001",
+        "--gid", "200001",
+        "--chroot-base-dir", "/var/lib/jail",
+        "--cgroup-version", "2",
+        "--parent-cgroup", "hostbox.slice",
+        "--cgroup", f"memory.max={320 * 2**20}",
+        "--cgroup", "pids.max=64",
+        "--cgroup", "cpu.max=200000 100000",
+        "--cgroup", "cpu.weight=100",
+        "--resource-limit", "no-file=1024",
+        "--netns", "/var/run/netns/hostbox-200001",
+        "--daemonize",
+        "--",
+        "--api-sock", "fc.sock",
+    ]  # fmt: skip
+
+
+def test_a_reader_slower_than_the_deadline_loses_nothing(monkeypatch):
+    monkeypatch.setattr(fc, "FLUSH_SECONDS", 0.05)
+
+    async def scenario():
+        reader = asyncio.StreamReader()
+        for _ in range(3):
+            reader.feed_data(wire.frame(wire.STDOUT, b"x" * 2**20))
+        reader.feed_data(wire.frame(wire.EXIT, bytes(3)))
+        handle = fc._Exec(reader, Mock(), 0)
+        output = handle.output()
+        first = await anext(output)
+        await asyncio.sleep(0.2)
+        assert len(first[1]) + sum([len(d) async for _, d in output]) == 3 * 2**20
+        status = await handle.wait()
+        assert (status.exit_code, status.timed_out) == (0, False)
+
+    asyncio.run(scenario())
+
+
+def test_a_silent_guest_still_meets_the_deadline(monkeypatch):
+    monkeypatch.setattr(fc, "FLUSH_SECONDS", 0.05)
+
+    async def scenario():
+        return await fc._Exec(asyncio.StreamReader(), Mock(), 0).wait()
+
+    assert asyncio.run(scenario()).timed_out
+
+
+def test_a_cancelled_save_holds_the_disk_lock_until_the_copy_ends(tmp_path):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime._disk("m-a").write_bytes(b"AAAA")
+    halfway, proceed = threading.Event(), threading.Event()
+
+    def halted_copy(*argv):
+        with Path(argv[-2]).open("rb", buffering=0) as source:
+            with Path(argv[-1]).open("wb", buffering=0) as target:
+                target.write(source.read(2))
+                halfway.set()
+                assert proceed.wait(5)
+                target.write(source.read())
+
+    async def cancel_midway():
+        saving = asyncio.create_task(runtime.save_snapshot("m-a", "sn-a"))
+        assert await asyncio.to_thread(halfway.wait, 5)
+        saving.cancel()
+        with suppress(asyncio.CancelledError):
+            await saving
+        try:
+            with pytest.raises(base.DiskBusy):
+                runtime._lock("m-a")
+        finally:
+            proceed.set()
+        async with asyncio.timeout(5):
+            while "m-a" in runtime.locks:
+                await asyncio.sleep(0.001)
+
+    with patch("hostbox.runtime.firecracker._run", halted_copy):
+        asyncio.run(cancel_midway())
+    assert runtime._snapshot("sn-a").read_bytes() == b"AAAA"
+    runtime._lock("m-a")
+    runtime._unlock("m-a")

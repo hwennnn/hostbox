@@ -1,0 +1,43 @@
+[project]
+name = "hostbox"
+version = "0.1.0"
+description = "Self-hosted computers for agents"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi",
+    "httpx",
+    "prometheus-client>=0.26.0",
+    "pydantic",
+    "uvicorn",
+]
+
+[project.scripts]
+hostbox = "hostbox.cli.main:main"
+
+[dependency-groups]
+dev = ["hypothesis", "import-linter", "pytest", "ruff", "shellcheck-py"]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+testpaths = ["tests"]
+pythonpath = ["tests/api", "tests/cli", "tests/conformance", "tests/crash", "tests/isolation", "tests/mcp"]
+markers = [
+    "docker: needs a Docker engine; runs in the CI job docker and in make test-docker",
+    "isolation: needs a Linux host with root and an engine; runs in the CI job isolation",
+    "kvm: needs /dev/kvm; runs in the CI job kvm",
+    "install: needs a new Linux machine with root; runs in the CI job install",
+    "load: needs Docker, k6, and minutes to hours; runs by hand through make load-<name>",
+    "runs_on: the runtimes an isolation test covers, when it does not cover them all",
+]

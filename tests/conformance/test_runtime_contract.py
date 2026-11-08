@@ -1,0 +1,700 @@
+import asyncio
+import functools
+from contextlib import suppress
+from dataclasses import replace
+
+import pytest
+
+from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.types import Template
+from hostbox.runtime import base, fake, firecracker
+from hostbox.runtime.fake import COUNTER, TRAP_TERM, Crashed, FakeHost, FakeRuntime
+
+HANG_GUARD_SECONDS = 30
+
+
+def contract(test):
+    @functools.wraps(test)
+    def run_test(*args, **kwargs):
+        run = test(*args, **kwargs)
+        return asyncio.run(asyncio.wait_for(run, HANG_GUARD_SECONDS))
+
+    return run_test
+
+
+@pytest.fixture(
+    params=[
+        True,
+        False,
+        pytest.param("docker", marks=pytest.mark.docker),
+        pytest.param("firecracker", marks=pytest.mark.kvm),
+    ],
+    ids=["fake-suspend-on", "fake-suspend-off", "docker", "firecracker"],
+)
+def make_runtime(request):
+    if request.param in ("docker", "firecracker"):
+        return request.getfixturevalue(f"{request.param}_runtimes")
+    capabilities = Capabilities(request.param, False, True, False, 0)
+    host = FakeHost()
+    base_template = Template(
+        id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
+    )
+    return lambda install_id="ours": FakeRuntime(
+        capabilities, install_id, host, (base_template,)
+    )
+
+
+@pytest.fixture
+def runtime(make_runtime):
+    return make_runtime()
+
+
+def spec(runtime, instance="i-a", machine="m-a"):
+    install = runtime.install_id
+    network = base.NoNetwork()
+    digest = getattr(runtime, "digest", "sha256:b")
+    return base.InstanceSpec(
+        instance, machine, install, "run-1", digest, 1, 256, network, {}, False
+    )
+
+
+@contract
+async def test_list_templates_has_what_can_be_launched(runtime):
+    found = {template.id: template for template in await runtime.list_templates()}
+    await runtime.ensure_disk("m-a", 1, None)
+    chosen = replace(spec(runtime), template_digest=found["base"].digest)
+    assert (await runtime.ensure_instance(chosen)).machine_id == "m-a"
+
+
+async def launch(runtime, instance="i-a", machine="m-a"):
+    await runtime.ensure_disk(machine, 1, None)
+    return await runtime.ensure_instance(spec(runtime, instance, machine))
+
+
+async def instance_ids(runtime):
+    return [status.instance_id for status in await runtime.list_instances()]
+
+
+async def disk_ids(runtime):
+    return [disk.machine_id for disk in await runtime.list_disks()]
+
+
+def guest(line):
+    return base.ExecSpec(["bash", "-lc", line], "/data", {}, None, "agent", 60)
+
+
+async def sh(runtime, line, instance="i-a", **exec_fields):
+    handle = await runtime.exec(instance, replace(guest(line), **exec_fields))
+    output = {"stdout": b"", "stderr": b""}
+    async for stream, chunk in handle.output():
+        output[stream] += chunk
+    return await handle.wait(), output["stdout"], output["stderr"]
+
+
+async def arm_term_trap(runtime):
+    await runtime.exec("i-a", guest(TRAP_TERM))
+    while (await sh(runtime, "cat /data/armed"))[0].exit_code != 0:
+        await asyncio.sleep(0.01)
+
+
+async def counts(runtime, at_least, instance="i-a"):
+    while True:
+        lines = (await sh(runtime, "cat /data/count", instance))[1].splitlines()
+        if len(lines) >= at_least:
+            return lines
+        await asyncio.sleep(0.01)
+
+
+async def suspended_counter(runtime):
+    if not runtime.capabilities().suspend:
+        pytest.skip("this runtime does not claim suspend")
+    await launch(runtime)
+    await runtime.exec("i-a", guest(COUNTER))
+    await counts(runtime, 3)
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    assert await instance_ids(runtime) == []
+    return await counts_on_disk(runtime), replace(spec(runtime), restore=True)
+
+
+async def counts_on_disk(runtime):
+    await runtime.ensure_instance(spec(runtime, "i-reader"))
+    lines = await counts(runtime, 0, "i-reader")
+    await runtime.destroy_instance("i-reader")
+    return lines
+
+
+def assert_one_process_counted_on(lines):
+    pids, numbers = zip(*(line.split() for line in lines), strict=True)
+    assert len(set(pids)) == 1
+    assert [int(number) for number in numbers] == list(range(1, len(lines) + 1))
+
+
+@contract
+async def test_makes_and_removes_are_idempotent(runtime):
+    first = await launch(runtime)
+    assert await launch(runtime) == first
+    assert await disk_ids(runtime) == ["m-a"]
+    assert await instance_ids(runtime) == ["i-a"]
+
+    for _ in range(2):
+        await runtime.destroy_instance("i-a")
+        await runtime.remove_disk("m-a")
+        await runtime.remove_image("m-a")
+    assert await instance_ids(runtime) == []
+    assert await disk_ids(runtime) == []
+    assert await runtime.list_snapshots() == []
+
+
+async def once(runtime, machine, line):
+    await runtime.ensure_instance(spec(runtime, "i-once", machine))
+    said = (await sh(runtime, line, "i-once"))[1]
+    await runtime.destroy_instance("i-once")
+    return said.strip()
+
+
+@contract
+async def test_snapshot_is_a_copy_and_outlives_its_source(make_runtime):
+    runtime = make_runtime()
+    await runtime.ensure_disk("m-a", 1, None)
+    await once(runtime, "m-a", "echo first > /data/file")
+    size = await runtime.save_snapshot("m-a", "sn-a")
+    await once(runtime, "m-a", "echo second > /data/file")
+    assert await runtime.save_snapshot("m-a", "sn-a") == size
+
+    await runtime.ensure_disk("m-b", 1, "sn-a")
+    assert await once(runtime, "m-b", "cat /data/file") == b"first"
+    await once(runtime, "m-b", "echo third > /data/file")
+    assert await once(runtime, "m-b", "cat /data/file") == b"third"
+    await runtime.remove_disk("m-a")
+    assert await runtime.list_snapshots() == [base.SnapshotInfo("sn-a", size)]
+    await runtime.ensure_disk("m-c", 1, "sn-a")
+    assert await once(runtime, "m-c", "cat /data/file") == b"first"
+
+    theirs = make_runtime("theirs")
+    await theirs.remove_snapshot("sn-a")
+    assert await theirs.list_snapshots() == []
+    assert "snapshot" in [f.kind for f in await theirs.list_foreign()]
+    for _ in range(2):
+        await runtime.remove_snapshot("sn-a")
+    assert await runtime.list_snapshots() == []
+    assert await once(runtime, "m-c", "cat /data/file") == b"first"
+
+
+@contract
+async def test_a_snapshot_is_what_was_written_not_what_was_asked(runtime):
+    await runtime.ensure_disk("m-a", 1, None)
+    empty = await runtime.save_snapshot("m-a", "sn-empty")
+    assert empty < 2**20
+    await once(runtime, "m-a", "head -c 2M /dev/zero > /data/big")
+    written = await runtime.save_snapshot("m-a", "sn-written")
+    assert empty + 2**20 <= written < 2**30
+    sizes = {s.snapshot_id: s.size_bytes for s in await runtime.list_snapshots()}
+    assert sizes == {"sn-empty": empty, "sn-written": written}
+
+
+@contract
+async def test_a_snapshot_needs_a_disk_at_rest_and_a_disk_needs_its_snapshot(runtime):
+    with pytest.raises(base.DiskMissing):
+        await runtime.save_snapshot("m-a", "sn-a")
+    with pytest.raises(base.DiskMissing):
+        await runtime.ensure_disk("m-a", 1, "sn-a")
+    assert await disk_ids(runtime) == []
+    await launch(runtime)
+    with pytest.raises(base.DiskBusy):
+        await runtime.save_snapshot("m-a", "sn-a")
+    assert await runtime.list_snapshots() == []
+
+
+@contract
+async def test_one_instance_per_disk(runtime):
+    await launch(runtime)
+    with pytest.raises(base.DiskBusy):
+        await runtime.ensure_instance(spec(runtime, "i-b"))
+
+
+@contract
+async def test_remove_disk_is_refused_while_an_instance_exists(runtime):
+    await launch(runtime)
+    with pytest.raises(base.DiskBusy) as refused:
+        await runtime.remove_disk("m-a")
+    assert refused.value.machine_id == "m-a"
+    assert await disk_ids(runtime) == ["m-a"]
+
+    if runtime.capabilities().suspend:
+        await runtime.suspend_instance("i-a")
+        with pytest.raises(base.DiskBusy):
+            await runtime.remove_disk("m-a")
+        assert await disk_ids(runtime) == ["m-a"]
+
+    await runtime.destroy_instance("i-a")
+    await runtime.remove_disk("m-a")
+    assert await disk_ids(runtime) == []
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["start", "restore"])
+@contract
+async def test_ensure_instance_never_makes_a_disk(runtime, restore):
+    with pytest.raises(base.DiskMissing) as refused:
+        await runtime.ensure_instance(replace(spec(runtime), restore=restore))
+    assert refused.value.machine_id == "m-a"
+    assert await disk_ids(runtime) == []
+    assert await instance_ids(runtime) == []
+
+
+@contract
+async def test_a_missing_disk_leaves_the_memory_image(runtime):
+    if not runtime.capabilities().suspend:
+        pytest.skip("this runtime does not claim suspend")
+    await launch(runtime)
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await runtime.remove_disk("m-a")
+    with pytest.raises(base.DiskMissing):
+        await runtime.ensure_instance(replace(spec(runtime), restore=True))
+    assert await instance_ids(runtime) == []
+    assert [image.machine_id for image in await runtime.list_images()] == ["m-a"]
+
+
+@contract
+async def test_suspended_instance_is_listed_until_destroyed(runtime):
+    if not runtime.capabilities().suspend:
+        pytest.skip("this runtime does not claim suspend")
+    restore = replace(spec(runtime), restore=True)
+    await launch(runtime)
+    await runtime.suspend_instance("i-a")
+
+    listed = await runtime.list_instances()
+    assert [(s.instance_id, s.phase) for s in listed] == [("i-a", "exited")]
+    assert [image.machine_id for image in await runtime.list_images()] == ["m-a"]
+    with pytest.raises(base.RuntimeUnavailable):
+        await sh(runtime, "pwd")
+    assert (await runtime.ensure_instance(restore)).phase == "exited"
+    with pytest.raises(base.DiskBusy):
+        await runtime.ensure_instance(replace(restore, instance_id="i-b"))
+    assert [image.machine_id for image in await runtime.list_images()] == ["m-a"]
+
+    await runtime.destroy_instance("i-a")
+    assert await instance_ids(runtime) == []
+    assert (await runtime.ensure_instance(restore)).phase == "ready"
+
+
+@contract
+async def test_suspend_refused_without_capability(runtime):
+    if runtime.capabilities().suspend:
+        pytest.skip("this runtime claims suspend")
+    await launch(runtime)
+    with pytest.raises(base.Unsupported) as refused:
+        await runtime.suspend_instance("i-a")
+    assert refused.value.capability == "suspend"
+    assert await instance_ids(runtime) == ["i-a"]
+    assert await runtime.list_images() == []
+
+
+@contract
+async def test_a_memory_image_restores_once(runtime):
+    if not runtime.capabilities().suspend:
+        pytest.skip("this runtime does not claim suspend")
+    restore = replace(spec(runtime), restore=True)
+    await launch(runtime)
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    assert await instance_ids(runtime) == []
+    assert [image.machine_id for image in await runtime.list_images()] == ["m-a"]
+
+    assert (await runtime.ensure_instance(restore)).phase == "ready"
+    assert await runtime.ensure_instance(restore)
+    assert await runtime.list_images() == []
+    await runtime.destroy_instance("i-a")
+    with pytest.raises(base.ImageMissing):
+        await runtime.ensure_instance(restore)
+
+
+@contract
+async def test_suspend_keeps_the_processes(runtime):
+    suspended, restore = await suspended_counter(runtime)
+    await runtime.ensure_instance(restore)
+    assert_one_process_counted_on(await counts(runtime, len(suspended) + 2))
+    assert await runtime.list_images() == []
+
+
+@contract
+async def test_restored_guest_never_runs_beside_its_image(runtime):
+    suspended, restore = await suspended_counter(runtime)
+
+    runtime.faults.stop_restore = "load"
+    with pytest.raises(Crashed):
+        await runtime.ensure_instance(restore)
+    assert [image.machine_id for image in await runtime.list_images()] == ["m-a"]
+    runtime.lose_every_instance()
+    assert await counts_on_disk(runtime) == suspended
+
+    runtime.faults.stop_restore = "removal"
+    with pytest.raises(Crashed):
+        await runtime.ensure_instance(restore)
+    assert await runtime.list_images() == []
+    with pytest.raises(base.RuntimeUnavailable):
+        await sh(runtime, "cat /data/count")
+    assert (await runtime.ensure_instance(restore)).phase == "ready"
+    assert_one_process_counted_on(await counts(runtime, len(suspended) + 2))
+
+    runtime.lose_every_instance()
+    with pytest.raises(base.ImageMissing):
+        await runtime.ensure_instance(restore)
+
+
+@contract
+async def test_a_call_that_finds_the_guest_paused_finishes_the_restore(runtime):
+    _, restore = await suspended_counter(runtime)
+    runtime.faults.stop_restore = "load"
+    with pytest.raises(Crashed):
+        await runtime.ensure_instance(restore)
+    assert (await runtime.ensure_instance(restore)).phase == "ready"
+    assert await runtime.list_images() == []
+
+
+@contract
+async def test_a_paused_guest_gets_no_grace_period(runtime):
+    await launch(runtime)
+    await arm_term_trap(runtime)
+    _, restore = await suspended_counter(runtime)
+    runtime.faults.stop_restore = "load"
+    with pytest.raises(Crashed):
+        await runtime.ensure_instance(restore)
+    await runtime.destroy_instance("i-a", grace_seconds=5)
+    await runtime.ensure_instance(spec(runtime, "i-reader"))
+    assert (await sh(runtime, "cat /data/term", "i-reader"))[0].exit_code == 1
+
+
+@contract
+async def test_stop_loses_memory_and_keeps_the_disk(runtime):
+    await launch(runtime)
+    await sh(runtime, "echo kept > /data/kept")
+    await sh(runtime, "echo lost > /tmp/lost")
+    assert (await sh(runtime, "cat /tmp/lost"))[1] == b"lost\n"
+    await runtime.destroy_instance("i-a")
+    await launch(runtime, "i-b")
+    assert (await sh(runtime, "cat /data/kept", "i-b"))[1] == b"kept\n"
+    assert (await sh(runtime, "cat /tmp/lost", "i-b"))[0].exit_code == 1
+
+
+@contract
+async def test_root_filesystem_is_read_only(runtime):
+    await launch(runtime)
+    assert (await sh(runtime, "touch /usr/x"))[0].exit_code != 0
+    assert (await sh(runtime, "touch /data/x"))[0].exit_code == 0
+    mounts = (await sh(runtime, "cat /proc/mounts"))[1].decode().splitlines()
+    root = [line.split() for line in mounts if line.split()[1] == "/"][-1]
+    assert "ro" in root[3].split(",")
+
+
+@contract
+async def test_memory_is_a_hard_limit(runtime):
+    await launch(runtime)
+    await launch(runtime, "i-b", "m-b")
+    limit = spec(runtime).mem_mib
+    allocate = "head -c {}M /dev/zero | tail > /dev/null"
+    assert (await sh(runtime, allocate.format(limit - 64)))[0].exit_code == 0
+    assert (await sh(runtime, allocate.format(limit + 64)))[0].oom_killed
+    assert (await sh(runtime, "pwd", "i-b"))[0].exit_code == 0
+
+
+@contract
+async def test_disk_limit_refuses_a_write_past_the_size(runtime):
+    if not runtime.capabilities().disk_limit:
+        pytest.skip("this runtime does not claim disk_limit")
+    await launch(runtime)
+    assert (await sh(runtime, "fallocate -l 600M /data/a"))[0].exit_code == 0
+
+    status, _, stderr = await sh(runtime, "fallocate -l 600M /data/b")
+    assert status.exit_code != 0
+    assert b"No space left on device" in stderr
+    assert (await sh(runtime, "fallocate -l 600M /data/a"))[0].exit_code == 0
+    assert (await sh(runtime, "fallocate -l 2048M /data/big"))[0].exit_code != 0
+
+
+@contract
+async def test_disk_use_is_what_was_written_not_what_was_asked(runtime, make_runtime):
+    await launch(runtime)
+    empty = (await runtime.measure_disks()).get("m-a", 0)
+    assert empty < 2**20
+    assert (await sh(runtime, "head -c 2M /dev/zero > /data/big"))[0].exit_code == 0
+    assert (await sh(runtime, "sync"))[0].exit_code == 0
+    assert (await runtime.measure_disks())["m-a"] >= empty + 2**20
+    assert "m-a" not in await make_runtime("theirs").measure_disks()
+
+
+@contract
+async def test_stats_read_a_guest_and_refuse_a_missing_one(runtime):
+    await launch(runtime)
+    stats = await runtime.stats("i-a")
+    assert stats.mem_limit_bytes == 256 * 2**20
+    assert 0 <= stats.mem_bytes < stats.mem_limit_bytes
+    assert stats.pids >= 1 and stats.cpu_seconds >= 0
+    with pytest.raises(base.RuntimeUnavailable):
+        await runtime.stats("i-none")
+
+
+@pytest.mark.parametrize(("grace", "exit_code"), [(5, 0), (0, 1)])
+@contract
+async def test_process_one_gets_the_grace_period(runtime, grace, exit_code):
+    await launch(runtime)
+    await arm_term_trap(runtime)
+    await runtime.destroy_instance("i-a", grace_seconds=grace)
+    await launch(runtime, "i-b")
+    assert (await sh(runtime, "cat /data/term", "i-b"))[0].exit_code == exit_code
+
+
+@contract
+async def test_exec_honours_cwd_env_and_user(runtime):
+    env = {"FROM_MACHINE": "machine", "BOTH": "machine"}
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(replace(spec(runtime), env=env))
+    fields = {"cwd": "/tmp", "env": {"BOTH": "exec"}, "user": "desktop"}
+
+    assert (await sh(runtime, "pwd", **fields))[1] == b"/tmp\n"
+    assert (await sh(runtime, "id -un", **fields))[1] == b"desktop\n"
+    assert (await sh(runtime, "printenv FROM_MACHINE", **fields))[1] == b"machine\n"
+    assert (await sh(runtime, "printenv BOTH", **fields))[1] == b"exec\n"
+    assert (await sh(runtime, "printenv NOT_SET", **fields))[0].exit_code == 1
+    await sh(runtime, "echo here > note", **fields)
+    assert (await sh(runtime, "cat /tmp/note"))[1] == b"here\n"
+
+
+@pytest.mark.parametrize(
+    ("argv", "line", "exit_code", "stdout"),
+    [
+        (["cat", "/data/count"], "cat /data/count", 0, b"1\n"),
+        (["cat", "count"], "cat count", 0, b"1\n"),
+        (["cat", "/data/two words"], "cat '/data/two words'", 0, b"2\n"),
+        (["cat", "/data/missing"], "cat /data/missing", 1, b""),
+        (["echo", "a", "b"], "echo a b", 0, b"a b\n"),
+        (["pwd"], "pwd", 0, b"/data\n"),
+        (["no-such-command"], "no-such-command", 127, b""),
+        (["-no-such-command"], "'-no-such-command'", 127, b""),
+    ],
+)
+@contract
+async def test_argv_and_its_shell_line_behave_the_same(
+    runtime, argv, line, exit_code, stdout
+):
+    await launch(runtime)
+    await sh(runtime, "echo 1 > /data/count")
+    await sh(runtime, "echo 2 > '/data/two words'")
+    for words in (argv, ["bash", "-lc", line]):
+        status, out, _ = await sh(runtime, "", argv=words)
+        assert (status.exit_code, out) == (exit_code, stdout)
+
+
+@contract
+async def test_a_word_outside_a_shell_is_only_a_word(runtime):
+    await launch(runtime)
+    words = ["echo", "kept", ">", "/data/kept"]
+    assert (await sh(runtime, "", argv=words))[1] == b"kept > /data/kept\n"
+    assert (await sh(runtime, "cat /data/kept"))[0].exit_code == 1
+    assert (await sh(runtime, "", argv=["cat", COUNTER]))[0].exit_code == 1
+
+
+@pytest.mark.parametrize("line", ["echo 'open", 'echo "open', "cat /data/x |"])
+@contract
+async def test_a_shell_syntax_error_is_an_exit_status(runtime, line):
+    await launch(runtime)
+    status, _, stderr = await sh(runtime, line)
+    assert status.exit_code == 2
+    assert stderr
+
+
+@contract
+async def test_a_bad_size_is_an_exit_status(runtime):
+    await launch(runtime)
+    assert (await sh(runtime, "fallocate -l lots /data/x"))[0].exit_code != 0
+
+
+@contract
+async def test_exec_past_its_timeout_exits_124(runtime):
+    await launch(runtime)
+    handle = await runtime.exec("i-a", replace(guest(COUNTER), timeout_seconds=1))
+    status = await handle.wait()
+    assert (status.exit_code, status.timed_out) == (124, True)
+    assert await counts(runtime, 0) == await counts(runtime, 0)
+
+
+def what_was_read(chunks, status):
+    stdout = b"".join(data for name, data in chunks if name == "stdout")
+    stderr = b"".join(data for name, data in chunks if name == "stderr")
+    return (
+        f"{len(chunks)} chunks, stdout {len(stdout)} bytes ending {stdout[-16:]!r}, "
+        f"stderr {len(stderr)} bytes ending {stderr[-200:]!r}, {status}"
+    )
+
+
+@contract
+async def test_a_slow_reader_keeps_a_finished_command_whole(runtime):
+    await launch(runtime)
+    spec = replace(guest(fake.JUST_OVER_THE_HOLD), timeout_seconds=1)
+    handle = await runtime.exec("i-a", spec)
+    chunks, status = [], None
+    try:
+        output = handle.output()
+        chunks.append(await anext(output))
+        await asyncio.sleep(1 + firecracker.FLUSH_SECONDS + 0.1)
+        async for chunk in output:
+            chunks.append(chunk)
+        status = await handle.wait()
+    finally:
+        read = what_was_read(chunks, status)
+        print(read)
+    assert sum(len(data) for _, data in chunks) == 2**20 + 2**16, read
+    assert status.exit_code == 0, read
+    assert not status.timed_out, read
+    assert not status.truncated, read
+
+
+@contract
+async def test_a_reader_behind_a_killed_command_gets_what_it_wrote(runtime):
+    await launch(runtime)
+    spec = replace(guest(fake.WRITES_THEN_HANGS), timeout_seconds=1)
+    handle = await runtime.exec("i-a", spec)
+    output = handle.output()
+    got = len((await anext(output))[1])
+    await asyncio.sleep(1 + firecracker.FLUSH_SECONDS + 0.1)
+    got += sum([len(data) async for _, data in output])
+    status = await handle.wait()
+    assert got == 2**20 + 2**16
+    assert (status.exit_code, status.timed_out, status.truncated) == (124, True, False)
+
+
+@contract
+async def test_a_stopped_reader_does_not_stop_the_deadline(runtime):
+    await launch(runtime)
+    handle = await runtime.exec("i-a", replace(guest(fake.FLOOD), timeout_seconds=1))
+    output = handle.output()
+    await anext(output)
+    await asyncio.sleep(1.5)
+    [_ async for _ in output]
+    status = await handle.wait()
+    assert (status.exit_code, status.timed_out) == (124, True)
+
+
+@contract
+async def test_destroy_is_final(runtime):
+    await launch(runtime)
+    await runtime.destroy_instance("i-a")
+    assert await instance_ids(runtime) == []
+
+
+@contract
+async def test_a_process_ends_with_a_kill_or_with_its_instance(runtime):
+    await launch(runtime)
+    assert (await sh(runtime, "no-such-command"))[0].exit_code == 127
+    killed = await runtime.exec("i-a", guest(COUNTER))
+    await killed.kill()
+    assert (await killed.wait()).signal == 9
+    assert await counts(runtime, 0) == await counts(runtime, 0)
+
+    destroyed = await runtime.exec("i-a", guest(COUNTER))
+    await runtime.destroy_instance("i-a")
+    assert (await destroyed.wait()).signal == 9
+
+    await launch(runtime)
+    lost = await runtime.exec("i-a", guest(COUNTER))
+    runtime.lose_every_instance()
+    assert (await lost.wait()).signal == 9
+    assert await disk_ids(runtime) == ["m-a"]
+
+
+@contract
+async def test_foreign_objects_are_listed_and_untouched(make_runtime):
+    ours, theirs = make_runtime(), make_runtime("theirs")
+    await launch(ours, "i-ours", "m-ours")
+    await launch(theirs, "i-theirs", "m-theirs")
+    kinds = {"disk", "instance"}
+    if theirs.capabilities().suspend:
+        await theirs.suspend_instance("i-theirs")
+        kinds.add("image")
+
+    assert await disk_ids(ours) == ["m-ours"]
+    assert await instance_ids(ours) == ["i-ours"]
+    assert await ours.list_images() == []
+    foreign = await ours.list_foreign()
+    foreign = [f for f in foreign if f.install_id == theirs.install_id]
+    assert {f.kind for f in foreign} == set(kinds)
+    assert all("theirs" in f.name for f in foreign)
+
+    await ours.remove_disk("m-theirs")
+    await ours.remove_image("m-theirs")
+    await ours.destroy_instance("i-theirs")
+    assert await disk_ids(theirs) == ["m-theirs"]
+    assert await instance_ids(theirs) == ["i-theirs"]
+    assert len(await theirs.list_images()) == ("image" in kinds)
+    with pytest.raises(base.RuntimeUnavailable):
+        await sh(ours, "true", "i-theirs")
+
+
+async def assert_refused(ours, machine):
+    with pytest.raises(base.DiskBusy):
+        await ours.ensure_disk(machine, 1, None)
+    with pytest.raises(base.DiskBusy):
+        await ours.ensure_instance(spec(ours, "i-ours", machine))
+
+
+@contract
+async def test_a_foreign_disk_or_image_is_refused_not_overwritten(make_runtime):
+    ours, theirs = make_runtime(), make_runtime("theirs")
+    await theirs.ensure_disk("m-shared", 1, None)
+    await assert_refused(ours, "m-shared")
+    if not theirs.capabilities().suspend:
+        return
+
+    await launch(theirs, "i-theirs", "m-shared")
+    await theirs.suspend_instance("i-theirs")
+    await theirs.destroy_instance("i-theirs")
+    await theirs.remove_disk("m-shared")
+    await assert_refused(ours, "m-shared")
+
+    await theirs.ensure_disk("m-shared", 1, None)
+    restore = replace(spec(theirs, "i-theirs", "m-shared"), restore=True)
+    assert (await theirs.ensure_instance(restore)).phase == "ready"
+
+
+@contract
+async def test_a_foreign_snapshot_is_refused_not_overwritten(make_runtime):
+    ours, theirs = make_runtime(), make_runtime("theirs")
+    await theirs.ensure_disk("m-theirs", 1, None)
+    await once(theirs, "m-theirs", "echo theirs > /data/file")
+    size = await theirs.save_snapshot("m-theirs", "sn-shared")
+    await ours.ensure_disk("m-ours", 1, None)
+    await once(ours, "m-ours", "echo ours > /data/file")
+
+    with pytest.raises(base.DiskBusy):
+        await ours.save_snapshot("m-ours", "sn-shared")
+
+    assert await ours.list_snapshots() == []
+    assert await theirs.list_snapshots() == [base.SnapshotInfo("sn-shared", size)]
+    await theirs.ensure_disk("m-check", 1, "sn-shared")
+    assert await once(theirs, "m-check", "cat /data/file") == b"theirs"
+
+
+@contract
+async def test_a_foreign_install_cannot_advance_an_instance(make_runtime):
+    ours, theirs = make_runtime(), make_runtime("theirs")
+    await launch(theirs)
+    with pytest.raises(base.DiskBusy):
+        await ours.ensure_instance(spec(ours))
+    assert [s.phase for s in await theirs.list_instances()] == ["ready"]
+    if not theirs.capabilities().suspend:
+        return
+
+    await theirs.suspend_instance("i-a")
+    await theirs.destroy_instance("i-a")
+    theirs.faults.stop_restore = "load"
+    with pytest.raises(Crashed):
+        await theirs.ensure_instance(replace(spec(theirs), restore=True))
+
+    with pytest.raises(base.DiskBusy):
+        await ours.ensure_instance(replace(spec(ours), restore=True))
+    await ours.ensure_disk("m-ours", 1, None)
+    with suppress(base.DiskBusy):
+        await ours.ensure_instance(spec(ours, "i-a", "m-ours"))
+    assert [s.phase for s in await theirs.list_instances()] == ["starting"]
+    assert [image.machine_id for image in await theirs.list_images()] == ["m-a"]

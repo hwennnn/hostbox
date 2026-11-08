@@ -1,0 +1,191 @@
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, Protocol
+
+from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.types import Template
+
+EXEC_TOKEN = "HOSTBOX_EXEC"
+KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0"
+while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do
+    for file in $found; do pid=${{file#/proc/}}; kill -9 "${{pid%/environ}}"; done
+done"""
+
+
+SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
+
+
+def kill_by_token(token: str) -> list[str]:
+    return [*SHELL, KILL_BY_TOKEN, token]
+
+
+@dataclass(eq=False)
+class Unsupported(Exception):
+    capability: str
+
+
+@dataclass(eq=False)
+class DiskBusy(Exception):
+    machine_id: str
+
+
+@dataclass(eq=False)
+class DiskMissing(Exception):
+    machine_id: str
+
+
+@dataclass(eq=False)
+class ImageMissing(Exception):
+    machine_id: str
+
+
+@dataclass(eq=False)
+class RuntimeUnavailable(Exception):
+    reason: str
+
+
+@dataclass(frozen=True)
+class NoNetwork:
+    pass
+
+
+type NetworkSpec = NoNetwork
+type SnapshotRef = str
+
+
+@dataclass(frozen=True)
+class InstanceSpec:
+    instance_id: str
+    machine_id: str
+    install_id: str
+    run: str
+    template_digest: str
+    vcpus: int
+    mem_mib: int
+    network: NetworkSpec
+    env: dict[str, str]
+    restore: bool
+
+
+@dataclass(frozen=True)
+class InstanceStatus:
+    instance_id: str
+    machine_id: str
+    phase: Literal["starting", "ready", "exited"]
+    exit_reason: Literal["oom", "killed", "exited"] | None
+    started_at: datetime
+
+
+@dataclass(frozen=True)
+class DiskInfo:
+    machine_id: str
+    size_bytes: int
+    complete: bool = True
+
+
+@dataclass(frozen=True)
+class SnapshotInfo:
+    snapshot_id: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    machine_id: str
+    run: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class ForeignInfo:
+    kind: Literal["disk", "snapshot", "instance", "image", "network"]
+    name: str
+    install_id: str
+
+
+@dataclass(frozen=True)
+class ExecSpec:
+    argv: list[str]
+    cwd: str
+    env: dict[str, str]
+    stdin: bytes | None
+    user: Literal["agent", "desktop", "init"]
+    timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class ExitStatus:
+    exit_code: int
+    signal: int | None
+    timed_out: bool
+    oom_killed: bool
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class Stats:
+    cpu_seconds: float
+    mem_bytes: int
+    mem_limit_bytes: int
+    pids: int
+    disk_used_bytes: int | None
+
+
+@dataclass(frozen=True)
+class TcpPort:
+    port: int
+
+
+@dataclass(frozen=True)
+class UnixSocket:
+    path: str
+    user: Literal["agent", "desktop", "init"]
+
+
+type StreamTarget = TcpPort | UnixSocket
+type ByteStream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+
+
+class ExecHandle(Protocol):
+    def output(self) -> AsyncIterator[tuple[Literal["stdout", "stderr"], bytes]]: ...
+    async def wait(self) -> ExitStatus: ...
+    async def kill(self) -> None: ...
+
+
+class Runtime(Protocol):
+    kind: str
+
+    def capabilities(self) -> Capabilities: ...
+
+    async def list_templates(self) -> list[Template]: ...
+
+    async def ensure_disk(
+        self, machine_id: str, size_gib: int, source: SnapshotRef | None
+    ) -> None: ...
+    async def remove_disk(self, machine_id: str) -> None: ...
+    async def list_disks(self) -> list[DiskInfo]: ...
+    async def measure_disks(self) -> dict[str, int]: ...
+
+    async def save_snapshot(self, machine_id: str, snapshot_id: str) -> int: ...
+    async def remove_snapshot(self, snapshot_id: str) -> None: ...
+    async def list_snapshots(self) -> list[SnapshotInfo]: ...
+
+    async def ensure_instance(self, spec: InstanceSpec) -> InstanceStatus: ...
+    async def destroy_instance(
+        self, instance_id: str, grace_seconds: int = 0
+    ) -> None: ...
+    async def list_instances(self) -> list[InstanceStatus]: ...
+
+    async def suspend_instance(self, instance_id: str) -> None: ...
+    async def remove_image(self, machine_id: str) -> None: ...
+    async def list_images(self) -> list[ImageInfo]: ...
+
+    async def exec(self, instance_id: str, spec: ExecSpec) -> ExecHandle: ...
+    async def open_stream(
+        self, instance_id: str, target: StreamTarget
+    ) -> ByteStream: ...
+    async def stats(self, instance_id: str) -> Stats: ...
+
+    async def list_foreign(self) -> list[ForeignInfo]: ...

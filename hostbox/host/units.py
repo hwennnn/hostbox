@@ -1,0 +1,117 @@
+from hostbox.host.plan import Pool, SharedKernel, VirtualMachine
+
+MARK = "# Made by hostbox. Running the installer again rewrites this file.\n"
+GUEST_INTERFACES = "hostbox-*"
+FIREWALL_PATH = "/etc/hostbox/firewall.nft"
+GUEST_SLICE = "hostbox.slice"
+DISK_POOL = "/var/lib/hostbox"
+DIRTY_BYTES = 64 * 2**20
+DIRTY_BACKGROUND_BYTES = 16 * 2**20
+JAIL_CONTROLLERS = (
+    'ExecStartPre=/bin/sh -c \'echo "+memory +pids +cpu" > '
+    "/sys/fs/cgroup/hostbox.slice/cgroup.subtree_control'\n"
+)
+
+SERVICE = """\
+[Unit]
+Description=hostbox daemon
+Wants=hostbox.slice
+After=hostbox.slice network.target nftables.service docker.service
+RequiresMountsFor=/var/lib/hostbox
+
+[Service]
+Environment=HOSTBOX_CONFIG_DIR=/etc/hostbox
+Environment=HOSTBOX_DATA_DIR=/var/lib/hostbox
+Environment=HOSTBOX_RUN_DIR=/run/hostbox
+ExecStartPre=/usr/sbin/nft -f {firewall}
+{jail_controllers}ExecStart=/usr/local/bin/hostbox up
+KillMode=process
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory={run_directories}
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+ReadWritePaths=/var/lib/hostbox {writable_run}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+SLICE = """\
+[Unit]
+Description=hostbox guests
+
+[Slice]
+MemoryMax={memory_max_mib}M
+MemorySwapMax=0
+AllowedCPUs=0-{last_cpu}
+"""
+
+FIREWALL = """\
+table inet hostbox {{}}
+delete table inet hostbox
+table inet hostbox {{
+    chain input {{
+        type filter hook input priority filter; policy accept;
+        iifname "{guests}" drop
+    }}
+    chain forward {{
+        type filter hook forward priority filter; policy accept;
+        iifname "{guests}" ip daddr 169.254.0.0/16 drop
+        iifname "{guests}" ct status dnat drop
+    }}
+}}
+"""
+
+
+CONFIG = """\
+runtime = "{kind}"
+{docker_limits}
+[pool]
+max_instances = {max_instances}
+mem_budget_mib = {mem_budget_mib}
+vcpu_budget = {vcpu_budget}
+
+[limits]
+max_machine_mem_mib = {max_machine_mem_mib}
+disk_budget_gib = {disk_budget_gib}
+"""
+
+
+def render_units(
+    pool: Pool, wall: VirtualMachine | SharedKernel, disk_limit: bool = False
+) -> dict[str, str]:
+    jailed = JAIL_CONTROLLERS if isinstance(wall, VirtualMachine) else ""
+    run_directories = ("hostbox", "netns") if jailed else ("hostbox",)
+    docker = f'cgroup_parent = "{GUEST_SLICE}"\n'
+    docker += f'disk_pool = "{DISK_POOL}"\n' if disk_limit else ""
+    files = {
+        "/etc/hostbox/config.toml": CONFIG.format(
+            kind=wall.kind, docker_limits="" if jailed else docker, **vars(pool)
+        ),
+        "/etc/systemd/system/hostboxd.service": SERVICE.format(
+            firewall=FIREWALL_PATH, jail_controllers=jailed,
+            run_directories=" ".join(run_directories),
+            writable_run=" ".join(f"/run/{name}" for name in run_directories),
+        ),  # fmt: skip
+        "/etc/systemd/system/hostbox.slice": SLICE.format(
+            memory_max_mib=pool.slice_memory_max_mib,
+            last_cpu=pool.slice_cpus - 1,
+        ),
+        FIREWALL_PATH: FIREWALL.format(guests=GUEST_INTERFACES),
+        "/etc/sysctl.d/90-hostbox.conf": (
+            f"vm.dirty_bytes = {DIRTY_BYTES}\n"
+            f"vm.dirty_background_bytes = {DIRTY_BACKGROUND_BYTES}\n"
+        ),
+    }
+    return {path: f"{MARK}{text}" for path, text in files.items()}

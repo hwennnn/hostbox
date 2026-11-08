@@ -1,0 +1,99 @@
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hostbox.host.install import connect_lines
+
+ROOT = Path(__file__).parents[2]
+SCRIPT = ROOT / "install.sh"
+SCRIPTS = (SCRIPT, *ROOT.glob("scripts/release*.sh"), ROOT / "scripts/install-job.sh")
+TEMPLATE = ROOT / "templates/base"
+BRANCH = re.compile(r"(^|\s)(if|case|while|for|until)\s|&&|\|\|")
+
+
+def after_the_preflight():
+    return SCRIPT.read_text().split("# preflight: end\n", 1)[1]
+
+
+def test_the_tarball_decides_no_owner_or_mode():
+    assert "tar --no-same-owner --no-same-permissions -xzf" in after_the_preflight()
+
+
+def test_the_install_job_stops_on_a_failed_build(tmp_path):
+    (tmp_path / "make").write_text("#!/bin/sh\nexit 2\n")
+    (tmp_path / "make").chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    job = ["sh", str(ROOT / "scripts/install-job.sh")]
+    done = subprocess.run(job, cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert done.returncode and "the release failed" in done.stderr
+
+
+def test_the_install_job_accepts_what_a_default_install_prints(tmp_path):
+    job = (ROOT / "scripts/install-job.sh").read_text()
+    check = next(line for line in job.splitlines() if "no connect line" in line)
+    printed = connect_lines(None, "owner", "host", False, lambda: "unused")
+    (tmp_path / "install.log").write_text(f"Docker runs it.\n{printed}\n")
+    done = subprocess.run(
+        ["sh", "-c", f"fail() {{ exit 1; }}\n{check}"], cwd=tmp_path
+    )  # fmt: skip
+    assert done.returncode == 0
+
+
+def test_install_sh_has_no_logic():
+    assert "uv" in after_the_preflight()
+    assert not BRANCH.search(after_the_preflight())
+    done = subprocess.run(
+        [shutil.which("shellcheck"), "--shell=sh", *SCRIPTS],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout
+
+
+def test_install_sh_stops_with_the_reason_and_says_what_is_missing():
+    done = subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, cwd=ROOT)
+    assert done.returncode == 1
+    assert done.stderr.startswith("hostbox: ")
+
+
+def test_install_sh_verifies_before_it_unpacks():
+    lines = after_the_preflight().splitlines()
+    check = next(i for i, line in enumerate(lines) if "sha256sum --check" in line)
+    unpack = next(i for i, line in enumerate(lines) if line.startswith("tar "))
+    assert check < unpack
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("change", [None, "tarball", "sums", "unlisted"])
+def test_install_sh_checks_the_sums_then_the_tarball(tmp_path, change):
+    tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
+    tarball.write_bytes(b"release")
+    other = f"{sha256(b'other')}  x{tarball.name}\n"
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{sha256(b'release')}  {tarball.name}\n{other}")
+    stamp = sha256(sums.read_bytes())
+    if change in ("tarball", "sums"):
+        tarball.write_bytes(b"changed")
+    if change == "sums":
+        sums.write_text(f"{sha256(b'changed')}  {tarball.name}\n{other}")
+    if change == "unlisted":
+        sums.write_text(other)
+        stamp = sha256(sums.read_bytes())
+    rest = after_the_preflight()
+    verify = rest[rest.index('echo "$SHA256') : rest.index("umask")]
+    script = f"set -eu\nSHA256={stamp}\ntarball={tarball}\nsums={sums}\n{verify}"
+    done = subprocess.run(["sh", "-c", script], capture_output=True)
+    assert (done.returncode == 0) == (change is None), done.stderr
+
+
+def test_the_base_template_builds_on_a_distribution_engine():
+    assert "--chmod" not in (TEMPLATE / "Dockerfile").read_text()
+    for name in ("hostbox-init", "hostbox-job"):
+        assert os.access(TEMPLATE / name, os.X_OK)

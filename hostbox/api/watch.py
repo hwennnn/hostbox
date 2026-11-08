@@ -1,0 +1,179 @@
+import asyncio
+import json
+import re
+from collections import Counter
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from typing import NamedTuple
+
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST
+
+from hostbox.api.auth import CALLER, reads
+from hostbox.api.errors import ApiError
+from hostbox.api.lookup import find
+from hostbox.api.wire import stamp
+from hostbox.domain import types as t
+from hostbox.domain.errors import HttpErrorCode as Http
+from hostbox.domain.invariants import in_rows
+from hostbox.domain.types import MachineState as S
+from hostbox.engine.sampler import Sample
+from hostbox.store.store import Store
+
+MOST_SINCE = timedelta(hours=24)
+UNITS = {"s": "seconds", "m": "minutes", "h": "hours"}
+POLL_SECONDS = 0.05
+PING_SECONDS = 1
+BATCH = 100
+ORPHAN_WINDOW = timedelta(hours=24)
+COUNTED = (S.RUNNING, S.STARTING, S.STOPPED, S.SUSPENDED, S.ERROR)
+
+
+class Seen(NamedTuple):
+    now: datetime
+    machines: list[t.Machine]
+    slots: list[t.Slot]
+    queue: list[t.Operation]
+    lost: int
+    violations: Counter[str]
+
+
+def seen(state) -> Seen:
+    now = datetime.now(UTC)
+    with state.store.transaction() as tx:
+        machines, slots = tx.machines(), tx.slots()
+        active = {
+            o.machine_id for o in tx.active_operations()
+            if o.type is not t.OperationType.SNAPSHOT
+        }  # fmt: skip
+        queue = [w.operation for w in tx.wanting(0, tx.count_wanting(), joined=True)]
+        lost = tx.count_events("orphan_instance", now - ORPHAN_WINDOW)
+    rows = in_rows(machines, slots, active, state.host.budget)
+    return Seen(now, machines, slots, queue, lost, rows + state.reconciler.violations)
+
+
+def pool(state) -> dict[str, object]:
+    budget, reconciler = state.host.budget, state.reconciler
+    now, machines, slots, queue, lost, violations = seen(state)
+    wants = Counter(op.priority for op in queue)
+    oldest = min((op.enqueued_at for op in queue), default=now)
+    states = Counter(S.STARTING if m.state is S.CREATING else m.state for m in machines)
+    return {
+        "slots": {
+            "held": len(slots), "maxInstances": budget.max_instances,
+            "memReservedMiB": sum(slot.mem_mib for slot in slots),
+            "memBudgetMiB": budget.mem_budget_mib,
+            "vcpusReserved": sum(slot.vcpus for slot in slots),
+            "vcpuBudget": budget.vcpu_budget,
+        },
+        "queue": {
+            "interactive": wants[t.Priority.INTERACTIVE],
+            "batch": wants[t.Priority.BATCH],
+            "oldestWaitSeconds": int((now - oldest).total_seconds()),
+        },
+        "machines": {state: states[state] for state in COUNTED},
+        "orphans": {"instances24h": lost, **reconciler.orphans},
+        "invariantViolations": violations.total(),
+        "disk": {
+            "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
+            "budgetGiB": state.host.disk_budget_gib,
+        },
+        "draining": state.converger.draining,
+        "lastReconcileAt": stamp(reconciler.ticked_at),
+        "lastLoadRun": None,
+    }  # fmt: skip
+
+
+async def get_pool(request: Request) -> Response:
+    return JSONResponse(pool(request.app.state))
+
+
+async def get_metrics(request: Request) -> Response:
+    state = request.app.state
+    _, machines, slots, queue, _, violations = seen(state)
+    text = state.metrics.publish(
+        machines, slots, queue, state.host.budget,
+        state.reconciler.orphans["disks"], violations,
+    )  # fmt: skip
+    return Response(text, media_type=CONTENT_TYPE_LATEST)
+
+
+def window(request: Request) -> timedelta:
+    given = request.query_params.get("since", "1h")
+    found = re.fullmatch("([0-9]{1,6})([smh])", given)
+    span = found and timedelta(**{UNITS[found[2]]: int(found[1])})
+    if not span or span > MOST_SINCE:
+        raise ApiError(Http.BAD_REQUEST, "since must be like 30m or 2h, at most 24h")
+    return span
+
+
+def sample(kept: Sample) -> dict[str, object]:
+    stats = kept.stats
+    return {
+        "at": stamp(kept.at), "memBytes": stats.mem_bytes,
+        "memLimitBytes": stats.mem_limit_bytes, "cpuSeconds": stats.cpu_seconds,
+        "pids": stats.pids, "diskUsedBytes": stats.disk_used_bytes,
+    }  # fmt: skip
+
+
+async def machine_metrics(request: Request, id: str) -> Response:
+    state, span = request.app.state, window(request)
+    with state.store.transaction() as tx:
+        machine = find(tx, id)
+    kept = state.sampler.samples.get(machine.id, ())
+    since = datetime.now(UTC) - span
+    found = [sample(one) for one in kept if one.at >= since]
+    return JSONResponse({"samples": found})
+
+
+def frame(row: t.Event) -> str:
+    data = {
+        "seq": row.seq, "at": stamp(row.at), "kind": row.kind,
+        "machineId": row.machine_id, "operationId": row.operation_id, "data": row.data,
+    }  # fmt: skip
+    return f"id: {row.seq}\nevent: {row.kind}\ndata: {json.dumps(data)}\n\n"
+
+
+async def feed(
+    store: Store, seq: int, machine: str | None, caller: t.Token | None = None
+) -> AsyncIterator[str]:
+    yield f"id: {seq}\n\n"
+    pinged = 0.0
+    while True:
+        with store.transaction() as tx:
+            if caller and not tx.token_live(caller.id, datetime.now(UTC)):
+                return
+            rows = tx.events_after(seq, BATCH)
+            shown = {
+                row.seq for row in rows
+                if reads(caller, row, tx.machine(row.machine_id))
+            }  # fmt: skip
+        for row in rows:
+            seq = row.seq
+            if row.seq in shown and machine in (None, row.machine_id):
+                yield frame(row)
+        if rows or monotonic() - pinged >= PING_SECONDS:
+            pinged = monotonic()
+            yield f"id: {seq}\n\n: ping\n\n"
+        await asyncio.sleep(0 if len(rows) == BATCH else POLL_SECONDS)
+
+
+def resumed(request: Request) -> int | None:
+    given = request.headers.get("last-event-id")
+    if given is None:
+        return None
+    if not re.fullmatch("[0-9]{1,18}", given):
+        raise ApiError(Http.BAD_REQUEST, "Last-Event-ID must be an event's seq")
+    return int(given)
+
+
+async def stream_events(request: Request) -> Response:
+    store, seq = request.app.state.store, resumed(request)
+    ref = request.query_params.get("machineId")
+    with store.transaction() as tx:
+        machine = find(tx, ref).id if ref else None
+        start = tx.last_event() if seq is None else seq
+    events = feed(store, start, machine, CALLER.get())
+    return StreamingResponse(events, media_type="text/event-stream")

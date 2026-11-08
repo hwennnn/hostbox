@@ -1,0 +1,90 @@
+import tomllib
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+import hostbox.engine.reaper as reaper
+from hostbox.api.app import create_app
+from hostbox.api.host import Host
+from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.types import Budget, Template
+from hostbox.runtime.fake import FakeRuntime
+from hostbox.store.store import Store
+
+COSTS = Path(__file__).with_name("costs.toml")
+AUTH = {"Authorization": "Bearer hbo_t", "Host": "127.0.0.1:8817"}
+BASE = Template(
+    id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
+)
+FULL = 2
+
+
+class CountingStore(Store):
+    """A commit on a FULL connection that wrote is one fsync of the WAL."""
+
+    counts = Counter()
+
+    @contextmanager
+    def _atomically(self, conn):
+        wrote = conn.total_changes
+        with super()._atomically(conn) as tx:
+            yield tx
+        self.counts["transactions"] += 1
+        durable = conn.execute("PRAGMA synchronous").fetchone()[0] == FULL
+        self.counts["fsyncs"] += durable and conn.total_changes > wrote
+
+
+def steps(client):
+    machine = {}
+
+    def post(path, **body):
+        key = {"Idempotency-Key": uuid4().hex}
+        return client.post(path, json=body, headers=key).json()
+
+    def create():
+        machine.update(post("/v1/machines", name="counted"))
+
+    def act(name):
+        return lambda: post(f"/v1/machines/{machine['machineId']}/{name}")
+
+    def run():
+        path = f"/v1/machines/{machine['machineId']}/exec"
+        assert client.post(path, json={"argv": ["true"]}).json()["exitCode"] == 0
+
+    def delete():
+        headers = {"Idempotency-Key": uuid4().hex, "X-Confirm-Delete": "counted"}
+        client.delete(f"/v1/machines/{machine['machineId']}", headers=headers)
+
+    return {
+        "create": create, "exec": run, "stop": act("stop"), "start": act("start"),
+        "delete": delete,
+    }  # fmt: skip
+
+
+def measured(tmp_path, monkeypatch) -> dict:
+    monkeypatch.setattr(reaper, "TICK_SECONDS", 3600)
+    store = CountingStore(tmp_path / "db")
+    store.counts = Counter()
+    caps = Capabilities(False, False, False, False, 0)
+    runtime = FakeRuntime(caps, store.meta.install_id, templates=(BASE,))
+    budget = Budget(max_instances=4, mem_budget_mib=2048, vcpu_budget=4)
+    app = create_app(store, runtime, Host(budget=budget), "hbo_t")
+    costs = {}
+    with TestClient(app, headers=AUTH, client=("127.0.0.1", 1)) as client:
+        client.get("/healthz")
+        for name, step in steps(client).items():
+            store.counts.clear()
+            runtime.calls.clear()
+            step()
+            client.portal.call(app.state.converger.settle)
+            calls = Counter(call for call, _ in runtime.calls)
+            costs[name] = dict(store.counts) | {"runtime": dict(calls)}
+    store.close()
+    return costs
+
+
+def test_costs_are_pinned(tmp_path, monkeypatch):
+    assert measured(tmp_path, monkeypatch) == tomllib.loads(COSTS.read_text())

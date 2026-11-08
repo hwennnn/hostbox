@@ -1,0 +1,17 @@
+#!/bin/bash
+for file in passwd group; do
+    sed -E "s/:1000\b/:$((UID - 1))/g; s/:1001\b/:$UID/g; s/:1002\b/:$((UID + 1))/g" \
+        "/etc/hostbox/$file" >"/run/$file"
+done
+lease=/run/hostbox/lease
+mkdir /run/hostbox && touch "$lease" || lease=
+expired() { [ -n "$lease" ] && [ $(($(printf '%(%s)T') - $(stat -c %Y "$lease"))) -gt 300 ]; }
+trap 'stopping=1; kill "$idle"' TERM
+until [ -n "$stopping" ]; do
+    expired && exit 0
+    sleep 5 &
+    idle=$!
+    wait "$idle"
+done
+alone() { for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] || return 1; done; }
+until alone; do sleep 0.05; done

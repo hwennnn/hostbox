@@ -1,0 +1,367 @@
+import asyncio
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from itertools import chain
+from time import monotonic
+from typing import NamedTuple
+
+from hostbox.domain import types as t
+from hostbox.domain.errors import MachineErrorCode as Why
+from hostbox.domain.invariants import on_host
+from hostbox.domain.lifecycle import repaired
+from hostbox.domain.types import MachineState as S
+from hostbox.engine.converger import Converger
+from hostbox.runtime import base
+from hostbox.store.store import Store
+
+TICK_SECONDS = 15
+MEASURE_EVERY = timedelta(minutes=5)
+HOLDS_NO_SLOT = t.RESTING_STATES - {S.RUNNING}
+HAS_A_DISK = (S.RUNNING, S.STOPPED, S.SUSPENDED)
+RENEW_LEASE = base.ExecSpec(
+    ["/usr/bin/touch", "/run/hostbox/lease"], "/", {}, None, "init", 10
+)
+
+
+class _Read(NamedTuple):
+    machines: dict[t.MachineId, t.Machine]
+    slots: dict[t.MachineId, t.Slot]
+    busy: set[t.MachineId]
+    snapshots: set[t.SnapshotId]
+
+
+class _Listed(NamedTuple):
+    instances: list[base.InstanceStatus]
+    disks: list[base.DiskInfo]
+    images: list[base.ImageInfo]
+    snapshots: list[base.SnapshotInfo]
+    foreign: list[base.ForeignInfo]
+
+
+class _Tick(NamedTuple):
+    """The listing sits between two reads, so a row that is the same in both, with no
+    operation, is one the listing speaks for. A slot row comes before its instance and
+    goes after it, so an instance neither read names has no slot and never will."""
+
+    before: _Read
+    listed: _Listed
+    after: _Read
+
+    def busy(self) -> set[t.MachineId]:
+        return self.before.busy | self.after.busy
+
+    def settled(self) -> list[t.Machine]:
+        rows, busy = self.after.machines, self.busy()
+        return [
+            m for m in self.before.machines.values()
+            if m.id not in busy and rows.get(m.id) == m
+        ]  # fmt: skip
+
+    def named(self) -> set[t.InstanceId]:
+        slots = [*self.before.slots.values(), *self.after.slots.values()]
+        return {slot.instance_id for slot in slots}
+
+    def rows_of(self, id: t.MachineId) -> list[t.Machine]:
+        found = self.before.machines.get(id), self.after.machines.get(id)
+        return [row for row in found if row]
+
+    def orphans(self) -> dict[str, list[str]]:
+        disks = {disk.machine_id for disk in self.listed.disks}
+        held = [id for id in disks if self._holds_a_disk(id)]
+        rows = self.before.snapshots | self.after.snapshots
+        return {
+            "disks": sorted(disks.difference(held)),
+            "snapshots": sorted({s.snapshot_id for s in self.listed.snapshots} - rows),
+        }
+
+    def _holds_a_disk(self, id: t.MachineId) -> bool:
+        return any(row.state is not S.DELETED for row in self.rows_of(id))
+
+    def violations(self) -> Counter[str]:
+        listed, busy = self.listed, self.busy()
+        slots = [*self.before.slots.values(), *self.after.slots.values()]
+        return on_host(
+            self.settled(),
+            [
+                (i.machine_id, i.instance_id) for i in listed.instances
+                if i.machine_id not in busy
+            ],
+            {(slot.machine_id, slot.instance_id) for slot in slots},
+            {disk.machine_id for disk in listed.disks if disk.complete},
+            {image.machine_id: image.run for image in listed.images},
+        )  # fmt: skip
+
+
+class Reconciler:
+    def __init__(
+        self, store: Store, runtime: base.Runtime, converger: Converger, *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:  # fmt: skip
+        self._store = store
+        self._runtime = runtime
+        self._converger = converger
+        self._now = now
+        self._sleep = sleep
+        self._ticking = asyncio.Lock()
+        self._logged: set[tuple[str, str]] = set()
+        self.measured_at: datetime | None = None
+        self.disk_use: dict[str, int] = {}
+        self.snapshot_use: dict[str, int] = {}
+        self._removed: set[str] = set()
+        converger.disk_removed = self._forget
+        self.ticked_at: datetime | None = None
+        self.violations: Counter[str] = Counter()
+        self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0}
+
+    @property
+    def disk_use_bytes(self) -> int:
+        return sum(self.disk_use.values()) + sum(self.snapshot_use.values())
+
+    def _forget(self, id: str) -> None:
+        """A listing or a measurement under way can still name what this removed."""
+        self._removed.add(id)
+        self.disk_use.pop(id, None)
+        self.snapshot_use.pop(id, None)
+
+    def _read(self) -> _Read:
+        with self._store.transaction() as tx:
+            return _Read(
+                {m.id: m for m in tx.machines()},
+                {s.machine_id: s for s in tx.slots()},
+                {o.machine_id for o in tx.active_operations()},
+                {s.id for s in tx.snapshots()},
+            )
+
+    async def _list(self) -> _Listed:
+        runtime = self._runtime
+        return _Listed(
+            await runtime.list_instances(), await runtime.list_disks(),
+            await runtime.list_images(), await runtime.list_snapshots(),
+            await runtime.list_foreign(),
+        )  # fmt: skip
+
+    async def _look(self) -> _Tick:
+        before = self._read()
+        listed = await self._list()
+        return _Tick(before, listed, self._read())
+
+    async def tick(self) -> dict[str, object]:
+        async with self._ticking:
+            began = monotonic()
+            guests = await self._runtime.list_instances()
+            ready = [i.instance_id for i in guests if i.phase == "ready"]
+            await asyncio.gather(*map(self._renew, ready))
+            self._removed.clear()
+            seen = await self._look()
+            self.violations = seen.violations()
+            destroyed = await self._destroy_orphans(seen)
+            freed = await self._drop_stray_slots(seen)
+            repairs = await self._repair_machines(seen)
+            if freed or repairs:
+                self._converger.admit()
+            repairs += await self._drop_stray_images(seen)
+            await self.sweep_snapshots()
+            await self._measure(seen)
+            orphans = seen.orphans()
+            self._log_once(orphans, seen.listed.foreign)
+            counts = {kind: len(names) for kind, names in orphans.items()}
+            self.orphans = counts | {"foreign": len(seen.listed.foreign)}
+            self.ticked_at = self._now()
+            self._converger.metrics.reconcile.observe(monotonic() - began)
+            foreign = [
+                {"kind": f.kind, "name": f.name, "installId": f.install_id}
+                for f in seen.listed.foreign
+            ]
+            return {
+                "repairs": repairs, "orphans": {"instances": destroyed, **orphans},
+                "foreign": foreign,
+            }  # fmt: skip
+
+    async def sweep_snapshots(self) -> None:
+        """A row in deleting is an order, not an orphan: rule I17 does not cover it.
+        It waits out a copy still running, which would seal after a sweep."""
+        with self._store.transaction() as tx:
+            rows = tx.snapshots()
+        deleting = {s.id for s in rows if s.state is t.SnapshotState.DELETING}
+        for id in sorted(deleting - self._converger.saving):
+            with suppress(base.DiskBusy, base.RuntimeUnavailable):
+                await self._runtime.remove_snapshot(id)
+                self._forget(id)
+                with self._store.transaction() as tx:
+                    tx.drop_snapshot(id)
+
+    async def _measure(self, seen: _Tick) -> None:
+        now = self._now()
+        if self.measured_at and now < self.measured_at + MEASURE_EVERY:
+            return
+        try:
+            use = await self._runtime.measure_disks()
+        except base.RuntimeUnavailable as why:
+            logging.warning("cannot measure the disks: %s", why)
+            return
+        self.measured_at = now
+        sizes = {s.snapshot_id: s.size_bytes for s in seen.listed.snapshots}
+        self.disk_use = {k: v for k, v in use.items() if k not in self._removed}
+        self.snapshot_use = {k: v for k, v in sizes.items() if k not in self._removed}
+        for machine in seen.settled():
+            over = use.get(machine.id, 0) > machine.disk_gib * 2**30
+            if over and machine.last_error_code is not Why.DISK_OVER_LIMIT:
+                row = replace(
+                    machine, last_error_code=Why.DISK_OVER_LIMIT, last_error_at=now,
+                    updated_at=now,
+                )  # fmt: skip
+                with self._store.transaction() as tx:
+                    tx.write_machine(row)
+
+    async def _renew(self, instance_id: t.InstanceId) -> None:
+        try:
+            handle = await self._runtime.exec(instance_id, RENEW_LEASE)
+            if code := (await handle.wait()).exit_code:
+                logging.warning("%s: renewing the lease exited %s", instance_id, code)
+        except base.RuntimeUnavailable as why:
+            logging.warning("%s: cannot renew the lease: %s", instance_id, why)
+
+    async def gc(self, disks: bool, snapshots: bool) -> dict[str, object]:
+        """The owner's act. A kind that is not named is listed and left."""
+        async with self._ticking:
+            orphans = (await self._look()).orphans()
+            removed = {
+                "disks": await self._sweep(
+                    orphans["disks"] if disks else [], self._runtime.remove_disk
+                ),
+                "snapshots": await self._sweep(
+                    orphans["snapshots"] if snapshots else [],
+                    self._runtime.remove_snapshot,
+                ),
+            }
+            if any(removed.values()):
+                with self._store.transaction() as tx:
+                    tx.append_event(self._now(), "gc", removed)
+            left = (await self._look()).orphans()
+            for id in {*chain(*orphans.values())} - {*chain(*left.values())}:
+                self._forget(id)
+            return {"removed": removed, "orphans": left}
+
+    async def _sweep(
+        self, ids: list[str], remove: Callable[[str], Awaitable[None]]
+    ) -> list[str]:
+        removed = []
+        for id in ids:
+            with suppress(base.DiskBusy, base.RuntimeUnavailable):
+                await remove(id)
+                self._forget(id)
+                removed.append(id)
+        return removed
+
+    def _log_once(
+        self, orphans: dict[str, list[str]], foreign: list[base.ForeignInfo]
+    ) -> None:
+        found = {("orphan_disk", id) for id in orphans["disks"]}
+        found |= {("orphan_snapshot", id) for id in orphans["snapshots"]}
+        found |= {("foreign", f.name) for f in foreign}
+        if new := sorted(found - self._logged):
+            with self._store.transaction() as tx:
+                for kind, name in new:
+                    tx.append_event(self._now(), kind, {"name": name})
+        self._logged = found
+
+    async def _drop_stray_images(self, seen: _Tick) -> list[dict[str, str]]:
+        repairs = []
+        for image in seen.listed.images:
+            id = image.machine_id
+            with suppress(base.RuntimeUnavailable):
+                if await self._converger.drop_stray_image(id):
+                    repairs.append({"machineId": id, "repair": "image_removed"})
+        return repairs
+
+    async def _destroy_orphans(self, seen: _Tick) -> list[t.InstanceId]:
+        named, busy = seen.named(), seen.busy()
+        destroyed = []
+        for instance in seen.listed.instances:
+            id = instance.instance_id
+            if id in named or instance.machine_id in busy:
+                continue
+            with suppress(base.RuntimeUnavailable):
+                await self._runtime.destroy_instance(id)
+                destroyed.append(id)
+                self._converger.metrics.orphan_instances.inc()
+                with self._store.transaction() as tx:
+                    tx.append_event(self._now(), "orphan_instance", {"instance": id})
+        return destroyed
+
+    async def _drop_stray_slots(self, seen: _Tick) -> bool:
+        listed = {i.instance_id for i in seen.listed.instances}
+        freed = False
+        for id, slot in seen.before.slots.items():
+            row = seen.before.machines.get(id)
+            same = seen.after.slots.get(id) == slot
+            same = same and seen.after.machines.get(id) == row
+            stray = row is None or row.state in HOLDS_NO_SLOT
+            if not (same and stray) or id in seen.busy():
+                continue
+            with suppress(base.RuntimeUnavailable):
+                if slot.instance_id in listed:
+                    await self._runtime.destroy_instance(slot.instance_id)
+                freed = self._drop_slot(slot, row) or freed
+        return freed
+
+    def _drop_slot(self, slot: t.Slot, read: t.Machine | None) -> bool:
+        at, id = self._now(), slot.machine_id
+        with self._store.transaction() as tx:
+            if tx.machine(id) != read:
+                return False
+            tx.release_slot(id, at)
+            data = {"rule": "I5", "instance": slot.instance_id}
+            tx.append_event(at, "invariant_repair", data, id)
+        return True
+
+    async def _repair_machines(self, seen: _Tick) -> list[dict[str, str]]:
+        repairs = []
+        for machine in seen.settled():
+            with suppress(base.RuntimeUnavailable):
+                if code := await self._repair(machine, seen.listed):
+                    repairs.append({"machineId": machine.id, "repair": code})
+        return repairs
+
+    async def _repair(self, machine: t.Machine, listed: _Listed) -> Why | None:
+        theirs = [i for i in listed.instances if i.machine_id == machine.id]
+        named = [i for i in theirs if i.instance_id == machine.instance_id]
+        disks = {d.machine_id for d in listed.disks if d.complete}
+        images = {i.machine_id for i in listed.images}
+        if machine.state in HAS_A_DISK and machine.id not in disks:
+            return await self._rest(machine, theirs, S.ERROR, Why.DISK_MISSING)
+        if machine.state is S.SUSPENDED and machine.id not in images:
+            return await self._rest(machine, [], S.STOPPED, Why.IMAGE_MISSING)
+        if machine.state is not S.RUNNING:
+            return None
+        if not named:
+            return await self._rest(machine, [], S.STOPPED, Why.INSTANCE_LOST)
+        if named[0].phase != "exited":
+            return None
+        oom = named[0].exit_reason == "oom"
+        code = Why.OOM_KILLED if oom else Why.INSTANCE_LOST
+        return await self._rest(machine, named, S.STOPPED, code)
+
+    async def _rest(
+        self, machine: t.Machine, doomed: list[base.InstanceStatus], to: S, code: Why
+    ) -> Why | None:
+        for instance in doomed:
+            await self._runtime.destroy_instance(instance.instance_id)
+        row = repaired(machine, to, code, self._now())
+        with self._store.transaction() as tx:
+            return code if tx.repair(machine, row) else None
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.tick()
+            except base.RuntimeUnavailable as why:
+                logging.warning("the reconciler cannot list the runtime: %s", why)
+            except Exception:
+                logging.exception("a reconciler tick failed")
+            await self._sleep(TICK_SECONDS)
