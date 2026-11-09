@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 from contextlib import ExitStack, contextmanager, suppress
 from threading import Thread
 from time import monotonic, sleep
@@ -11,6 +12,7 @@ import uvicorn
 from hostbox.api.app import create_app
 from hostbox.api.exec import stop
 from hostbox.api.host import Host
+from hostbox.api.linger import Lingering
 from hostbox.client.client import Client, HostboxError
 from hostbox.domain.types import Budget, Template
 from hostbox.runtime.base import ExecSpec, RuntimeUnavailable
@@ -109,18 +111,18 @@ class Rig:
 
 
 class Listening:
-    def __init__(self, app):
-        self.app = app
+    def __init__(self, make):
+        held = socket.create_server(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        self.app = app = make(port=port)
         config = uvicorn.Config(
-            app, host="127.0.0.1", port=0, log_level="critical",
-            timeout_graceful_shutdown=0,
-        )  # fmt: skip
+            app, log_level="critical", timeout_graceful_shutdown=0, http=Lingering
+        )
         self.server = uvicorn.Server(config)
-        self.thread = Thread(target=self.server.run, daemon=True)
+        self.thread = Thread(target=self.server.run, args=([held],), daemon=True)
         self.thread.start()
         while not self.server.started:
             sleep(0.01)
-        port = self.server.servers[0].sockets[0].getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
 
     def cancel_requests(self):
@@ -139,15 +141,15 @@ class Listening:
 
 
 @contextmanager
-def listening(app):
-    server = Listening(app)
+def listening(make):
+    server = Listening(make)
     try:
         yield server
     finally:
         server.stop()
 
 
-def served(store, runtime, digest):
+def served(store, runtime, digest, port=8817):
     budget = Budget(max_instances=5, mem_budget_mib=4096, vcpu_budget=5)
     template = Template(
         id="base", version="1", digest=digest, desktop=False, min_mem_mib=256
@@ -157,7 +159,7 @@ def served(store, runtime, digest):
         return [template]
 
     runtime.list_templates = templates
-    return create_app(store, runtime, Host(budget=budget), "hbo_t")
+    return create_app(store, runtime, Host(budget=budget), "hbo_t", port=port)
 
 
 def test_nonzero_exit_is_200(rig):
@@ -390,7 +392,7 @@ def test_a_cancelled_request_kills_its_command_with_the_client_still_there(fake)
 
     async def cancelled():
         transport = httpx.ASGITransport(app)
-        base = "http://127.0.0.1:8817"
+        base = fake.server.url
         async with httpx.AsyncClient(transport=transport, base_url=base) as client:
             body = {"cmd": COUNTER}
             request = asyncio.create_task(client.post(path, json=body, headers=token))

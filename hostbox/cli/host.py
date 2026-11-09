@@ -18,9 +18,11 @@ from hostbox.host import install as host
 from hostbox.host.box import Box, Failed, read, strict
 from hostbox.host.checks import Report, Verdict, report
 from hostbox.host.install import TOKEN, Options
+from hostbox.host.own import HOST_SIGNERS
 from hostbox.host.plan import Pool, Refused, pool_line
 from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
+from hostbox.host.signed import kept, verify
 
 URL = f"http://127.0.0.1:{PORT}"
 READY_SECONDS = 30
@@ -73,12 +75,20 @@ def self_test(client: Client) -> None:
 
 @contextmanager
 def opened(source: Path) -> Iterator[Path]:
-    if source.is_dir():
-        yield source
-        return
     with TemporaryDirectory() as folder, tarfile.open(source) as tarball:
         tarball.extractall(folder, filter="data")
         yield next(Path(folder).glob("**/manifest.json")).parent
+
+
+@contextmanager
+def checked(
+    box: Box, source: Path, given: str | None
+) -> Iterator[tuple[Path, Path, str]]:
+    with TemporaryDirectory() as private:
+        tarball = kept(source, Path(private))
+        digest = verify(tarball, given, host=box.at(HOST_SIGNERS))
+        with opened(tarball) as folder:
+            yield folder, tarball, digest
 
 
 def address() -> str:
@@ -101,7 +111,7 @@ def install(_: None, args) -> int:
         expose=args.expose, require_vm=args.require_vm, runtime=args.runtime,
     )  # fmt: skip
     try:
-        with opened(args.source) as folder:
+        with checked(box, args.source, args.sha256) as (folder, _, _):
             done = host.install(box, Release.at(folder), facts, options)
         if done.changed:
             self_test(owner(box))
@@ -128,12 +138,13 @@ def upgrade(_: None, args) -> int:
             return 0
         if args.source is None:
             raise Refused("say which release: --from RELEASE, or --rollback")
-        with opened(args.source) as folder:
+        with checked(box, args.source, args.sha256) as (folder, tarball, digest):
             release, facts = Release.at(folder), probe()
             host.check_upgrade(box, release, facts, Options())
             if release.version != version("hostbox"):
                 home = unpack(box, release)
-                fresh = (home / "bin/hostbox", "host", "upgrade", "--from", folder)
+                given = ("--from", tarball, "--sha256", digest)
+                fresh = (home / "bin/hostbox", "host", "upgrade", *given)
                 return subprocess.call(fresh)
             done = host.upgrade(box, release, facts)
     except STOPPED as why:

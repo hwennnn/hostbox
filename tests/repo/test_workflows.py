@@ -115,3 +115,9 @@ def test_the_path_step_sees_anything_but_docs(tmp_path, paths, changed):
         env={"GITHUB_OUTPUT": str(output), "PATH": "/usr/bin:/bin"},
     )
     assert output.read_text() == f"changed={changed}\n"
+
+
+def test_the_install_job_runs_the_tests_marked_install():
+    (job,) = [j for j in jobs_of(CHECK.read_text()) if j.startswith("  install:\n")]
+    assert "run: uv run pytest -q -m install\n" in job
+    assert " tests/host " in job

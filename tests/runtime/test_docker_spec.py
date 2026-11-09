@@ -2,12 +2,14 @@ import asyncio
 import io
 import json
 import os
+import subprocess
 import tarfile
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from hostbox.domain.types import Template
+from hostbox.egress import docker as egress
 from hostbox.engine.reconciler import RENEW_LEASE
 from hostbox.runtime import base, docker
 from hostbox.runtime.base import SHELL
@@ -21,6 +23,7 @@ from hostbox.runtime.docker import (
     copy_body,
     create_body,
     disk_tree,
+    helper_said,
     launched,
 )
 from hostbox.runtime.held_output import KILLED_ROOM, OUTPUT_CAP
@@ -39,6 +42,25 @@ def test_a_copy_helper_has_no_network_and_cannot_write_its_source():
     config = copy_body("sha256:b", "from", "to", "ours", None, (1, 2))["HostConfig"]
     assert (config["NetworkMode"], config["CapDrop"]) == ("none", ["ALL"])
     assert config["Mounts"][0]["ReadOnly"] and "ReadOnly" not in config["Mounts"][1]
+
+
+def test_a_copy_helper_has_memory_and_process_limits():
+    config = copy_body("sha256:b", "from", "to", "ours", None, (1, 2))["HostConfig"]
+    assert config["Memory"] == config["MemorySwap"] == 256 * 2**20
+    assert config["PidsLimit"] == 64
+
+
+def test_what_a_copy_helper_says_is_cut_to_its_last_64_kib():
+    async def said():
+        reader = asyncio.StreamReader()
+        for _ in range(64):
+            reader.feed_data(frame(2, b"e" * 2**16))
+        reader.feed_data(frame(1, b"4096\n"))
+        reader.feed_eof()
+        return await helper_said(reader)
+
+    kept = asyncio.run(said())
+    assert len(kept) == 2**16 and kept.endswith(b"e4096\n")
 
 
 def test_a_copy_helper_is_told_which_range_to_move_the_files_from_and_to():
@@ -133,6 +155,8 @@ def exec_engine(labels=MACHINE_ENV):
     async def request(method, path, body=None, attach=False, timeout=None):
         if method == "DELETE":
             gone.append(path)
+        if path.startswith("/networks"):
+            return 200, []
         if gone:
             return 404, None
         if attach:
@@ -162,6 +186,15 @@ def test_an_agent_exec_gets_the_machines_env_under_its_own():
     asyncio.run(ran(engine, spec))
     env = dict(entry.split("=", 1) for entry in sent[0]["Env"])
     assert (env["A"], env["BASH_ENV"]) == ("exec", "/data/hook")
+
+
+def test_the_proxy_the_container_was_given_wins_over_any_env():
+    wrong = {"HTTPS_PROXY": "http://wrong.invalid:9", "no_proxy": "*"}
+    engine, sent = exec_engine(MACHINE_ENV | {"hostbox.env": json.dumps(wrong)})
+    spec = base.ExecSpec(["cat"], "/", {"http_proxy": "x", "A": "a"}, None, "agent", 1)
+    asyncio.run(ran(engine, spec))
+    names = {entry.split("=")[0] for entry in sent[0]["Env"]}
+    assert names == {"A", "HOSTBOX_EXEC"}
 
 
 def test_an_instance_from_before_the_env_label_keeps_its_own_env():
@@ -288,9 +321,10 @@ def test_destroy_passes_the_grace_period():
         (204, None),
         (204, None),
         (404, None),
+        (200, []),
     ]
     asyncio.run(DockerRuntime("ours", engine).destroy_instance("i-a", 5))
-    assert [call.args[:2] for call in engine.request.call_args_list[1:]] == [
+    assert [call.args[:2] for call in engine.request.call_args_list[1:6]] == [
         ("POST", "/containers/c/exec"),
         ("POST", "/containers/c/exec"),
         ("POST", "/containers/c/stop?t=5"),
@@ -809,19 +843,79 @@ def test_a_reader_that_keeps_up_gets_every_byte():
 
 
 def test_templates_are_the_images_template_build_tagged():
-    def image(id, template, *tags):
-        labels = {"hostbox.template": template}
+    def image(id, template, *tags, **labels):
+        labels = {"hostbox.template": template} | labels
         return {"Id": f"sha256:{id}", "Labels": labels, "RepoTags": list(tags) or None}
 
+    hosts = {"hostbox.egress_hosts": '["pypi.org"]'}
     engine = Mock()
     engine.request = AsyncMock(return_value=(200, [
         image("a" * 64, "base", "hostbox-template-base:latest"),
         image("b" * 64, "base"),
         image("c" * 64, "proof", "somebody-else:latest"),
+        image("d" * 64, "agent", "hostbox-template-agent:latest", **hosts),
+        image("e" * 64, "bad", "hostbox-template-bad:latest",
+              **{"hostbox.egress_hosts": '"pypi.org"'}),
     ]))  # fmt: skip
     assert asyncio.run(DockerRuntime("ours", engine).list_templates()) == [
         Template(
             id="base", version="a" * 12, digest=f"sha256:{'a' * 64}", desktop=False,
             min_mem_mib=256,
-        )
+        ),
+        Template(
+            id="agent", version="d" * 12, digest=f"sha256:{'d' * 64}", desktop=False,
+            min_mem_mib=256, egress_hosts=("pypi.org",),
+        ),
     ]  # fmt: skip
+
+
+
+@pytest.mark.docker
+def test_a_templates_egress_hosts_come_from_its_image_label():
+    id = f"egress-{os.urandom(4).hex()}"
+    tag = f"hostbox-template-{id}:latest"
+    hosts = json.dumps(["api.anthropic.com", "pypi.org"])
+    argv = ["docker", "build", "-q", "-t", tag, "--label", f"hostbox.template={id}"]
+    argv += ["--label", f"hostbox.egress_hosts={hosts}", "-"]
+    subprocess.run(argv, input=b"FROM scratch\n", check=True, capture_output=True)
+    try:
+        listed = asyncio.run(DockerRuntime("ours").list_templates())
+        (found,) = [x for x in listed if x.id == id]
+        assert found.egress_hosts == ("api.anthropic.com", "pypi.org")
+    finally:
+        subprocess.run(["docker", "rmi", tag], check=True, capture_output=True)
+
+def test_a_proxied_guest_joins_its_network_at_3_and_is_told_the_proxy():
+    spec = base.InstanceSpec(
+        "i-a", "m-a", "ours", "run-1", "sha256:b", 1, 256,
+        base.ProxyOnly(("pypi.org",)), {}, False,
+    )  # fmt: skip
+    network = ("hostbox-m-a", "10.201.0.2", "10.201.0.3", {})
+    body = create_body(spec, 201000, network=network)
+    assert body["HostConfig"]["NetworkMode"] == "hostbox-m-a"
+    endpoint = body["NetworkingConfig"]["EndpointsConfig"]["hostbox-m-a"]
+    assert endpoint == {"IPAMConfig": {"IPv4Address": "10.201.0.3"}}
+    url = "http://10.201.0.2:3128"
+    names = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]
+    assert body["Env"] == [f"{name}={url}" for name in names]
+
+
+def test_a_guest_with_a_secret_holds_its_placeholder_and_trusts_the_bundle():
+    env = {"KEY": "mine", "SSL_CERT_FILE": "/elsewhere", "OTHER": "kept"}
+    spec = base.InstanceSpec(
+        "i-a", "m-a", "ours", "run-1", "sha256:b", 1, 256,
+        base.ProxyOnly(("api.example",), ("KEY",)), env, False,
+    )  # fmt: skip
+    chosen = {"KEY": "hostboxsec_" + "0" * 32}
+    body = create_body(spec, 201000, network=("n", "10.201.0.2", "10.201.0.3", chosen))
+    assert f"KEY={chosen['KEY']}" in body["Env"]
+    assert [e for e in body["Env"] if e.endswith("=/run/hostbox/certs.pem")] == [
+        f"{name}=/run/hostbox/certs.pem" for name in docker.TRUST]
+    assert json.loads(body["Labels"][docker.ENV]) == {"OTHER": "kept"}
+    labels = {"hostbox.machine": "m-a", egress.HOSTS: '["api.example"]',
+              egress.SECRETS: json.dumps(chosen | {"GONE": "hostboxsec_x"})}
+    network = {"Labels": labels, "IPAM": {"Config": [{"Subnet": "10.201.0.0/29"}]}}
+    given = {"hosts": ["api.example"], "header": "Authorization", "value": "Bearer v"}
+    found = egress.policy([network], {"KEY": given}.get)
+    assert found[0]["secrets"] == [{"placeholder": chosen["KEY"]} | given]
+    assert "secrets" not in egress.policy([network])[0]

@@ -17,6 +17,8 @@ class DockerUnderTest(DockerRuntime):
 
 
 class DockerRun:
+    guest_write_seconds = 10
+
     def __init__(self):
         self.run = uuid4().hex
         self.install_ids = {}
@@ -34,8 +36,9 @@ class DockerRun:
             f"docker ps -aq --filter label=hostbox.helper={id} | xargs -r docker rm -f"
             for id in ids
         ] + [
-            f"docker volume ls -q --filter label=hostbox.install={id}"
-            " | xargs -r docker volume rm"
+            f"docker {kind} ls -q --filter label=hostbox.install={id}"
+            f" | xargs -r docker {kind} rm"
+            for kind in ("volume", "network")
             for id in ids
         ]
         for line in lines:

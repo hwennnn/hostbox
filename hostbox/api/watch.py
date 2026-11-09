@@ -15,11 +15,13 @@ from hostbox.api.auth import CALLER, reads
 from hostbox.api.errors import ApiError
 from hostbox.api.lookup import find
 from hostbox.api.wire import stamp
+from hostbox.domain import lifecycle
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.invariants import in_rows
 from hostbox.domain.types import MachineState as S
 from hostbox.engine.sampler import Sample
+from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.store.store import Store
 
 MOST_SINCE = timedelta(hours=24)
@@ -46,7 +48,7 @@ def seen(state) -> Seen:
         machines, slots = tx.machines(), tx.slots()
         active = {
             o.machine_id for o in tx.active_operations()
-            if o.type is not t.OperationType.SNAPSHOT
+            if o.type not in lifecycle.HOLD_STILL
         }  # fmt: skip
         queue = [w.operation for w in tx.wanting(0, tx.count_wanting(), joined=True)]
         lost = tx.count_events("orphan_instance", now - ORPHAN_WINDOW)
@@ -93,9 +95,13 @@ async def get_pool(request: Request) -> Response:
 async def get_metrics(request: Request) -> Response:
     state = request.app.state
     _, machines, slots, queue, _, violations = seen(state)
+    try:
+        egress = await state.runtime.egress_counts()
+    except RuntimeUnavailable:
+        egress = {}
     text = state.metrics.publish(
         machines, slots, queue, state.host.budget,
-        state.reconciler.orphans["disks"], violations,
+        state.reconciler.orphans["disks"], violations, egress,
     )  # fmt: skip
     return Response(text, media_type=CONTENT_TYPE_LATEST)
 

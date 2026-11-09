@@ -62,8 +62,7 @@ def test_a_refused_exec_exits_as_any_refusal_does(machine):
     assert machine("exec", "nope", "--stream", "--", "true").returncode == 4
     assert machine("exec", "t", "--cwd", "/nope", "--", "true").returncode == 2
     assert machine("stop", "t").returncode == 0
-    assert machine("exec", "t", "--", "true").returncode == 1
-    assert machine("exec", "t", "--stream", "--", "true").returncode == 1
+    assert machine("exec", "t", "--stream", "--", "echo hi").stdout == "hi\n"
 
 
 def test_a_cut_says_how_to_get_the_rest(machine):

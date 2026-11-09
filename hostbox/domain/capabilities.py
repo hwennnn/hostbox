@@ -8,6 +8,7 @@ class Capabilities:
     disk_limit: bool
     root_in_guest: bool
     overhead_mib: int
+    copy_on_write: bool = False
 
 
 DOCKER = Capabilities(False, False, False, False, 0)

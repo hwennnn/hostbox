@@ -30,13 +30,15 @@ def debugfs(rootfs: Path, request: str, text=True) -> subprocess.CompletedProces
 
 
 @pytest.mark.docker
-def test_a_rebuild_keeps_the_digest_a_stopped_machine_needs():
+def test_a_rebuild_keeps_the_digest_a_stopped_machine_needs(tmp_path):
     name = f"rebuild-{uuid4().hex[:12]}"
     tag = f"hostbox-template-{name}"
     inspect = ["docker", "image", "inspect", "--format", "{{.Id}}"]
+    changed = tmp_path / "Dockerfile"
+    changed.write_text(f"FROM {tag}:latest\nLABEL hostbox.rebuild={name}\n")
     try:
         first = template.build(name, "base")
-        second = template.build(name, "export")
+        second = template.build(name, dockerfile=changed)
         assert first != second
         found = subprocess.run([*inspect, first], capture_output=True, text=True)
         assert found.stdout.strip() == first

@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import fcntl
 import fnmatch
 import functools
@@ -7,11 +8,14 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from stat import S_ISREG, S_ISSOCK
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -21,13 +25,15 @@ from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base, uid_claims
+from hostbox.runtime import microvm_net as net
 from hostbox.runtime.held_output import HeldOutput
 
 BOOT_ARGS = Path(__file__).parents[2] / "templates" / "kernel" / "boot-args"
 SLICE = Path("/sys/fs/cgroup/hostbox.slice")
+NETNS = Path("/var/run/netns")
 VMM_MEM_MIB, PIDS_MAX, OVERHEAD_MIB, MIN_MEM_MIB = 64, 64, 12, 256
 GUEST_UID, BOOT_SECONDS, FLUSH_SECONDS, SNAPSHOT_SECONDS = 1000, 30, 5, 300
-CONNECT_SECONDS = 5
+CONNECT_SECONDS, RESTART_SECONDS = 5, 1
 CPU_PERIOD_USEC, CPU_WEIGHT, VMM_NOFILE = 100_000, 100, 1024
 DRIVE_BYTES_PER_SECOND, DRIVE_OPS_PER_SECOND = 50 * 2**20, 2000
 HOMES = {"agent": "/data/home", "desktop": "/data/desktop", "init": "/"}
@@ -46,6 +52,10 @@ LOAD = {
 }
 SNAPSHOT = {"snapshot_type": "Full", "snapshot_path": "state", "mem_file_path": "mem"}
 COPY = ("cp", "--reflink=auto", "--sparse=auto")
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# O_PATH is Linux's, where a microVM runs. Elsewhere no socket opens, and none is there.
+NODE = getattr(os, "O_PATH", os.O_NONBLOCK) | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def rate_limiter() -> dict[str, dict[str, int]]:
@@ -56,6 +66,8 @@ def rate_limiter() -> dict[str, dict[str, int]]:
 
 
 def vm_config(spec: base.InstanceSpec, boot_args: str) -> dict[str, Any]:
+    device = {"iface_id": "eth0", "host_dev_name": net.TAP}
+    wired = isinstance(spec.network, base.ProxyOnly)
     return {
         "boot-source": {"kernel_image_path": "vmlinux", "boot_args": boot_args},
         "drives": [
@@ -77,12 +89,12 @@ def vm_config(spec: base.InstanceSpec, boot_args: str) -> dict[str, Any]:
         ],
         "machine-config": {"vcpu_count": spec.vcpus, "mem_size_mib": spec.mem_mib},
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
-    }
+    } | ({"network-interfaces": [device]} if wired else {})
 
 
 def jailer_args(
     jailer: str, firecracker: str, base_dir: str, uid: int, mem_mib: int, vcpus: int,
-    *vmm_args: str,
+    fsize: int, *vmm_args: str,
 ) -> list[str]:  # fmt: skip
     limit = (mem_mib + VMM_MEM_MIB) * 2**20
     return [
@@ -99,6 +111,8 @@ def jailer_args(
         "--cgroup", f"cpu.max={vcpus * CPU_PERIOD_USEC} {CPU_PERIOD_USEC}",
         "--cgroup", f"cpu.weight={CPU_WEIGHT}",
         "--resource-limit", f"no-file={VMM_NOFILE}",
+        "--resource-limit", f"fsize={fsize}",
+        "--new-pid-ns",
         "--netns", f"/var/run/netns/hostbox-{uid}",
         "--daemonize",
         "--",
@@ -132,6 +146,59 @@ def _sized(folder: Path, pattern: str) -> list[tuple[Path, os.stat_result]]:
     return found
 
 
+def _open_file(name: str, folder: int, refusal: Exception, single: bool) -> int:
+    """Never through a symlink. A single file has no other name to change it by."""
+    try:
+        descriptor = os.open(name, READ, dir_fd=folder)
+    except OSError as error:
+        if error.errno not in (errno.ELOOP, errno.ENOENT):
+            raise
+        raise refusal from error
+    found = os.fstat(descriptor)
+    if not S_ISREG(found.st_mode) or (single and found.st_nlink != 1):
+        os.close(descriptor)
+        raise refusal
+    return descriptor
+
+
+def _give(
+    source: Path, jail: int, name: str, uid: int, refusal: Exception, single: bool
+) -> int:
+    """Links source into a jail that only hostboxd writes yet, and returns its size."""
+    folder = os.open(source.parent, FOLDER)
+    try:
+        descriptor = _open_file(source.name, folder, refusal, single)
+        try:
+            os.link(
+                source.name, name, src_dir_fd=folder, dst_dir_fd=jail,
+                follow_symlinks=False,
+            )  # fmt: skip
+            found = os.fstat(descriptor)
+            if os.stat(name, dir_fd=jail, follow_symlinks=False).st_ino != found.st_ino:
+                raise refusal
+            os.fchown(descriptor, uid, uid)
+            return found.st_size
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(folder)
+
+
+def _held_socket(jail: Path, name: str, uid: int) -> int:
+    """The socket's own inode, checked: a connect to /proc/self/fd/N reaches that
+    inode and looks up no name the VMM can change after the check."""
+    folder = os.open(jail, FOLDER)
+    try:
+        held = os.open(name, NODE, dir_fd=folder)
+    finally:
+        os.close(folder)
+    found = os.fstat(held)
+    if not S_ISSOCK(found.st_mode) or found.st_uid != uid:
+        os.close(held)
+        raise base.RuntimeUnavailable(f"{name} is not the VMM's socket")
+    return held
+
+
 def _sync(path: Path) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
@@ -159,6 +226,8 @@ class _Vm:
     started_at: str
     phase: str
     mem_mib: int
+    net: int | None = None
+    hosts: tuple[str, ...] = ()
 
 
 class _Exec(HeldOutput):
@@ -201,8 +270,14 @@ class FirecrackerRuntime:
         root: Path,
         jailer: str = "jailer",
         firecracker: str = "firecracker",
+        allowed: Callable[[], dict[str, list[str]]] | None = None,
     ) -> None:
-        self.install_id, self.root = install_id, root
+        """`allowed` reads each machine's hosts as the store holds them. With none, a
+        running guest's hosts cannot change."""
+        self.install_id, self.root, self.allowed = install_id, root, allowed
+        self.proxy: subprocess.Popen | None = None
+        self.sent: tuple[int, list] | None = None
+        self.control = uid_claims.CLAIMS.parent / f"egress-{install_id}.sock"
         self.owner = str((root / "installs" / install_id).resolve())
         self.jailer, self.firecracker = shutil.which(jailer), shutil.which(firecracker)
         if self.jailer is None or self.firecracker is None:
@@ -216,15 +291,20 @@ class FirecrackerRuntime:
         self.records = self.installs / install_id / "instances"
         self.blanks = root / "blank"
         self.locks: dict[str, int] = {}
+        self.wiring, self.claiming = threading.Lock(), threading.Lock()
         for folder in (
             self.disks, self.images, self.snapshots, self.records, self.blanks,
         ):  # fmt: skip
             folder.mkdir(parents=True, exist_ok=True)
         (self.jails / "firecracker").mkdir(parents=True, exist_ok=True)
+        alive = []
         for vm in self._vms():
+            uid_claims.claim(vm.uid, self.owner)
             if self._alive(vm):
-                with suppress(base.DiskBusy):
-                    self._lock(vm.machine_id)
+                alive.append(vm.machine_id)
+        for machine in alive + list(self._held_machines().values()):
+            with suppress(base.DiskBusy, FileNotFoundError):
+                self._lock(machine)
 
     def capabilities(self) -> Capabilities:
         return Capabilities(True, False, True, False, OVERHEAD_MIB)
@@ -240,6 +320,24 @@ class FirecrackerRuntime:
 
     def _jail(self, vm: _Vm) -> Path:
         return self.jails / "firecracker" / str(vm.uid) / "root"
+
+    def _named(self, uid: int) -> Path:
+        """Names the machine a uid's jail holds, so a leftover with no record can
+        still let its disk go."""
+        return self.jails / "firecracker" / str(uid) / "machine"
+
+    def _wired(self, uid: int) -> Path:
+        """Names the network index a uid's jail holds, so a leftover with no record
+        keeps its addresses until its network is swept."""
+        return self.jails / "firecracker" / str(uid) / "net"
+
+    def _held_machines(self) -> dict[int, str]:
+        found = {}
+        for folder in _listed(self.jails / "firecracker", "[0-9]*"):
+            with suppress(FileNotFoundError, ValueError):
+                if self._holds(uid := int(folder.name)):
+                    found[uid] = self._named(uid).read_text()
+        return found
 
     def _group(self, vm: _Vm) -> Path:
         return SLICE / str(vm.uid)
@@ -264,8 +362,11 @@ class FirecrackerRuntime:
         return vm
 
     def _owns(self, vm: _Vm) -> bool:
+        return self._holds(vm.uid)
+
+    def _holds(self, uid: int) -> bool:
         with suppress(FileNotFoundError):
-            return os.readlink(uid_claims.CLAIMS / str(vm.uid)) == self.owner
+            return os.readlink(uid_claims.CLAIMS / str(uid)) == self.owner
         return False
 
     def _alive(self, vm: _Vm) -> bool:
@@ -358,7 +459,9 @@ class FirecrackerRuntime:
 
     @_declared
     async def remove_disk(self, machine_id: str) -> None:
-        if any(vm.machine_id == machine_id for vm in self._vms()):
+        if machine_id in self.locks or any(
+            vm.machine_id == machine_id for vm in self._vms()
+        ):
             raise base.DiskBusy(machine_id)
         self._disk(machine_id).unlink(missing_ok=True)
         self._disk(machine_id).with_suffix(".tmp").unlink(missing_ok=True)
@@ -420,40 +523,208 @@ class FirecrackerRuntime:
         files = _sized(self.snapshots, "*.ext4")
         return [base.SnapshotInfo(p.stem, s.st_blocks * 512) for p, s in files]
 
-    def _launch(self, vm: _Vm, spec: base.InstanceSpec) -> None:
-        jail = self._jail(vm)
-        jail.mkdir()
+    def _fill(self, vm: _Vm, spec: base.InstanceSpec, into: int) -> int:
+        jail, missing = self._jail(vm), base.ImageMissing(vm.machine_id)
         os.link(self._kernel(), jail / "vmlinux")
         os.link(self._rootfs(spec.template_digest), jail / "rootfs")
-        os.link(self._disk(vm.machine_id), jail / "data")
-        os.chown(jail / "data", vm.uid, vm.uid)
-        vmm_args: tuple[str, ...] = ()
+        disk = base.RuntimeUnavailable(f"{vm.machine_id}: the disk is not a file")
+        disk_bytes = _give(self._disk(vm.machine_id), into, "data", vm.uid, disk, False)
         if spec.restore:
             for name in ("state", "mem"):
-                os.link(self.images / vm.machine_id / name, jail / name)
-                os.chown(jail / name, vm.uid, vm.uid)
-        else:
-            (jail / "vm.json").write_text(json.dumps(vm_config(spec, self.boot_args)))
-            os.chown(jail / "vm.json", vm.uid, vm.uid)
-            vmm_args = ("--config-file", "vm.json")
+                image = self.images / vm.machine_id / name
+                _give(image, into, name, vm.uid, missing, True)
+            return disk_bytes
+        boot = self.boot_args
+        if vm.net is not None:
+            boot = f"{boot} {net.boot_arg(vm.net)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        with os.fdopen(os.open("vm.json", flags, 0o600, dir_fd=into), "w") as file:
+            os.fchown(file.fileno(), vm.uid, vm.uid)
+            file.write(json.dumps(vm_config(spec, boot)))
+        return disk_bytes
+
+    def _launch(self, vm: _Vm, spec: base.InstanceSpec) -> None:
+        self._jail(vm).mkdir()
+        into = os.open(self._jail(vm), FOLDER)
+        try:
+            disk_bytes = self._fill(vm, spec, into)
+        finally:
+            os.close(into)
+        fsize = max(disk_bytes, spec.mem_mib * 2**20)
+        vmm_args = () if spec.restore else ("--config-file", "vm.json")
         _run("ip", "netns", "add", f"hostbox-{vm.uid}")
+        if vm.net is not None:
+            self._join(vm)
         _run(*jailer_args(
             self.jailer, self.firecracker, str(self.jails), vm.uid, spec.mem_mib,
-            spec.vcpus, *vmm_args,
+            spec.vcpus, fsize, *vmm_args,
         ))  # fmt: skip
 
-    def _claim_uid(self) -> int:
+    def _join(self, vm: _Vm) -> None:
+        with self.wiring:
+            if not net.ready(self.install_id):
+                self._drop_proxy()
+                link = net.out_link(self.install_id)
+                if (net.HOST_LINKS / link).exists():
+                    raise base.RuntimeUnavailable(f"{link} is another install's link")
+                for step in net.made_proxy(
+                    self.install_id, net.route_out(net.host_addresses())
+                ):
+                    net.run(step)
+                load = ["ip", "netns", "exec", net.proxy_netns(self.install_id)]
+                net.run([*load, "nft", "-f", "-"], net.TABLE.format(**net.TABLE_VALUES))
+                net.run(["nft", "-f", "-"], net.nat(self.install_id))
+                net.FORWARDING.write_text("1")
+            for step in net.joined(self.install_id, vm.uid, vm.net):
+                net.run(step)
+            self._mend()
+
+    def _mend(self, leaving: int | None = None) -> None:
+        """Under the wiring lock: while the proxy namespace holds a machine's end, the
+        proxy runs in it and holds the policy for every machine recorded but leaving."""
+        if not (NETNS / net.proxy_netns(self.install_id)).exists():
+            return
+        if not net.members(self.install_id):
+            return
+        if self.proxy is None or self.proxy.poll() is not None:
+            self._start_proxy()
+        allowed = self.allowed() if self.allowed else {}
+        vms = [vm for vm in self._vms() if vm.net is not None and vm.uid != leaving]
+        policy = net.policy(vms, allowed)
+        if self.sent != (self.proxy.pid, policy):
+            net.ask(self.control, {"policy": policy})
+            if self.proxy.poll() is None:
+                self.sent = (self.proxy.pid, policy)
+
+    def _mended(self) -> None:
+        with self.wiring:
+            self._mend()
+
+    def _start_proxy(self) -> None:
+        """The control socket is bound here, in a folder only root reaches, and the
+        proxy is handed it, so nothing else on the host can send it a policy."""
+        self._stop_proxy()
+        self.control.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        proxy = net.start_proxy(self.install_id, self.control, net.code())
+        self.proxy, self.sent = proxy, None
+        threading.Thread(target=self._supervise, args=(proxy,), daemon=True).start()
+
+    def _supervise(self, proxy: subprocess.Popen) -> None:
+        proxy.wait()
+        time.sleep(RESTART_SECONDS)
+        with self.wiring, suppress(base.RuntimeUnavailable, OSError):
+            if self.proxy is proxy:
+                self._mend()
+
+    def _stop_proxy(self) -> None:
+        """Stops this run's proxy and anything else in the namespace, such as a proxy
+        an earlier run of hostboxd left."""
+        proxy, self.proxy = self.proxy, None
+        if proxy is not None:
+            proxy.kill()
+            proxy.wait()
+        for pid in net.netns_pids(self.install_id):
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def _leave(self, uid: int) -> None:
+        """A machine's end goes and the ends left are counted under one lock, so of
+        two machines leaving at once exactly one sees none and takes the namespace."""
+        proxy = net.proxy_netns(self.install_id)
+        with self.wiring:
+            if not (NETNS / proxy).exists():
+                return
+            net.attempt(["ip", "-n", proxy, "link", "delete", net.proxy_end(uid)])
+            if not net.members(self.install_id):
+                self._drop_proxy()
+            else:
+                self._mend(leaving=uid)
+
+    def _strays(self) -> list[str]:
+        """Uids this runtime holds that no record names, by jail or by namespace, and
+        an idle proxy. A start claims its uid and writes its record under one lock."""
+        proxy = net.proxy_netns(self.install_id)
+        with self.claiming:
+            named = [p.name for p in _listed(self.jails / "firecracker", "[0-9]*")]
+            netns = _listed(NETNS, "hostbox-*")
+            named += [p.name.removeprefix("hostbox-") for p in netns]
+            recorded = {vm.uid for vm in self._vms()}
+            uids = {int(n) for n in named if n.isdigit()} - recorded
+            machines = [f"hostbox-{uid}" for uid in sorted(uids) if self._holds(uid)]
+        held = (NETNS / proxy).exists()
+        routed = held or net.owns(self.install_id)
+        idle = False
+        with suppress(base.RuntimeUnavailable):
+            idle = routed and not (held and net.members(self.install_id))
+        return machines + ([proxy] if idle else [])
+
+    def _drop_stray(self, name: str) -> None:
+        if name == net.proxy_netns(self.install_id):
+            with self.wiring:
+                if not (NETNS / name).exists() or not net.members(self.install_id):
+                    self._drop_proxy()
+        elif name in self._strays():
+            uid = int(name.removeprefix("hostbox-"))
+            machine = self._held_machines().get(uid)
+            self._free(uid, name, True, machine)
+            if machine is not None:
+                self._unlock(machine)
+            shutil.rmtree(self.jails / "firecracker" / str(uid), ignore_errors=True)
+
+    def _drop_proxy(self) -> None:
+        self._stop_proxy()
+        if net.owns(self.install_id):
+            nat = ["nft", "delete", "table", "ip", net.proxy_netns(self.install_id)]
+            net.attempt(nat)
+            net.attempt(["ip", "link", "delete", net.out_link(self.install_id)])
+        if (NETNS / net.proxy_netns(self.install_id)).exists():
+            net.run(["ip", "netns", "delete", net.proxy_netns(self.install_id)])
+
+    def _free_net(self) -> int:
+        taken = {vm.net for vm in self._vms()}
+        for folder in _listed(self.jails / "firecracker", "[0-9]*"):
+            with suppress(FileNotFoundError, ValueError):
+                if self._holds(uid := int(folder.name)):
+                    taken.add(int(self._wired(uid).read_text()))
+        for image in _listed(self.images, "*"):
+            with suppress(FileNotFoundError, ValueError):
+                taken.add(int((image / "net").read_text()))
+        for index in net.GUESTS:
+            if index not in taken:
+                return index
+        raise base.RuntimeUnavailable("every machine network is taken")
+
+    def _held_uids(self) -> set[int]:
+        """A disk keeps the owner its last microVM gave it, and an image its VMM's."""
+        files = []
+        for install in _listed(self.installs, "*"):
+            files += _listed(install / "disks", "*")
+            for image in _listed(install / "images", "*"):
+                files += _listed(image, "*")
+        held = set()
+        for path in files:
+            with suppress(FileNotFoundError):
+                held.add(path.lstat().st_uid)
+        return held
+
+    def _claim_uid(self, machine_id: str, index: int | None = None) -> int:
         uid_claims.CLAIMS.mkdir(parents=True, exist_ok=True)
+        held = self._held_uids()
         for uid in uid_claims.microvm_uids():
+            if uid in held:
+                continue
             folder = self.jails / "firecracker" / str(uid)
             with suppress(FileExistsError):
                 folder.mkdir()
                 claimed = False
                 try:
+                    self._named(uid).write_text(machine_id)
+                    if index is not None:
+                        self._wired(uid).write_text(str(index))
                     claimed = uid_claims.claim(uid, self.owner)
                 finally:
                     if not claimed:
-                        folder.rmdir()
+                        shutil.rmtree(folder)
                 if claimed:
                     return uid
         raise base.RuntimeUnavailable("no guest uid is free")
@@ -467,21 +738,31 @@ class FirecrackerRuntime:
             raise base.ImageMissing(machine)
         if any(vm.machine_id == machine for vm in self._vms()):
             raise base.DiskBusy(machine)
+        index, env, hosts = None, spec.env, ()
+        if isinstance(spec.network, base.ProxyOnly):
+            saved = self.images / machine / "net"
+            index = int(saved.read_text()) if spec.restore else self._free_net()
+            env, hosts = env | net.proxy_env(index), spec.network.hosts
         self._lock(machine)
+        with self.claiming:
+            try:
+                uid = self._claim_uid(machine, index)
+            except (OSError, base.RuntimeUnavailable):
+                self._unlock(machine)
+                raise
+            phase = "loading" if spec.restore else "booting"
+            vm = _Vm(
+                spec.instance_id, machine, uid, spec.run, env,
+                datetime.now(UTC).isoformat(), phase, spec.mem_mib, index, hosts,
+            )  # fmt: skip
+            try:
+                self._save(vm)
+            except OSError:
+                self._reclaim(vm)
+                raise
         try:
-            uid = self._claim_uid()
-        except (OSError, base.RuntimeUnavailable):
-            self._unlock(machine)
-            raise
-        phase = "loading" if spec.restore else "booting"
-        vm = _Vm(
-            spec.instance_id, machine, uid, spec.run, spec.env,
-            datetime.now(UTC).isoformat(), phase, spec.mem_mib,
-        )  # fmt: skip
-        try:
-            self._save(vm)
             await asyncio.to_thread(self._launch, vm, spec)
-        except (base.RuntimeUnavailable, OSError):
+        except (base.RuntimeUnavailable, base.ImageMissing, OSError):
             await asyncio.to_thread(self._reclaim, vm)
             raise
         if not spec.restore:
@@ -491,21 +772,28 @@ class FirecrackerRuntime:
         self._reached("load")
         return vm
 
+    async def _request(self, vm: _Vm, method: str, path: str, body: dict):
+        held = _held_socket(self._jail(vm), "fc.sock", vm.uid)
+        try:
+            uds = f"/proc/self/fd/{held}"
+            transport = httpx.AsyncHTTPTransport(uds=uds, verify=False)
+            async with httpx.AsyncClient(
+                transport=transport, timeout=SNAPSHOT_SECONDS, trust_env=False
+            ) as client:
+                return await client.request(method, f"http://x{path}", json=body)
+        finally:
+            os.close(held)
+
     async def _api(self, vm: _Vm, method: str, path: str, body: dict) -> None:
-        socket = str(self._jail(vm) / "fc.sock")
-        transport = httpx.AsyncHTTPTransport(uds=socket, verify=False)
-        async with httpx.AsyncClient(
-            transport=transport, timeout=SNAPSHOT_SECONDS, trust_env=False
-        ) as client:
-            deadline = time.monotonic() + BOOT_SECONDS
-            while True:
-                try:
-                    reply = await client.request(method, f"http://x{path}", json=body)
-                    break
-                except httpx.TransportError as error:
-                    if time.monotonic() > deadline or not self._alive(vm):
-                        raise base.RuntimeUnavailable(str(error)) from error
-                    await asyncio.sleep(0.002)
+        deadline = time.monotonic() + BOOT_SECONDS
+        while True:
+            try:
+                reply = await self._request(vm, method, path, body)
+                break
+            except (httpx.TransportError, FileNotFoundError) as error:
+                if time.monotonic() > deadline or not self._alive(vm):
+                    raise base.RuntimeUnavailable(str(error)) from error
+                await asyncio.sleep(0.002)
         if reply.status_code >= 300:
             raise base.RuntimeUnavailable(f"{path}: {reply.text[:300]}")
 
@@ -533,8 +821,12 @@ class FirecrackerRuntime:
     async def _connect(self, vm: _Vm) -> base.ByteStream:
         try:
             async with asyncio.timeout(CONNECT_SECONDS):
-                path = self._jail(vm) / "v.sock"
-                reader, writer = await asyncio.open_unix_connection(path)
+                held = _held_socket(self._jail(vm), "v.sock", vm.uid)
+                try:
+                    path = f"/proc/self/fd/{held}"
+                    reader, writer = await asyncio.open_unix_connection(path)
+                finally:
+                    os.close(held)
                 writer.write(b"CONNECT 52\n")
                 if (await reader.readline()).startswith(b"OK"):
                     return reader, writer
@@ -607,13 +899,16 @@ class FirecrackerRuntime:
     async def destroy_instance(self, instance_id: str, grace_seconds: int = 0) -> None:
         vm = self._read(instance_id)
         if vm is None:
-            return
+            return await asyncio.to_thread(self._drop_stray, instance_id)
         if vm.phase == "ready" and self._alive(vm):
             await self._flush(vm, grace_seconds)
         await asyncio.to_thread(self._reclaim, vm)
 
     def _release(self, vm: _Vm) -> None:
-        group = self._group(vm)
+        self._free(vm.uid, vm.instance_id, vm.net is not None, vm.machine_id)
+
+    def _free(self, uid: int, name: str, wired: bool, machine: str | None) -> None:
+        group = SLICE / str(uid)
         deadline = time.monotonic() + FLUSH_SECONDS
         while group.exists():
             with suppress(OSError):
@@ -621,31 +916,78 @@ class FirecrackerRuntime:
                     os.kill(int(pid), signal.SIGKILL)
                 group.rmdir()
             if time.monotonic() > deadline:
-                raise base.RuntimeUnavailable(f"{vm.instance_id} is still there")
+                raise base.RuntimeUnavailable(f"{name} is still there")
             time.sleep(0.001)
-        if Path(f"/var/run/netns/hostbox-{vm.uid}").exists():
-            _run("ip", "netns", "delete", f"hostbox-{vm.uid}")
-        uid_claims.release(vm.uid)
+        if wired:
+            self._leave(uid)
+        if (NETNS / f"hostbox-{uid}").exists():
+            _run("ip", "netns", "delete", f"hostbox-{uid}")
+        if machine is not None:
+            self._give_back(machine)
+        uid_claims.release(uid)
+
+    def _give_back(self, machine_id: str) -> None:
+        """Each file the instance leaves goes back to root, or its uid stays claimed."""
+        image = self.images / machine_id
+        files = [self._disk(machine_id), *_listed(image, "*")]
+        for path in files + _listed(self.images / f".{machine_id}", "*"):
+            folder = os.open(path.parent, FOLDER)
+            try:
+                descriptor = os.open(path.name, READ, dir_fd=folder)
+            except OSError as error:
+                if error.errno not in (errno.ENOENT, errno.ELOOP):
+                    raise
+                continue
+            finally:
+                os.close(folder)
+            try:
+                owners = os.fstat(descriptor)[4:6]
+                if max(owners) >= uid_claims.UID_FLOOR:
+                    os.fchown(descriptor, 0, 0)
+            finally:
+                os.close(descriptor)
 
     def _reclaim(self, vm: _Vm) -> None:
         if self._owns(vm):
             self._release(vm)
+        else:
+            self._give_back(vm.machine_id)
         shutil.rmtree(self._jail(vm), ignore_errors=True)
         self._unlock(vm.machine_id)
         self._record(vm.instance_id).unlink(missing_ok=True)
-        self._jail(vm).parent.rmdir()
+        self._named(vm.uid).unlink(missing_ok=True)
+        self._wired(vm.uid).unlink(missing_ok=True)
+        with suppress(FileNotFoundError):  # a destroy running at once took it first
+            self._jail(vm).parent.rmdir()
 
     @_declared
     async def list_instances(self) -> list[base.InstanceStatus]:
-        return [self._status(vm) for vm in self._vms()]
+        await asyncio.to_thread(self._mended)
+        found = [self._status(vm) for vm in self._vms()]
+        now = datetime.now(UTC)
+        return found + [
+            base.InstanceStatus(name, "", "exited", "exited", now)
+            for name in await asyncio.to_thread(self._strays)
+        ]
 
     def _keep_image(self, vm: _Vm) -> None:
         temporary = self.images / f".{vm.machine_id}"
         shutil.rmtree(temporary, ignore_errors=True)
         temporary.mkdir()
-        for name in ("state", "mem"):
-            os.rename(self._jail(vm) / name, temporary / name)
+        folder = os.open(temporary, FOLDER)
+        try:
+            for name in ("state", "mem"):
+                os.rename(self._jail(vm) / name, temporary / name)
+                bad = base.RuntimeUnavailable(f"{vm.instance_id}: a bad {name}")
+                os.close(_open_file(name, folder, bad, single=True))
+        except base.RuntimeUnavailable:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        finally:
+            os.close(folder)
         (temporary / "run").write_text(vm.run)
+        if vm.net is not None:
+            (temporary / "net").write_text(str(vm.net))
         _sync(temporary)
         temporary.rename(self.images / vm.machine_id)
         _sync(self.images)
@@ -674,8 +1016,9 @@ class FirecrackerRuntime:
         found = []
         for image in _listed(self.images, "[!.]*"):
             with suppress(FileNotFoundError):
-                size = sum(file.stat().st_size for file in image.iterdir())
-                run = (image / "run").read_text()
+                size = sum(file.lstat().st_size for file in image.iterdir())
+                with os.fdopen(os.open(image / "run", READ)) as file:
+                    run = file.read()
                 found.append(base.ImageInfo(image.name, run, size))
         return found
 
@@ -689,7 +1032,8 @@ class FirecrackerRuntime:
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
         machine = vm.env if spec.user != "init" else {}
         env = {"HOME": HOMES[spec.user]} | machine | spec.env | {base.EXEC_TOKEN: token}
-        reader, writer = await self._connect(vm)
+        with base.unsent():
+            reader, writer = await self._connect(vm)
         request = {
             "argv": spec.argv, "cwd": spec.cwd, "env": env, "user": spec.user,
             "timeout_seconds": spec.timeout_seconds,
@@ -703,7 +1047,9 @@ class FirecrackerRuntime:
         return _Exec(reader, writer, spec.timeout_seconds)
 
     async def exec(self, instance_id: str, spec: base.ExecSpec) -> _Exec:
-        return await self._exec(self._ready(instance_id), spec)
+        with base.unsent():
+            vm = self._ready(instance_id)
+        return await self._exec(vm, spec)
 
     async def open_stream(
         self, instance_id: str, target: base.StreamTarget
@@ -723,6 +1069,20 @@ class FirecrackerRuntime:
             return replace(stats, mem_limit_bytes=vm.mem_mib * 2**20)
         finally:
             connection[1].close()
+
+    async def egress_counts(self) -> dict[tuple[str, str], int]:
+        if self.proxy is None or self.proxy.poll() is not None:
+            return {}
+        said = await asyncio.to_thread(net.ask, self.control, {"counts": 1})
+        return {(row["machine"], row["result"]): row["count"] for row in said["counts"]}
+
+    async def update_egress(self, instance_id: str, network: base.NetworkSpec) -> None:
+        """The policy reads each machine's hosts from `allowed`, not `network`."""
+        if self.allowed is None:
+            raise base.Unsupported("egress")
+        if self._ready(instance_id).net is None:
+            raise base.RuntimeUnavailable(f"{instance_id} has no network")
+        await asyncio.to_thread(self._mended)
 
     @_declared
     async def list_foreign(self) -> list[base.ForeignInfo]:

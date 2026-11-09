@@ -10,6 +10,7 @@ layers =
     (hostbox.daemon)
     (hostbox.mcp) | (hostbox.isolation) | (hostbox.bench)
     (hostbox.api) | (hostbox.client)
+    (hostbox.web)
     (hostbox.engine)
     (hostbox.store) | (hostbox.runtime)
     (hostbox.domain)

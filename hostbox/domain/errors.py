@@ -62,6 +62,7 @@ class OperationErrorCode(StrEnum):
     RESUME_FAILED = "resume_failed", False
     SUSPEND_FAILED = "suspend_failed", False
     DISK_FAILED = "disk_failed", False
+    EGRESS_FAILED = "egress_failed", True
     NO_CAPACITY = "no_capacity", True
     HOST_UNAVAILABLE = "host_unavailable", True
     INTERNAL = "internal", False

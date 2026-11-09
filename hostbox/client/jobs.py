@@ -82,7 +82,8 @@ def wait(client: Client, machine: str, job: str, seconds: float | None = None) -
             late = deadline is not None and monotonic() >= deadline
             if now["status"] != "running" or late:
                 return now
-            sleep(POLL_SECONDS)
+            left = POLL_SECONDS if deadline is None else deadline - monotonic()
+            sleep(max(0.0, min(POLL_SECONDS, left)))
 
 
 def follow(client: Client, machine: str, job: str, show: Callable) -> dict:

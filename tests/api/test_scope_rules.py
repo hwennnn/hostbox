@@ -12,25 +12,29 @@ from hostbox.domain import types as t
 
 ONE = "/v1/machines/{id}"
 SNAPSHOT = "/v1/snapshots/{id}"
-TABLES = ("machines", "operations", "snapshots", "leases", "execs", "idempotency")
+TABLES = (
+    "machines", "operations", "snapshots", "leases", "execs", "idempotency", "secrets",
+)  # fmt: skip
 AN_AGENT_WRITES = [r for r in SERVED if not r.startswith("GET ") and RULES[r]]
 RUN = {"cmd": "true"}
 WRITES = {
     f"POST {ONE}/exec": ("/v1/machines/parked/exec", RUN),
     f"POST {ONE}/snapshots": (f"{ONE}/snapshots", {"name": "late"}),
+    f"POST {ONE}/fork": (f"{ONE}/fork", {"name": "late"}),
     f"PUT {ONE}/files": (f"{ONE}/files?path=/data/late", {}),
+    "DELETE /v1/secrets/{name}": ("/v1/secrets/KEY", None),
 }
 
 MACHINES = ("t", "parked", "made")
 OPERATIONS = ("owner ops", "pinned ops", "made ops")
-SNAPSHOTS = ("owner snapshot", "made snapshot")
+SNAPSHOTS = ("owner snapshot", "made snapshot", "pinned snapshot")
 EVENTS = (*MACHINES, "no machine")
 EVERYTHING = {*MACHINES, *OPERATIONS, *SNAPSHOTS, *EVENTS}
 THE_RULE = {
     "owner": EVERYTHING,
     "all": EVERYTHING,
     "own": {"made", "made ops", "made snapshot"},
-    "machine": {"t", "pinned ops"},
+    "machine": {"t", "pinned ops", "pinned snapshot"},
 }
 READS = {
     f"GET {ONE}": (ONE, MACHINES),
@@ -46,10 +50,11 @@ READS = {
     "GET /v1/events/stream": ("/v1/events/stream", EVENTS),
 }
 SHARED = {"GET /v1/host", "GET /v1/pool", "GET /v1/templates"}
-OWNER_ONLY = {"GET /metrics", "GET /healthz", "GET /v1/admin/tokens"}
+SECRETS = {"GET /v1/secrets"}
+OWNER_ONLY = {"GET /metrics", "GET /healthz", "GET /v1/admin/tokens", "GET /"}
 A_MACHINE_TOKEN_MAY = {
     f"GET {ONE}", f"GET {ONE}/metrics", f"GET {ONE}/files", f"POST {ONE}/exec",
-    f"GET {ONE}/files/content", "GET /v1/operations/{id}",
+    f"GET {ONE}/files/content", "GET /v1/operations/{id}", f"GET {SNAPSHOT}",
 }  # fmt: skip
 
 
@@ -77,6 +82,7 @@ def ready(fake):
     owner.settle(owner.create({"name": "parked", "desiredState": "stopped"}))
     owner.settle(owner.save_snapshot("parked", "kept"))
     owner.hold_lease(fake.machine["id"], "held", 600)
+    owner.put_secret("KEY", {"value": "v", "hosts": ["api.anthropic.com"]})
     return fake
 
 
@@ -156,8 +162,9 @@ def world(fake):
     maker.settle(maker.save_snapshot("made", "mine"))
     maker.settle(maker.act("made", "start"))
     asked = set()
-    for kind in ("stop", "start"):
-        operation = pinned.act(id, kind)
+    for step in ("stop", "pinned", "start"):
+        saving = step == "pinned"
+        operation = pinned.save_snapshot(id, step) if saving else pinned.act(id, step)
         asked.add(operation["id"])
         pinned.settle(operation)
     owner.write_file(id, "/data/seen", b"x")
@@ -171,6 +178,7 @@ def world(fake):
         "made ops": {o["id"] for o in owner.operations(made["id"])},
         "owner snapshot": {owner.snapshot("kept")["id"]},
         "made snapshot": {owner.snapshot("mine")["id"]},
+        "pinned snapshot": {owner.snapshot("pinned")["id"]},
         "no machine": {None},
     }  # fmt: skip
     wide = mint(fake, "wide", t.TokenScope.ALL)
@@ -194,7 +202,7 @@ def seen(client, method, path, every):
 
 def test_every_read_route_is_held_to_the_rule_here():
     reads = {r for r in SERVED if r.startswith("GET ")}
-    assert reads == {*READS, *SHARED, *OWNER_ONLY} - {f"POST {ONE}/exec"}
+    assert reads == {*READS, *SHARED, *OWNER_ONLY, *SECRETS} - {f"POST {ONE}/exec"}
 
 
 @pytest.mark.parametrize("caller", THE_RULE)

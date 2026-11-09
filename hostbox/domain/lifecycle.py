@@ -22,6 +22,8 @@ K = StepKind = StrEnum(
     "REMOVE_DISK COMMIT_DELETED",
 )
 SnapshotStep = StrEnum("SnapshotStep", "SAVE FAIL")
+EgressStep = StrEnum("EgressStep", "SEND FAIL")
+HOLD_STILL = (Kind.SNAPSHOT, Kind.UPDATE_EGRESS)
 LANDS_IN = {
     K.COMMIT_CREATED: S.STOPPED, K.CREATE_FAIL: S.ERROR,
     K.COMMIT_RUNNING: S.RUNNING, K.GIVE_UP: S.STOPPING, K.SUSPEND_FAIL: S.STOPPING,
@@ -42,6 +44,7 @@ RULES = {
     Kind.RESUME: ({S.SUSPENDED}, S.RESUMING, Want.RUNNING),
     Kind.DELETE: (set(S) - {S.DELETING, S.DELETED}, S.DELETING, Want.DELETED),
     Kind.SNAPSHOT: ({S.STOPPED}, S.STOPPED, Want.STOPPED),
+    Kind.UPDATE_EGRESS: ({S.RUNNING}, S.RUNNING, None),
 }
 NOTHING_TO_DO = {
     (Kind.START, S.RUNNING), (Kind.STOP, S.STOPPED), (Kind.SUSPEND, S.SUSPENDED),
@@ -56,7 +59,7 @@ REFUSALS = {
 
 
 class Step(NamedTuple):
-    kind: StepKind | SnapshotStep
+    kind: StepKind | SnapshotStep | EgressStep
     machine: Machine
     operation: Operation
 
@@ -136,6 +139,12 @@ def repaired(machine: Machine, to: S, code: MachineError, at: datetime) -> Machi
     )  # fmt: skip
 
 
+def overrides(kind: Kind, active: Kind | None) -> bool:
+    """A delete replaces any active operation, and a stop an egress change."""
+    stop_over_egress = kind is Kind.STOP and active is Kind.UPDATE_EGRESS
+    return active is None or kind is Kind.DELETE or stop_over_egress
+
+
 def supersede(operation: Operation, by: Kind, now: datetime) -> Operation:
     return replace(
         operation, state=OpState.FAILED, error_code=OpError.SUPERSEDED,
@@ -210,9 +219,21 @@ def _snapshot_step(machine: Machine, op: Operation, seen: Observed) -> Step:
     return Step(SnapshotStep.FAIL, machine, ended)
 
 
+def _egress_step(machine: Machine, op: Operation, seen: Observed) -> Step:
+    """The machine runs all the way through. One that stops first keeps the hosts
+    for its next start."""
+    if machine.state is S.RUNNING and seen.ready and not seen.gave_up:
+        return Step(EgressStep.SEND, machine, op)
+    code = OpError.EGRESS_FAILED
+    ended = replace(op, state=OpState.FAILED, error_code=code, updated_at=seen.at)
+    return Step(EgressStep.FAIL, machine, ended)
+
+
 def next_step(machine: Machine, operation: Operation, seen: Observed) -> Step | None:
     if operation.type is Kind.SNAPSHOT:
         return _snapshot_step(machine, operation, seen)
+    if operation.type is Kind.UPDATE_EGRESS:
+        return _egress_step(machine, operation, seen)
     kind = _decide(machine, seen)
     if kind is None:
         return None

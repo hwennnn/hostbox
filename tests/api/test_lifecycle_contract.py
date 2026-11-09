@@ -17,6 +17,7 @@ from hostbox.api.host import Host
 from hostbox.api.routes import ROUTES
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Budget, Template
+from hostbox.runtime import base
 from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store, Transaction
 
@@ -372,6 +373,7 @@ def test_size_that_can_never_fit_the_budget_is_refused(store):
     ("idleAfterSeconds", 59), ("maxRunMinutes", 0), ("maxRunMinutes", -2),
     ("deleteAfterSeconds", 59), ("env", {"1BAD": "x"}), ("env", {"HOME": "/x"}),
     ("env", {"HOSTBOX_X": "x"}), ("env", {"OPENAI_API_KEY": "x"}), ("env", {"A": 1}),
+    ("env", {"HTTPS_PROXY": "http://wrong.invalid:9"}),
     ("env", {f"N{i}": "x" for i in range(65)}), ("metadata", {"a b": "x"}),
     ("metadata", {"k": "x" * 513}), ("metadata", {f"k{i}": "x" for i in range(33)}),
     ("egress", {"mode": "all"}), ("egress", {"hosts": ["h"] * 65}),
@@ -382,14 +384,20 @@ def test_a_bad_value_is_refused_by_name(client, field, value):
     assert field in response.text
 
 
-@pytest.mark.parametrize("field, value", [
-    ("secrets", ["S"]),
-    ("egress", {"mode": "allowlist", "hosts": ["pypi.org"]}),
-])  # fmt: skip
-def test_a_value_for_a_later_ticket_is_feature_disabled(client, field, value):
-    response = client.post("/v1/machines", json={field: value})
-    assert code(response) == (400, "feature_disabled")
-    assert field in response.text
+def test_egress_on_create_sets_the_machines_allowlist(client):
+    egress = {"mode": "allowlist", "hosts": ["pypi.org", "registry.npmjs.org"]}
+    machine = finish(client, client.post("/v1/machines", json={"egress": egress}))
+    assert machine["egress"] == egress
+    calls = client.app.state.runtime.calls
+    started = [a["spec"].network for n, a in calls if n == "ensure_instance"]
+    assert started[-1] == base.ProxyOnly(("pypi.org", "registry.npmjs.org"))
+
+
+@pytest.mark.parametrize("host", ["*.pypi.org", "PyPI.org", "pypi.org:443", "-a.b"])
+def test_an_egress_host_is_an_exact_hostname(client, host):
+    egress = {"mode": "allowlist", "hosts": [host]}
+    response = client.post("/v1/machines", json={"egress": egress})
+    assert code(response) == (400, "bad_request")
 
 
 def test_idle_suspend_needs_the_capability(store):
@@ -474,16 +482,19 @@ def names(response):
 
 
 def test_route_table_is_what_the_app_serves(client):
-    served = {(m, r.path) for r in client.app.routes for m in r.methods}
+    routes = client.app.routes
+    served = {(m, r.path) for r in routes for m in getattr(r, "methods", ())}
     assert served == {(method, path) for method, path, _ in ROUTES}
     assert {f"{method} {path}" for method, path in served} == {
         "GET /healthz", "POST /v1/admin/pair", "POST /v1/pair",
-        "GET /v1/host", "GET /v1/templates", "GET /v1/operations",
+        "POST /v1/session", "GET /", "GET /v1/host", "GET /v1/templates",
+        "GET /v1/operations",
         "GET /v1/operations/{id}", "POST /v1/machines", "GET /v1/machines",
         "GET /v1/machines/{id}", "PATCH /v1/machines/{id}",
         "DELETE /v1/machines/{id}", "POST /v1/machines/{id}/start",
         "POST /v1/machines/{id}/stop", "POST /v1/machines/{id}/suspend",
         "POST /v1/machines/{id}/resume", "POST /v1/admin/reap", "POST /v1/admin/drain",
+        "POST /v1/machines/{id}/fork",
         "GET /v1/pool", "GET /v1/events/stream", "GET /metrics",
         "POST /v1/admin/gc",
         "PUT /v1/machines/{id}/activity-leases/{leaseId}",
@@ -494,6 +505,8 @@ def test_route_table_is_what_the_app_serves(client):
         "GET /v1/snapshots/{id}", "DELETE /v1/snapshots/{id}",
         "GET /v1/machines/{id}/metrics", "POST /v1/admin/tokens",
         "GET /v1/admin/tokens", "DELETE /v1/admin/tokens/{id}",
+        "PUT /v1/secrets/{name}", "GET /v1/secrets", "DELETE /v1/secrets/{name}",
+        "POST /v1/machines/{id}/access",
     }  # fmt: skip
     for method, path, _ in ROUTES:
         ends_at_once = {"Last-Event-ID": "not a seq"}
@@ -511,8 +524,10 @@ def test_only_healthz_and_pair_go_without_a_token(client):
             assert response.json() == {
                 "service": "hostboxd", "status": "ok", "version": "0.1.0",
             }  # fmt: skip
-        elif path == "/v1/pair":
+        elif path in ("/v1/pair", "/v1/session"):
             assert code(response) == (400, "bad_request")
+        elif path == "/":
+            assert "hostbox pair" in response.text
         else:
             assert code(response) == (401, "missing_key")
     rebound = client.get("/healthz", headers={"Host": "evil.example:8817"})
@@ -556,7 +571,7 @@ def test_templates_are_listed(client):
     listed = client.get("/v1/templates").json()["templates"]
     assert listed[2] == {
         "id": "big", "version": "1", "digest": "sha256:d", "desktop": True,
-        "minMemMiB": 1024, "built": True,
+        "minMemMiB": 1024, "egressHosts": [], "built": True,
     }  # fmt: skip
     assert len(listed) == 3
 
@@ -684,7 +699,7 @@ def test_patch_refuses_what_it_does_not_take(client):
     for field, value, expected in (
         ("vcpus", 2, "unknown_field"), ("templateId", "base", "unknown_field"),
         ("env", {}, "unknown_field"), ("deleteAfterSeconds", 59, "bad_request"),
-        ("secrets", ["S"], "feature_disabled"), ("name", "other", "name_taken"),
+        ("secrets", ["S"], "bad_request"), ("name", "other", "name_taken"),
     ):  # fmt: skip
         response = client.patch("/v1/machines/t", json={field: value})
         assert code(response)[1] == expected

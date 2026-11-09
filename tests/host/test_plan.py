@@ -7,9 +7,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from hostbox.host.plan import (
+    MIN_DISK_FREE_GIB,
     Refused,
     VmCheck,
     pick_runtime,
+    pool_image_gib,
     pool_line,
     saved_pool,
     size_pool,
@@ -54,16 +56,18 @@ def test_pool_leaves_headroom(mem_total, fraction, cpus, overhead):
     assert pool.max_instances * reservation <= pool.mem_budget_mib
 
 
-@given(st.integers(15, 2**20))
+@given(st.integers(MIN_DISK_FREE_GIB, 2**20))
 def test_the_slots_fit_the_disk_budget_at_the_default_disk(disk_free):
     pool = size_pool(2**20, 2**20, 64, disk_free, overhead_mib=0)
-    assert pool.disk_budget_gib == min(disk_free // 2, disk_free - 10)
+    room = min(disk_free // 2, disk_free - 10)
+    budget = pool.disk_budget_gib
+    assert pool_image_gib(budget) <= room < pool_image_gib(budget + 1)
     assert 1 <= pool.max_instances
     assert pool.max_instances * 5 <= pool.disk_budget_gib
 
 
 def test_the_disk_budget_caps_the_slots_on_a_small_host():
-    for disk_free, slots in ((15, 1), (19, 1), (20, 2), (40, 4), (46, 4)):
+    for disk_free, slots in ((18, 1), (25, 1), (26, 2), (40, 3), (46, 4)):
         pool = size_pool(16384, 15300, 8, disk_free, overhead_mib=0)
         assert pool.max_instances == slots
 
@@ -148,11 +152,11 @@ def test_a_saved_pool_keeps_the_cpus_of_the_slice():
 
 def test_the_rest_of_the_sizing_table():
     pool = size_pool(16384, 15300, 8, 220, overhead_mib=5)
-    assert (pool.max_instances, pool.slice_memory_max_mib) == (22, 12953)
-    assert (pool.slice_cpus, pool.disk_budget_gib) == (7, 110)
-    assert size_pool(16384, 15300, 8, 45, overhead_mib=5).disk_budget_gib == 22
+    assert (pool.max_instances, pool.slice_memory_max_mib) == (20, 12953)
+    assert (pool.slice_cpus, pool.disk_budget_gib) == (7, 104)
+    assert size_pool(16384, 15300, 8, 45, overhead_mib=5).disk_budget_gib == 19
     assert pool.max_machine_mem_mib == 8192
-    assert size_pool(16384, 15300, 8, 16, overhead_mib=0).disk_budget_gib == 6
+    assert size_pool(16384, 15300, 8, 18, overhead_mib=0).disk_budget_gib == 5
     assert size_pool(2**20, 2**20, 64, 1000, overhead_mib=0).max_instances == 64
     one_cpu = size_pool(65536, 60000, 1, 100, overhead_mib=0)
     assert (one_cpu.vcpu_budget, one_cpu.max_instances) == (8, 8)
@@ -162,7 +166,7 @@ def test_the_rest_of_the_sizing_table():
 
 
 def test_the_pool_line_says_what_each_number_counts():
-    said = pool_line(size_pool(3904, 3383, 4, 40, overhead_mib=0))
+    said = pool_line(size_pool(3904, 3383, 4, 46, overhead_mib=0))
     assert "4 machines at once" in said
     assert "24 vCPUs shared on 3 CPUs" in said
     assert "20 GiB for all disks and snapshots" in said

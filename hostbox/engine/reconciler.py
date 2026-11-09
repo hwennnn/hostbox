@@ -114,6 +114,8 @@ class Reconciler:
         self.snapshot_use: dict[str, int] = {}
         self._removed: set[str] = set()
         converger.disk_removed = self._forget
+        converger.snapshot_retired = self._sweep_soon
+        self._sweeps: set[asyncio.Task[None]] = set()
         self.ticked_at: datetime | None = None
         self.violations: Counter[str] = Counter()
         self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0}
@@ -181,6 +183,11 @@ class Reconciler:
                 "repairs": repairs, "orphans": {"instances": destroyed, **orphans},
                 "foreign": foreign,
             }  # fmt: skip
+
+    def _sweep_soon(self) -> None:
+        task = asyncio.create_task(self.sweep_snapshots())
+        self._sweeps.add(task)
+        task.add_done_callback(self._sweeps.discard)
 
     async def sweep_snapshots(self) -> None:
         """A row in deleting is an order, not an orphan: rule I17 does not cover it.

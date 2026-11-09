@@ -56,7 +56,7 @@ class VolumeEngine:
     async def request(self, method, path, body=None):
         url = urlsplit(path)
         name = url.path.rpartition("/")[2]
-        if url.path == "/containers/json":
+        if url.path in ("/containers/json", "/networks"):
             return 200, []
         if url.path.startswith("/containers/"):
             self.launched += [path] if method == "POST" else []

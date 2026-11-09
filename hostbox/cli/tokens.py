@@ -64,7 +64,11 @@ def address(url: str, host: str | None) -> str | None:
 
 
 def paste(url: str, value: str, host: str | None) -> str:
-    if reach := address(url, host):
+    return lines(url, value, host, address(url, host))
+
+
+def lines(url: str, value: str, host: str | None, reach: str | None) -> str:
+    if reach:
         mcp = f"{reach}/mcp"
         return (
             f"  address  {mcp}\n  token    {value}\n\nClaude Code:\n"
@@ -82,12 +86,14 @@ def paste(url: str, value: str, host: str | None) -> str:
 def create(client: Client, args) -> None:
     days = None if args.expires == "never" else int(args.expires.removesuffix("d"))
     body = given(
-        name=args.name, scope="machine" if args.machine else args.scope,
+        name=args.name, scope="machine" if args.machine is not None else args.scope,
         machineId=args.machine, maxMachines=args.max_machines,
     ) | {"expiresInDays": days}  # fmt: skip
-    made = client.create_token(body)
     host = args.host or os.environ.get("HOSTBOX_HOST") or None
-    show(args, made, headline(made) + paste(client.url, made["token"], host))
+    reach = None if args.json else address(client.url, host)
+    made = client.create_token(body)
+    said = "" if args.json else lines(client.url, made["token"], host, reach)
+    show(args, made, headline(made) + said)
 
 
 def ls(client: Client, args) -> None:

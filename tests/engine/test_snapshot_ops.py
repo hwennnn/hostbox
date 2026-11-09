@@ -11,8 +11,10 @@ from hostbox.domain.types import DesiredState as Want
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as T
 from hostbox.domain.types import SnapshotState as Saved
+from hostbox.engine.converger import ATTEMPT_SECONDS
 from hostbox.runtime import base
 from hostbox.runtime.fake import Crashed
+from hostbox.store.store import Refused
 
 
 @pytest.fixture
@@ -25,8 +27,9 @@ def rows(rig):
         return {row.id: row for row in tx.snapshots()}
 
 
-async def saving(rig):
+async def saving(rig, listing=None):
     await rig.play(T.CREATE, want=Want.STOPPED)
+    rig.runtime.list_instances = listing or rig.runtime.list_instances
     rig.ask(T.SNAPSHOT)
     id = f"sn_{rig.operations[-1][3:]}"
     row = t.Snapshot(
@@ -119,3 +122,42 @@ async def test_a_delete_during_a_copy_keeps_the_row_until_the_copy_has_ended(rig
     assert (await rig.tick())["orphans"]["snapshots"] == []
     assert rows(rig) == {}
     assert await rig.runtime.list_snapshots() == []
+
+
+def start(rig):
+    read, caps = rig.machine(), rig.runtime.capabilities()
+    outcome = request(read, T.START, caps, operation_id="op_s", now=EPOCH)
+    with rig.store.transaction() as tx:
+        assert tx.submit(read, *outcome)
+    rig.converger.kick(read.id)
+
+
+@bounded
+async def test_a_save_ends_at_its_deadline_while_the_runtime_is_unlisted(rig):
+    listing = rig.runtime.list_instances
+
+    async def unavailable():
+        raise base.RuntimeUnavailable("the engine does not answer")
+
+    id = await saving(rig, unavailable)
+    await rig.until(lambda: sum(rig.clock.naps) > 30)
+    assert rig.operation().state in ("queued", "running")
+    with pytest.raises(Refused) as refused:
+        start(rig)
+    assert refused.value.code == "operation_conflict"
+
+    ended = ("succeeded", "failed")
+    await rig.until(lambda: rig.operation().state in ended or sum(rig.clock.naps) > 600)
+    assert (rig.operation().state, rig.operation().error_code) == (
+        "failed", OpError.DISK_FAILED
+    )  # fmt: skip
+    assert ATTEMPT_SECONDS <= sum(rig.clock.naps) <= ATTEMPT_SECONDS + 30
+    assert (rig.machine().state, rig.machine().last_error_code) == (S.STOPPED, None)
+    assert rows(rig)[id].state is Saved.DELETING
+
+    rig.runtime.list_instances = listing
+    await rig.tick()
+    assert rows(rig) == {}
+    start(rig)
+    await rig.converger.settle()
+    assert rig.machine().state is S.RUNNING

@@ -17,7 +17,7 @@ from uuid import uuid4
 from hostbox.domain import types as t
 from hostbox.domain.admission import Waiting
 from hostbox.domain.errors import HttpErrorCode
-from hostbox.domain.lifecycle import supersede
+from hostbox.domain.lifecycle import overrides, supersede
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 ACTIVE = "state IN ('queued', 'running')"
@@ -246,7 +246,7 @@ class Transaction:
         if not self.write_machine(replace(row, revision=read.revision)):
             return False
         active = self.active_operation(read.id)
-        if active and (replaces or operation.type is t.OperationType.DELETE):
+        if active and (replaces or overrides(operation.type, active.type)):
             ended = supersede(active, operation.type, operation.created_at)
             self.write_operation(ended)
             self.settle_snapshot(read.id, None)
@@ -283,6 +283,12 @@ class Transaction:
                  WHERE m.snapshot_id = ? AND m.state = 'creating'
                  AND o.state IN ('queued', 'running') LIMIT 1"""
         return self._one(t.Operation, sql, (id,))
+
+    def waiting_on(self, machine_id: t.MachineId) -> list[t.MachineId]:
+        """The machines still being made from a snapshot of this one."""
+        sql = """SELECT m.id FROM machines m JOIN snapshots s ON s.id = m.snapshot_id
+                 WHERE s.machine_id = ? AND m.state = 'creating'"""
+        return [row[0] for row in self._conn.execute(sql, (machine_id,))]
 
     def retire_snapshot(self, id: t.SnapshotId) -> None:
         sql = "UPDATE snapshots SET state = ? WHERE id = ?"
@@ -323,6 +329,21 @@ class Transaction:
     def revoke_token(self, id: t.TokenId, at: datetime) -> None:
         sql = "UPDATE tokens SET revoked = coalesce(revoked, ?) WHERE id = ?"
         self._conn.execute(sql, (_encode(at), id))
+
+    def secret(self, name: str) -> t.Secret | None:
+        return self._one(t.Secret, "SELECT * FROM secrets WHERE name = ?", (name,))
+
+    def secrets(self) -> list[t.Secret]:
+        rows = self._conn.execute("SELECT * FROM secrets ORDER BY name")
+        return [_load(t.Secret, row) for row in rows]
+
+    def put_secret(self, secret: t.Secret) -> None:
+        self._conn.execute("DELETE FROM secrets WHERE name = ?", (secret.name,))
+        self._insert("secrets", secret)
+
+    def delete_secret(self, name: str) -> bool:
+        sql = "DELETE FROM secrets WHERE name = ?"
+        return self._conn.execute(sql, (name,)).rowcount > 0
 
     def token_used(self, id: t.TokenId, at: datetime) -> None:
         sql = """UPDATE tokens SET last_used = ?1

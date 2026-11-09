@@ -17,7 +17,7 @@ SCREENSHOT = "GET /v1/machines/{id}/desktop/screenshot"
 def served():
     host = host_from({})
     app = create_app(None, None, host, "hbo_t")
-    return {f"{m} {route.path}" for route in app.routes for m in route.methods}
+    return {f"{m} {r.path}" for r in app.routes for m in getattr(r, "methods", {"GET"})}
 
 
 @pytest.fixture(params=[False, True], ids=["default", "admin"])

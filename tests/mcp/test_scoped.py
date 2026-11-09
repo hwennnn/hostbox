@@ -1,15 +1,17 @@
 import json
+from argparse import Namespace
 
 import pytest
 from cli_rig import LateReaper
 from mcp_agent import Agent
 
-from hostbox.mcp import tools
+from hostbox.client.client import Client, HostboxError
+from hostbox.mcp import server, tools
 from hostbox.mcp.tools import MACHINE, Tool, offered
 
 SAMPLES = {
     "cmd": "true", "path": "/data/home/x", "content": "x", "job": "job_1",
-    "lease": "work", "name": "saved",
+    "lease": "work", "name": "saved", "operation": "op_none",
 }  # fmt: skip
 DESTRUCTIVE = {
     "deleteAfterSeconds": 60, "delete_after_seconds": 60, "deleteAt": "2026-01-01",
@@ -92,3 +94,61 @@ def test_the_scoped_update_takes_no_egress_or_secrets(scoped):
         {"deleteAfterSeconds": None},
     ):
         assert scoped.refusal("update_machine", **wider)["code"] == "unknown_field"
+
+
+def test_a_scoped_server_holds_no_owner_token(scoped, hostbox):
+    assert scoped.tool("get_machine")["name"] == "mine"
+    rows = json.loads(hostbox("token", "ls", "--json").stdout)["tokens"]
+    (traded,) = rows
+    mine = json.loads(hostbox("get", "mine", "--json").stdout)
+    assert (traded["scope"], traded["machineId"]) == ("machine", mine["id"])
+    assert traded["lastUsedAt"] is not None
+    assert hostbox("token", "revoke", traded["name"]).returncode == 0
+    assert scoped.refusal("get_machine")["code"] == "invalid_key"
+
+
+def test_a_scoped_server_refuses_a_token_that_reaches_more(scoped, hostbox):
+    assert hostbox("connect", "local").returncode == 0
+    for flags in (("--all",), ("--machine", "other")):
+        made = hostbox("token", "create", f"t{len(flags)}", *flags, "--json")
+        wider = {"HOSTBOX_TOKEN": json.loads(made.stdout)["token"]}
+        refused = hostbox("mcp", "--machine", "mine", **wider)
+        assert refused.returncode == 3, refused.stderr
+        assert "hostbox connect --machine mine" in refused.stderr
+    paired = hostbox("mcp", "--host", "local", "--machine", "mine")
+    assert paired.returncode == 3, paired.stderr
+    assert "hostbox connect --machine mine" in paired.stderr
+    pinned = hostbox("connect", "local", "--machine", "mine", "--name", "p")
+    assert pinned.returncode == 0, pinned.stderr
+    narrow = Agent(hostbox.env(HOSTBOX_HOST="p"), "--machine", "mine")
+    assert narrow.tool("get_machine")["name"] == "mine"
+    narrow.close()
+
+
+def test_an_empty_machine_does_not_start_a_server(hostbox, monkeypatch):
+    for name, value in hostbox.env().items():
+        monkeypatch.setenv(name, value)
+    client = Client.from_env()
+    owner = client.token
+    with pytest.raises(HostboxError) as refused:
+        server.run(client, Namespace(machine="", admin=False))
+    assert refused.value.code == "bad_request"
+    assert client.token == owner and owner.startswith("hbo_")
+    assert client.tokens() == []
+
+
+def test_a_scoped_server_waits_on_its_own_operations_alone(agent, scoped):
+    started = scoped.tool("stop_machine", wait_seconds=0)
+    assert started["type"] == "stop" and "machineId" in started
+    ended = scoped.tool("get_operation", operation=started["id"], wait_seconds=30)
+    assert (ended["state"], ended["machine"]["state"]) == ("succeeded", "stopped")
+
+    others = [
+        agent.tool("stop_machine", machine="other", wait_seconds=0),
+        agent.tool("start_machine", machine="mine", wait_seconds=0),
+    ]
+    for operation in others:
+        refusal = scoped.refusal("get_operation", operation=operation["id"])
+        assert refusal["code"] == "not_found", refusal
+        assert "get_machine" in refusal["next"]
+    assert "list_operations" not in scoped.tools()

@@ -119,3 +119,52 @@ def test_a_delete_at_the_budget_lets_the_next_create_through_at_once(served, los
     assert again.status_code == 202, again.text
     assert client.get("/v1/pool").json()["disk"]["usedGiB"] == 0
     assert len(measured) == 1
+
+
+@pytest.fixture
+def limited(tmp_path):
+    store = Store(tmp_path / "hostbox.sqlite3")
+    caps = Capabilities(False, False, True, False, 0)
+    runtime = FakeRuntime(caps, store.meta.install_id, templates=(FAKE_TEMPLATE,))
+    host = host_from({"limits": {"disk_budget_gib": 6}})
+    with TestClient(create_app(store, runtime, host, "hbo_t"), headers=TOKEN) as client:
+        yield client
+    store.close()
+
+
+def sized(client, gib, name):
+    body = CREATE | {"persistentDiskGiB": gib}
+    return client.post("/v1/machines", json=body, headers=key(name))
+
+
+def test_with_disk_limits_a_disk_past_what_the_pool_can_hold_is_refused(limited):
+    first = sized(limited, 4, "a")
+    assert first.status_code == 202, first.text
+    refused = sized(limited, 3, "b")
+    assert refused.status_code == 429, refused.text
+    error = refused.json()["error"]
+    assert (error["code"], error["retryable"]) == ("quota_exceeded", False)
+    assert "4 GiB of 6 GiB" in error["message"]
+    assert "delete" in error["message"]
+    assert sized(limited, 2, "c").status_code == 202
+
+
+def test_with_disk_limits_a_snapshot_holds_its_disk_size(limited):
+    made = sized(limited, 3, "a").json()
+    poll(limited, made["id"], lambda op: op["state"] == "succeeded")
+    machine = made["machineId"]
+    saved = limited.post(
+        f"/v1/machines/{machine}/snapshots", json={"name": "s"}, headers=key("b")
+    )
+    assert saved.status_code == 202, saved.text
+    poll(limited, saved.json()["id"], lambda op: op["state"] == "succeeded")
+    again = limited.post(
+        f"/v1/machines/{machine}/snapshots", json={"name": "t"}, headers=key("f")
+    )
+    assert again.status_code == 429, again.text
+    assert sized(limited, 1, "c").status_code == 429
+    gone = limited.delete(
+        f"/v1/machines/{machine}", headers=key("d") | {"X-Confirm-Delete": machine}
+    )
+    poll(limited, gone.json()["id"], lambda op: op["state"] == "succeeded")
+    assert sized(limited, 3, "e").status_code == 202

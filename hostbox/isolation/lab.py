@@ -87,6 +87,11 @@ class Lab:
         self.made: dict[str, str] = {}
         self.data, self.guest_root = data, guest_root
         self.disk_limit = client.host()["capabilities"]["diskLimit"]
+        self.egress: dict | None = None
+
+    @property
+    def proxy(self) -> str:
+        return f"hostbox-egress-{self.client.host()['installId']}"
 
     def machine(self, role: str, mem_mib: int = 256, vcpus: int = 1) -> str:
         if role not in self.made:
@@ -95,7 +100,7 @@ class Lab:
             self.client.settle(self.client.create({
                 "name": name, "templateId": self.template, "memMiB": mem_mib,
                 "vcpus": vcpus, "persistentDiskGiB": 1,
-            }))  # fmt: skip
+            } | ({"egress": self.egress} if self.egress else {})))  # fmt: skip
         return self.made[role]
 
     def container(self, machine: str) -> str:

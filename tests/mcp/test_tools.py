@@ -21,7 +21,7 @@ FIELDS = {
 SCOPED = {
     "get_machine", "update_machine", "start_machine", "stop_machine",
     "suspend_machine", "resume_machine", "exec", "list_files", "read_file",
-    "write_file", "hold_lease", "release_lease",
+    "write_file", "hold_lease", "release_lease", "get_operation",
     "get_machine_metrics", "save_snapshot",
     "start_job", "list_jobs", "job_status", "job_logs", "wait_job", "kill_job",
 }  # fmt: skip
@@ -43,9 +43,10 @@ def test_tool_list_matches_api_md(offline):
         assert tool["description"]
 
 
-def test_create_machine_says_egress_and_secrets_are_not_available_yet(offline):
+def test_create_machine_says_secrets_are_not_available_yet(offline):
     tool = offline.tools()["create_machine"]
-    assert "egress and secrets are not available yet" in tool["description"]
+    assert "secrets are not available yet" in tool["description"]
+    assert "egress allowlist gives the machine HTTPS" in tool["description"]
     assert {"egress", "secrets"} <= set(tool["inputSchema"]["properties"])
 
 
@@ -329,8 +330,8 @@ def test_exec_passes_every_argument(agent):
 
 def test_exec_refusals_carry_the_code(agent):
     agent.tool("create_machine", name="t", desiredState="stopped")
-    refusal = agent.refusal("exec", machine="t", cmd="true")
-    assert refusal["code"] == "machine_not_running"
+    refusal = agent.refusal("exec", machine="nope", cmd="true")
+    assert refusal["code"] == "not_found"
     assert set(refusal) == FIELDS | {"next"}
     assert agent.refusal("exec", machine="t")["code"] == "bad_request"
     refusal = agent.refusal("exec", machine="t", cmd="true", timeout_seconds=601)

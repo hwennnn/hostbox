@@ -37,7 +37,7 @@ def test_a_qualifying_mount_gets_the_disk_pool(box, machine, release):
 
 
 def test_a_small_disk_installs_one_slot(box, machine, release):
-    host.install(box, release, replace(FACTS, disk_free_gib=15))
+    host.install(box, release, replace(FACTS, disk_free_gib=18))
     config = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
     assert config["pool"]["max_instances"] == 1
     assert config["limits"]["disk_budget_gib"] == 5
@@ -49,7 +49,7 @@ def test_install_writes_the_plan(box, machine, release):
     config = tomllib.loads((root / "etc/hostbox/config.toml").read_text())
     assert config["runtime"] == "docker"
     assert config["cgroup_parent"] == "hostbox.slice"
-    assert config["pool"]["max_instances"] == 23
+    assert config["pool"]["max_instances"] == 22
     assert config["isolation"]["boundary"] == "shared_kernel"
     assert config["isolation"]["statement"] == done.statement
     assert "Docker only" in done.statement and "disk hold" in done.statement
@@ -285,7 +285,7 @@ def test_host_status_says_the_pool_in_a_sentence(
     saved = saved_pool(config["pool"], config["limits"])
     lines = status_of(box, monkeypatch, capsys).splitlines()
     assert lines[1] == f"Pool: {pool_line(saved)}."
-    assert lines[1].startswith("Pool: 23 machines at once, ")
+    assert lines[1].startswith("Pool: 22 machines at once, ")
 
 
 def test_host_status_json_keeps_the_pool_as_numbers(
@@ -294,7 +294,7 @@ def test_host_status_json_keeps_the_pool_as_numbers(
     host.install(box, release, FACTS)
     found = json.loads(status_of(box, monkeypatch, capsys, "--json"))
     assert found == host.status(box)
-    assert found["pool"]["max_instances"] == 23
+    assert found["pool"]["max_instances"] == 22
 
 
 @pytest.mark.parametrize("config", ["not = [toml\n", "[pool]\nmax_instances = 1\n"])

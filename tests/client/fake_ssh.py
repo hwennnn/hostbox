@@ -1,5 +1,6 @@
 """Stands in for ssh on PATH, so no test ever runs the real one."""
 
+import io
 import json
 import os
 import socket
@@ -8,6 +9,8 @@ import subprocess
 import sys
 from threading import Thread
 from urllib.parse import urlsplit
+
+from tunnel_relay import Received, relay
 
 argv = sys.argv[1:]
 with open(os.environ["FAKE_SSH_LOG"], "a") as log:
@@ -27,7 +30,10 @@ if "-N" not in argv:
     sys.exit(done.returncode)
 
 
-def pump(source, sink):
+def pump(source, sink, named=None):
+    # Real ssh reaches hostboxd on 8817; this one serves a port of its own.
+    if named:
+        relay(io.BufferedReader(Received(source)), sink.sendall, named)
     while data := source.recv(65536):
         sink.sendall(data)
     sink.close()
@@ -40,5 +46,6 @@ hostboxd = urlsplit(os.environ["FAKE_SSH_URL"])
 while True:
     near, _ = listener.accept()
     far = socket.create_connection((hostboxd.hostname, hostboxd.port))
-    Thread(target=pump, args=(near, far), daemon=True).start()
+    named = f"Host: {hostboxd.netloc}\r".encode()
+    Thread(target=pump, args=(near, far, named), daemon=True).start()
     Thread(target=pump, args=(far, near), daemon=True).start()

@@ -11,16 +11,18 @@ import uvicorn
 
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
+from hostbox.api.linger import Lingering
 from hostbox.client.client import Client, HostboxError
 from hostbox.dirs import INSTALL, dirs
 from hostbox.domain import types as t
 from hostbox.domain.capabilities import Capabilities
+from hostbox.engine.converger import network
 from hostbox.host.own import TOKEN_FORM
 from hostbox.host.plan import SharedKernel, VirtualMachine, isolation
 from hostbox.host.probe import PORT, command
 from hostbox.lock import claim, hold, holder
 from hostbox.mcp.server import remote
-from hostbox.runtime.base import Runtime, RuntimeUnavailable
+from hostbox.runtime.base import ProxyOnly, Runtime, RuntimeUnavailable
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker import DockerRuntime
 from hostbox.runtime.fake import FakeRuntime
@@ -69,7 +71,38 @@ def runtime_kind(asked: str | None, config: dict) -> str:
     return asked or config.get("runtime", "docker")
 
 
-def started_runtime(kind: str, config: dict, install_id: str) -> tuple[Runtime, dict]:
+def granting(store: Store):
+    """Reads a secret as the proxy takes it: hosts, header, and the header's value."""
+
+    def grant(name: str) -> dict | None:
+        with store.transaction() as tx:
+            found = tx.secret(name)
+        if found is None:
+            return None
+        value = found.format.replace("{value}", found.value)
+        return {"hosts": list(found.hosts), "header": found.header, "value": value}
+
+    return grant
+
+
+def allowing(store: Store):
+    """Reads each machine's hosts as the store holds them now, so a change reaches
+    the proxy with no restart of the guest, and a restart of hostboxd sends no
+    older list. A machine with no allowlist is left out."""
+
+    def allowed() -> dict[str, list[str]]:
+        with store.transaction() as tx:
+            machines = tx.machines()
+        chosen = {m.id: network(m) for m in machines}
+        return {i: list(n.hosts) for i, n in chosen.items() if isinstance(n, ProxyOnly)}
+
+    return allowed
+
+
+def started_runtime(
+    kind: str, config: dict, install_id: str, grant=lambda name: None,
+    allowed=None,
+) -> tuple[Runtime, dict]:  # fmt: skip
     if kind == "fake":
         capabilities = Capabilities(True, False, False, False, 0)
         state_dir = dirs().data / "fake"
@@ -77,7 +110,7 @@ def started_runtime(kind: str, config: dict, install_id: str) -> tuple[Runtime, 
         return FakeRuntime(capabilities, install_id, None, templates, state_dir), {}
     if kind == "firecracker":
         try:
-            runtime = FirecrackerRuntime(install_id, dirs().data)
+            runtime = FirecrackerRuntime(install_id, dirs().data, allowed=allowed)
         except RuntimeUnavailable as why:
             raise CannotStart(f"cannot run Firecracker: {why.reason}") from why
         virt = command(("systemd-detect-virt", "--vm")).strip()
@@ -86,7 +119,10 @@ def started_runtime(kind: str, config: dict, install_id: str) -> tuple[Runtime, 
         return runtime, {"runtime_version": version, **wall}
     pool = DiskPool(Path(config["disk_pool"])) if "disk_pool" in config else None
     parent = config.get("cgroup_parent")
-    runtime = DockerRuntime(install_id, cgroup_parent=parent, pool=pool)
+    runtime = DockerRuntime(
+        install_id, cgroup_parent=parent, pool=pool, grant=grant, allowed=allowed,
+        authority=dirs().data / "egress-authority.json",
+    )  # fmt: skip
     try:
         version = asyncio.run(runtime.version())
     except RuntimeUnavailable as why:
@@ -153,7 +189,8 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         listener = listen(ADDRESS, port)
     except OSError as error:
         raise CannotStart(f"cannot listen on {ADDRESS}:{port}: {error}") from error
-    url = f"http://{ADDRESS}:{listener.getsockname()[1]}"
+    served = listener.getsockname()[1]
+    url = f"http://{ADDRESS}:{served}"
     (where.run / "hostboxd.url").write_text(url)
     if detach and (pid := os.fork()):
         listener.close()
@@ -162,10 +199,19 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         detached(log)
         claim(lock)
     store = Store(where.data / "hostbox.sqlite3")
-    runtime, facts = started_runtime(kind, config, store.meta.install_id)
+    runtime, facts = started_runtime(
+        kind, config, store.meta.install_id, granting(store), allowing(store)
+    )
     host = host_from(config, **facts)
-    app = create_app(store, runtime, host, token, token_file=token_file, mcp=remote)
+    try:
+        app = create_app(
+            store, runtime, host, token, token_file=token_file, mcp=remote, port=served
+        )
+    except ValueError as error:
+        raise CannotStart(str(error)) from error
     print(f"hostboxd running on {url}", file=sys.stderr, flush=True)
-    config = uvicorn.Config(app, timeout_graceful_shutdown=GRACE_SECONDS)
+    config = uvicorn.Config(
+        app, http=Lingering, timeout_graceful_shutdown=GRACE_SECONDS
+    )
     uvicorn.Server(config).run(sockets=[listener])
     return None

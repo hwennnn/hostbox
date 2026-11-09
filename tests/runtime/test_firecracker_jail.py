@@ -1,0 +1,222 @@
+import asyncio
+import errno
+import json
+import os
+import shutil
+from dataclasses import replace
+
+import pytest
+
+from hostbox.runtime import base, uid_claims
+from hostbox.runtime import firecracker as fc
+from hostbox.runtime import microvm_net as net
+from hostbox.runtime.firecracker import FirecrackerRuntime
+
+RESTORE = base.InstanceSpec(
+    "i-a", "m-a", "ours", "run-1", "sha256:b", 2, 256, base.NoNetwork(), {}, True
+)
+OTHER_UID = 4242
+
+
+@pytest.fixture
+def given(tmp_path, monkeypatch):
+    """A runtime whose host calls are recorded: every owner change and every argv."""
+    monkeypatch.setattr(uid_claims, "CLAIMS", tmp_path / "uids")
+    runtime = _built(tmp_path, "ours", "m-a")
+    runtime.chowned, runtime.argvs, real_fstat = [], [], os.fstat
+
+    def no_chown_by_path(*_):
+        raise AssertionError("an owner changed through a path")
+
+    def fchown(descriptor, uid, gid):
+        runtime.chowned.append((real_fstat(descriptor).st_ino, uid))
+
+    def fstat(descriptor):
+        found = real_fstat(descriptor)
+        uid = dict(runtime.chowned).get(found.st_ino, found.st_uid)
+        return os.stat_result((*found[:4], uid, uid, *found[6:10]))
+
+    async def api(*_):
+        pass
+
+    monkeypatch.setattr(os, "chown", no_chown_by_path)
+    monkeypatch.setattr(os, "fchown", fchown)
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(fc, "_run", lambda *argv: runtime.argvs.append(argv))
+    monkeypatch.setattr(runtime, "_api", api)
+    return runtime
+
+
+def _built(root, install, machine):
+    runtime = FirecrackerRuntime(install, root, "/usr/bin/true", "/usr/bin/true")
+    (root / "templates").mkdir(exist_ok=True)
+    (root / "templates" / "base-b.ext4").write_bytes(b"root")
+    (root / "templates" / "vmlinux-1").write_bytes(b"kernel")
+    runtime._disk(machine).write_bytes(b"disk")
+    os.truncate(runtime._disk(machine), 2**30)
+    image = runtime.images / machine
+    image.mkdir()
+    for name in ("state", "mem", "run"):
+        (image / name).write_text(name)
+    return runtime
+
+
+def _restore(runtime):
+    return asyncio.run(runtime.ensure_instance(RESTORE))
+
+
+def test_a_restore_changes_owners_only_through_descriptors(given):
+    files = given._disk("m-a"), *(given.images / "m-a" / n for n in ("state", "mem"))
+    inodes = {path.stat().st_ino for path in files}
+    _restore(given)
+    uid = int(given.argvs[-1][2])
+    assert {inode for inode, to in given.chowned if to == uid} == inodes
+
+
+def test_a_symlink_where_an_image_file_should_be_is_refused(given, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("host")
+    (given.images / "m-a" / "state").unlink()
+    (given.images / "m-a" / "state").symlink_to(outside)
+    with pytest.raises(base.ImageMissing):
+        _restore(given)
+    assert outside.stat().st_ino not in {inode for inode, _ in given.chowned}
+    assert not [argv for argv in given.argvs if argv[0] == "/usr/bin/true"]
+    assert list((given.jails / "firecracker").iterdir()) == []
+
+
+def test_a_hard_link_where_an_image_file_should_be_is_refused(given, tmp_path):
+    template = tmp_path / "templates" / "base-b.ext4"
+    (given.images / "m-a" / "mem").unlink()
+    os.link(template, given.images / "m-a" / "mem")
+    with pytest.raises(base.ImageMissing):
+        _restore(given)
+    assert template.stat().st_ino not in {inode for inode, _ in given.chowned}
+
+
+def test_the_jailer_gets_its_own_pid_namespace_and_a_file_size_limit(given):
+    _restore(given)
+    argv = [str(word) for word in given.argvs[-1]]
+    assert "--new-pid-ns" in argv
+    at = argv.index(f"fsize={2**30}")
+    assert argv[at - 1] == "--resource-limit"
+
+
+def test_suspend_refuses_a_symlink_the_vmm_left_in_its_jail(given, tmp_path):
+    vm = fc._Vm("i-b", "m-b", os.getuid(), "run-2", {}, "", "suspended", 256)
+    jail = given._jail(vm)
+    jail.mkdir(parents=True)
+    (jail / "mem").write_text("mem")
+    (jail / "state").symlink_to(tmp_path / "outside")
+    with pytest.raises(base.RuntimeUnavailable):
+        given._keep_image(vm)
+    assert not (given.images / "m-b").exists()
+
+
+def test_suspend_refuses_a_hard_link_the_vmm_left_in_its_jail(given):
+    vm = fc._Vm("i-b", "m-b", OTHER_UID, "run-2", {}, "", "suspended", 256)
+    jail = given._jail(vm)
+    jail.mkdir(parents=True)
+    os.link(given._disk("m-a"), jail / "data")
+    os.link(jail / "data", jail / "state")
+    (jail / "mem").write_text("mem")
+    with pytest.raises(base.RuntimeUnavailable):
+        given._keep_image(vm)
+    assert not (given.images / "m-b").exists()
+    (jail / "state").write_text("state")
+    (jail / "mem").write_text("mem")
+    given._keep_image(vm)
+    assert (given.images / "m-b" / "run").read_text() == "run-2"
+
+
+def test_a_dangling_file_does_not_stop_list_images(given, tmp_path):
+    (given.images / "m-b").mkdir()
+    (given.images / "m-b" / "run").write_text("run-2")
+    (given.images / "m-b" / "state").symlink_to(tmp_path / "gone")
+    listed = asyncio.run(given.list_images())
+    assert sorted(image.machine_id for image in listed) == ["m-a", "m-b"]
+
+
+@pytest.mark.parametrize("gone", ["disks", "images"])
+def test_a_uid_that_still_owns_a_file_is_skipped(given, monkeypatch, tmp_path, gone):
+    mine = os.getuid()
+    monkeypatch.setattr(uid_claims, "microvm_uids", lambda: iter([mine, OTHER_UID]))
+    for path in given._disk("m-a"), *(given.images / "m-a").iterdir():
+        path.unlink()
+    shutil.rmtree(_built(tmp_path, "theirs", "m-z").installs / "theirs" / gone)
+    assert given._claim_uid("m-q") == OTHER_UID
+
+
+def _theirs(given, root, machine):
+    theirs = _built(root, "theirs", machine)
+    theirs._api = given._api
+    spec = replace(RESTORE, instance_id="i-z", machine_id=machine)
+    asyncio.run(theirs.ensure_instance(spec))
+    uid = int(given.argvs[-1][2])
+    asyncio.run(theirs.destroy_instance("i-z"))
+    kept = [theirs._disk(machine), *(theirs.images / machine).iterdir()]
+    return uid, {dict(given.chowned).get(path.stat().st_ino, 0) for path in kept}
+
+
+def test_files_go_back_to_root_before_another_root_takes_the_uid(given, tmp_path):
+    uid, owners = _theirs(given, tmp_path / "elsewhere", "m-a")
+    assert given._claim_uid("m-q") == uid and owners == {0}
+
+
+def test_a_uid_freed_after_a_scan_owns_no_file_when_it_is_taken(given, monkeypatch):
+    scan, ended = given._held_uids, {}
+
+    def stale():
+        held = scan()
+        ended["uid"], ended["owners"] = _theirs(given, given.root, "m-z")
+        return held
+
+    monkeypatch.setattr(given, "_held_uids", stale)
+    assert given._claim_uid("m-q") == ended["uid"] and ended["owners"] == {0}
+
+
+def test_a_file_that_cannot_go_back_to_root_keeps_the_uid_claimed(given, monkeypatch):
+    _restore(given)
+    uid, recorded = int(given.argvs[-1][2]), os.fchown
+
+    def refused(*_):
+        raise PermissionError(errno.EPERM, "refused")
+
+    monkeypatch.setattr(os, "fchown", refused)
+    with pytest.raises(base.RuntimeUnavailable):
+        asyncio.run(given.destroy_instance("i-a"))
+    assert os.readlink(uid_claims.CLAIMS / str(uid)) == given.owner
+    assert given._claim_uid("m-q") != uid
+    monkeypatch.setattr(os, "fchown", recorded)
+    asyncio.run(given.destroy_instance("i-a"))
+    assert not (uid_claims.CLAIMS / str(uid)).exists()
+
+
+def test_a_record_claims_its_uid_again_after_a_reboot_empties_run(given, tmp_path):
+    _restore(given)
+    uid = given.argvs[-1][2]
+    (uid_claims.CLAIMS / uid).unlink()
+    again = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    assert os.readlink(uid_claims.CLAIMS / uid) == again.owner
+
+
+def test_a_proxied_boot_gives_the_guest_its_network_in_vm_json(given, monkeypatch):
+    monkeypatch.setattr(given, "_join", lambda vm: None)
+    proxied = replace(RESTORE, network=base.ProxyOnly(("example.com",)), restore=False)
+    asyncio.run(given.ensure_instance(proxied))
+    vm = given._read("i-a")
+    config = json.loads((given._jail(vm) / "vm.json").read_text())
+    assert config["boot-source"]["boot_args"].endswith(f" {net.boot_arg(vm.net)}")
+
+
+def test_a_swept_leftover_gives_its_files_back_before_its_uid_goes(given, tmp_path):
+    _restore(given)
+    uid = int(given.argvs[-1][2])
+    given._record("i-a").unlink()
+    for descriptor in given.locks.values():
+        os.close(descriptor)
+    again = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    asyncio.run(again.destroy_instance(f"hostbox-{uid}"))
+    kept = [again._disk("m-a"), *(again.images / "m-a").iterdir()]
+    assert {dict(given.chowned).get(path.stat().st_ino, 0) for path in kept} == {0}
+    assert not (uid_claims.CLAIMS / str(uid)).exists()

@@ -8,12 +8,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import weaken
 from cli_rig import Rig
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
 from hostbox.dirs import NAMES
 from hostbox.isolation.lab import Lab
+from hostbox.runtime import microvm_net as net
 from hostbox.runtime.docker_socket import find_docker_socket
 from hostbox.runtime.firecracker import FirecrackerRuntime
 from hostbox.store.store import Store
@@ -74,18 +76,22 @@ class IsolationRig(Rig):
             docker("rm", "-f", *containers)
         if volumes:
             docker("volume", "rm", *volumes)
+        if networks := docker("network", "ls", "-q", "--filter", labelled).split():
+            docker("network", "rm", *networks)
+        if weaken.can_load_firewall():
+            weaken.load_firewall()
 
 
-def started(home, weakening, runtime, template):
+def started(home, weakening, runtime, template, **given):
     data = home / ".hostbox"
     data.mkdir()
     pool = f'disk_pool = "{POOL}"\ncgroup_parent = "hostbox.slice"' if POOL else ""
     if runtime == "docker":
         (data / "config.toml").write_text(CONFIG.format(pool=pool))
-        return IsolationRig(home, weakening).up("--runtime", runtime)
+        return IsolationRig(home, weakening, **given).up("--runtime", runtime)
     (data / "config.toml").write_text(CONFIG.format(pool=""))
     shutil.copytree(template[1], data / "templates", copy_function=os.link)
-    given = dict.fromkeys(NAMES, str(data))
+    given = dict.fromkeys(NAMES, str(data)) | {"HOSTBOX_TEST_PYTHON": net.PYTHON}
     return IsolationRig(home, weakening, **given).up("--runtime", runtime)
 
 
@@ -101,6 +107,42 @@ def with_guest_root(rootfs):
         capture_output=True,
     )  # fmt: skip
     shell.unlink()
+
+
+METADATA = """
+ip netns add hostbox-imds
+ip link add hbimds0 type veth peer name hbimds1 netns hostbox-imds
+ip addr add 169.254.169.1/24 dev hbimds0
+ip link set hbimds0 up
+ip -n hostbox-imds addr add 169.254.169.254/24 dev hbimds1
+ip -n hostbox-imds link set hbimds1 up
+ip -n hostbox-imds route add 10.201.0.0/16 via 169.254.169.1
+"""
+DOCKER_FORWARD = """
+if iptables -nL DOCKER-USER >/dev/null 2>&1; then
+    iptables {verb} DOCKER-USER -i hostbox-p+ -j ACCEPT
+    iptables {verb} DOCKER-USER -o hostbox-p+ -j ACCEPT
+fi
+"""
+
+
+@pytest.fixture(scope="session")
+def metadata_service():
+    """A stand-in for a cloud's metadata service, routed from the host as one is.
+    Docker's own forward policy would drop a microVM proxy namespace's route out
+    on a host that runs both, so the stand-in opens it for the session."""
+    opened = METADATA + DOCKER_FORWARD.format(verb="-I")
+    subprocess.run(["sh", "-ec", opened], check=True)
+    argv = ["ip", "netns", "exec", "hostbox-imds", sys.executable, "-m", "http.server"]
+    server = subprocess.Popen(
+        [*argv, "80", "--bind", "169.254.169.254"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    yield
+    server.kill()
+    server.wait()
+    subprocess.run(["ip", "netns", "del", "hostbox-imds"], check=True)
+    subprocess.run(["sh", "-ec", DOCKER_FORWARD.format(verb="-D")], check=True)
 
 
 @pytest.fixture(scope="module")

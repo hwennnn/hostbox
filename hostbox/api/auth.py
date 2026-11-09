@@ -1,7 +1,10 @@
 import asyncio
 import hashlib
+import hmac
+import ipaddress
 import logging
 import re
+import secrets
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -9,6 +12,7 @@ from datetime import UTC, datetime
 from hmac import compare_digest
 
 from fastapi import Request
+from starlette.requests import HTTPConnection
 from starlette.routing import Match
 
 from hostbox.api.errors import ApiError
@@ -16,8 +20,10 @@ from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.types import TokenScope as Scope
 
-LOOPBACK = ("127.0.0.1:8817", "localhost:8817")
-PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"))
+PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"), ("POST", "/v1/session"))
+PAGE = ("GET", "/")
+COOKIE = "hostbox_session"
+SESSION_SECONDS = 30 * 24 * 3600
 NOT_FROM_A_PAGE = ("none", "same-origin")
 MCP = "/mcp"
 UPLOAD = re.compile(r"/v1/machines/[^/]+/files")
@@ -28,6 +34,7 @@ LOG = logging.getLogger("uvicorn.error")
 ENDED = "the token is wrong, revoked, or expired"
 TOKEN_POLL_SECONDS = 0.05
 HOLDER = "hostbox.holder"
+SESSION_KEY = "hostbox.session"
 OWNER = frozenset()
 ALL = frozenset({Scope.ALL})
 WIDE = frozenset({Scope.OWN, Scope.ALL})
@@ -36,20 +43,25 @@ ONE = "/v1/machines/{id}"
 MACHINE_MAY_NOT_SET = ("deleteAfterSeconds", "egress", "secrets")
 RULES = {
     **dict.fromkeys((
-        "GET /healthz", "POST /v1/pair", "POST /v1/admin/pair", "GET /metrics",
+        "GET /healthz", "POST /v1/pair", "POST /v1/session", "GET /",
+        "POST /v1/admin/pair", "GET /metrics",
         "POST /v1/admin/gc", "POST /v1/admin/tokens", "GET /v1/admin/tokens",
-        "DELETE /v1/admin/tokens/{id}",
+        "DELETE /v1/admin/tokens/{id}", "PUT /v1/secrets/{name}",
+        "POST /v1/machines/{id}/access",
     ), OWNER),
-    **dict.fromkeys(("POST /v1/admin/reap", "POST /v1/admin/drain"), ALL),
+    **dict.fromkeys((
+        "POST /v1/admin/reap", "POST /v1/admin/drain", "GET /v1/secrets",
+        "DELETE /v1/secrets/{name}",
+    ), ALL),
     **dict.fromkeys((
         "GET /v1/host", "GET /v1/pool", "GET /v1/templates", "POST /v1/machines",
-        "GET /v1/machines", f"DELETE {ONE}",
-        "GET /v1/snapshots", "GET /v1/snapshots/{id}", "DELETE /v1/snapshots/{id}",
+        "GET /v1/machines", f"DELETE {ONE}", f"POST {ONE}/fork",
+        "GET /v1/snapshots", "DELETE /v1/snapshots/{id}",
         "GET /v1/events/stream", "GET /v1/operations",
     ), WIDE),
     **dict.fromkeys((
-        "GET /v1/operations/{id}", f"GET {ONE}", f"PATCH {ONE}", f"GET {ONE}/metrics",
-        f"POST {ONE}/snapshots",
+        "GET /v1/operations/{id}", "GET /v1/snapshots/{id}", f"GET {ONE}",
+        f"PATCH {ONE}", f"GET {ONE}/metrics", f"POST {ONE}/snapshots",
         f"POST {ONE}/start", f"POST {ONE}/stop", f"POST {ONE}/suspend",
         f"POST {ONE}/resume", f"PUT {ONE}/activity-leases/{{leaseId}}",
         f"DELETE {ONE}/activity-leases/{{leaseId}}", f"POST {ONE}/exec",
@@ -58,8 +70,60 @@ RULES = {
 }  # fmt: skip
 
 
+def loopback(port: int) -> tuple[str, ...]:
+    """The Host names loopback reaches hostboxd by, on the port it serves. A
+    browser leaves out port 80, so on 80 the bare names are the same host."""
+    names = (f"127.0.0.1:{port}", f"localhost:{port}")
+    return names + ("127.0.0.1", "localhost") if port == 80 else names
+
+
+def names_loopback(name: str) -> bool:
+    if name.startswith("["):
+        host = name[1:].partition("]")[0]
+    else:
+        host = name if name.count(":") > 1 else name.partition(":")[0]
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def admitted(port: int, allowed: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """The loopback names, and every Host hostboxd takes, for the HTTP and the
+    WebSocket check alike. A configured name may not reopen loopback on a port
+    hostboxd does not serve, so one that names loopback stops the app."""
+    names = loopback(port)
+    for entry in allowed:
+        if names_loopback(entry) and entry not in names:
+            only = ", ".join(names)
+            said = f"[server] allowed_hosts entry {entry!r} names loopback"
+            raise ValueError(f"{said}, which hostboxd answers only as {only}")
+    return names, names + allowed
+
+
+def check_host(connection: HTTPConnection) -> None:
+    host = connection.headers.get("host", "").lower()
+    if host not in connection.app.state.names:
+        raise ApiError(Http.PERMISSION_DENIED, f"Host {host!r} is not allowed")
+
+
+def own_origin(request: Request) -> bool:
+    """The dashboard's own page, under the name it was reached by: loopback is
+    plain http, and any other admitted name comes through tailscale serve,
+    which ends TLS, so its page is https. A browser's Origin leaves out the
+    scheme's default port."""
+    host = request.headers.get("host", "").lower()
+    local = host in request.app.state.loopback
+    scheme, default = ("http", ":80") if local else ("https", ":443")
+    own = f"{scheme}://{host.removesuffix(default)}"
+    return request.url.path != MCP and request.headers.get("origin") == own
+
+
 def refuse_a_browser(request: Request) -> None:
-    if "origin" in request.headers:
+    if "origin" in request.headers and not own_origin(request):
         said = "hostboxd takes no browser requests: send no Origin header"
         raise ApiError(Http.PERMISSION_DENIED, said)
     site = request.headers.get("sec-fetch-site", "none")
@@ -160,11 +224,11 @@ def reads(token: t.Token | None, row, of: t.Machine | None = None) -> bool:
     """The one rule of what a caller may read. `of` is the machine of an operation
     or an event. The owner and `all` read everything. `own` reads the machines and
     snapshots it made, and the operations and events of those machines. `machine`
-    reads its machine and the operations it asked for."""
+    reads its machine, and the operations it asked for and the snapshots it saved."""
     if token is None or token.scope is Scope.ALL:
         return True
     if token.scope is Scope.MACHINE:
-        if isinstance(row, t.Operation):
+        if isinstance(row, t.Operation | t.Snapshot):
             return row.token_id == token.id
         return isinstance(row, t.Machine) and row.id == token.machine_id
     made = of if isinstance(row, t.Operation | t.Event) else row
@@ -187,13 +251,67 @@ def refuse_beyond_a_machine(body) -> None:
             raise ApiError(Http.PERMISSION_DENIED, said)
 
 
-def refuse_past_limit(tx) -> None:
+def refuse_beyond_the_template(body, template) -> None:
+    token = CALLER.get()
+    if not (token and token.scope is Scope.OWN and body.egress):
+        return
+    beyond = [x for x in body.egress.hosts if x not in template.egress_hosts]
+    if beyond:
+        said = f"a token of scope own may not add an egress host: {beyond[0]}"
+        raise ApiError(Http.PERMISSION_DENIED, f"{said} is not in {template.id}'s list")
+
+
+def refuse_naming_a_secret(body) -> None:
+    token = CALLER.get()
+    if token and token.scope is Scope.OWN and body.secrets:
+        said = "a token of scope own may not name a secret"
+        raise ApiError(Http.PERMISSION_DENIED, said)
+
+
+def refuse_past_limit(tx, adding: int = 1) -> None:
     token = CALLER.get()
     if token and token.scope is Scope.OWN:
         held = tx.count_machines_of(token.id)
-        if held >= token.max_machines:
+        if held + adding > token.max_machines:
             said = f"this token's machine limit is reached: it holds {held}"
             raise ApiError(Http.QUOTA_EXCEEDED, said)
+
+
+def session_mac(token: str, rest: str) -> str:
+    return hmac.new(token.encode(), f"{COOKIE} {rest}".encode(), "sha256").hexdigest()
+
+
+def make_session(token: str, now: datetime) -> str:
+    """Signed with the owner token, so rotate-owner ends every session."""
+    rest = f"{int(now.timestamp()) + SESSION_SECONDS}.{secrets.token_urlsafe(16)}"
+    return f"{rest}.{session_mac(token, rest)}"
+
+
+def session_live(value: str | None, token: str, now: datetime) -> bool:
+    rest, _, mac = (value or "").rpartition(".")
+    until = rest.partition(".")[0]
+    if not until.isdecimal() or int(until) <= now.timestamp():
+        return False
+    return compare_digest(mac.encode(), session_mac(token, rest).encode())
+
+
+def by_cookie(request: Request, token: str) -> None:
+    value, page = request.cookies.get(COOKIE), (request.method, request.url.path)
+    if value is None and page != PAGE:
+        raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
+    if not session_live(value, token, datetime.now(UTC)):
+        if page == PAGE:
+            return
+        said = "the dashboard session has ended; sign in again"
+        raise ApiError(Http.INVALID_KEY, said)
+    if request.url.path == MCP:
+        said = "/mcp takes an agent token, never the dashboard's cookie"
+        raise ApiError(Http.PERMISSION_DENIED, said)
+    if request.method not in ("GET", "HEAD") and not own_origin(request):
+        said = "a change on the dashboard's cookie must come from its own page"
+        raise ApiError(Http.PERMISSION_DENIED, said)
+    request.state.signed_in = True
+    request.scope[SESSION_KEY] = value.rpartition(".")[0]
 
 
 def owner_token(state) -> str:
@@ -212,20 +330,18 @@ def owner_token(state) -> str:
     return state.token
 
 
-def admit(
-    request: Request, token: str, allowed_hosts: tuple[str, ...], counted: Callable
-) -> None:
-    host = request.headers.get("host", "").lower()
-    if host not in LOOPBACK + allowed_hosts:
-        raise ApiError(Http.PERMISSION_DENIED, f"Host {host!r} is not allowed")
+def admit(request: Request, token: str, counted: Callable) -> None:
+    check_host(request)
     refuse_a_browser(request)
     require_json(request)
     CALLER.set(None)
+    request.state.signed_in = False
     if (request.method, request.url.path) in PUBLIC:
         return
     header = request.headers.get("authorization")
     if header is None:
-        raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
+        by_cookie(request, token)
+        return counted(request)
     if header.startswith("Bearer hba_"):
         agent = resolve(request, header.removeprefix("Bearer "))
         CALLER.set(agent)
@@ -241,3 +357,4 @@ def admit(
     if request.url.path == MCP:
         said = "/mcp takes an agent token, never the owner token"
         raise ApiError(Http.PERMISSION_DENIED, said)
+    request.state.signed_in = True

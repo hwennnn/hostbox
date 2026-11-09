@@ -76,8 +76,14 @@ def engine_with_an_instance_from_before_the_env_label(machine_id):
             return 201, {"Id": "e"}
         if path.startswith("/containers/json"):
             return 200, [{"Id": "c", "Labels": labels}]
+        if path.startswith("/networks"):
+            return 200, []
+        if path.startswith("/containers/hostbox-egress"):
+            return 404, {"message": "No such container"}
         if path == "/containers/c/json":
-            return 200, {"State": status, "Config": {"Labels": labels}}
+            network = {"NetworkMode": "none"}
+            return 200, {"Id": "c", "State": status, "Config": {"Labels": labels},
+                         "HostConfig": network}  # fmt: skip
         return 200, {"ExitCode": 0, "Running": False, "State": {"OOMKilled": False}}
 
     return AsyncMock(request=request), sent

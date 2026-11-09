@@ -12,8 +12,8 @@ from cli_rig import Rig
 
 from hostbox.lock import holder
 
+AGENT = re.compile(r"hba_[A-Za-z0-9_-]{43}")
 CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}")
-LOOPBACK = "127.0.0.1:8817"
 WRONG = "0000-0000"
 SMUGGLED = (
     "evil.example:8817", "127.0.0.1:8817.evil.example", "127.0.0.1",
@@ -49,11 +49,15 @@ class Hostboxd(Rig):
             sleep(0.02)
 
     @property
+    def host(self):
+        return self.url.removeprefix("http://")
+
+    @property
     def token(self):
         return (self.home / ".hostbox/token").read_text()
 
-    def post(self, path, *, token=None, host=LOOPBACK, **sent):
-        headers = {"Host": host, "Content-Type": "application/json"}
+    def post(self, path, *, token=None, host=None, **sent):
+        headers = {"Host": host or self.host, "Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         return httpx.post(f"{self.url}{path}", headers=headers, **sent)
@@ -91,13 +95,36 @@ def test_code_works_once(hostboxd):
     assert paired.status_code == 200, paired.text
     host = httpx.get(
         f"{hostboxd.url}/v1/host",
-        headers={"Host": LOOPBACK, "Authorization": f"Bearer {hostboxd.token}"},
+        headers={"Host": hostboxd.host, "Authorization": f"Bearer {hostboxd.token}"},
     ).json()
-    assert paired.json() == {
-        "token": hostboxd.token, "installId": host["installId"],
-        "hostname": host["hostname"],
-    }  # fmt: skip
+    answer = paired.json()
+    assert AGENT.fullmatch(answer.pop("token"))
+    assert answer == {"installId": host["installId"], "hostname": host["hostname"]}
     assert refused(hostboxd.pair(made["code"]))
+
+
+def test_pairing_answers_an_agent_token(hostboxd):
+    owner = {"Host": hostboxd.host, "Authorization": f"Bearer {hostboxd.token}"}
+    key = owner | {"Idempotency-Key": "k"}
+    made = httpx.post(f"{hostboxd.url}/v1/machines", headers=key, json={"name": "m"})
+    first, second = (hostboxd.pair(hostboxd.code()).json() for _ in range(2))
+    sent = {"code": hostboxd.code(), "machineId": "m"}
+    pinned = hostboxd.post("/v1/pair", json=sent).json()
+    values = [first["token"], second["token"], pinned["token"]]
+    assert all(AGENT.fullmatch(v) for v in values) and len(set(values)) == 3
+    assert hostboxd.token not in json.dumps([first, second, pinned])
+    rows = httpx.get(f"{hostboxd.url}/v1/admin/tokens", headers=owner).json()
+    scopes = sorted((r["scope"], r["machineId"]) for r in rows["tokens"])
+    pinned_to = made.json()["machineId"]
+    assert scopes == [("machine", pinned_to), ("own", None), ("own", None)]
+    agent = {"Host": hostboxd.host, "Authorization": f"Bearer {first['token']}"}
+    assert httpx.get(f"{hostboxd.url}/v1/machines", headers=agent).status_code == 200
+    for path in ("/v1/admin/pair", "/v1/admin/tokens"):
+        assert hostboxd.post(path, token=first["token"], json={}).status_code == 403
+    code = hostboxd.code()
+    empty = hostboxd.post("/v1/pair", json={"code": code, "machineId": ""})
+    assert empty.status_code == 400 and "hba_" not in empty.text
+    assert AGENT.fullmatch(hostboxd.pair(code).json()["token"])
 
 
 def test_code_expires(tmp_path):
@@ -251,7 +278,7 @@ def test_only_the_exact_path_is_public(hostboxd, path):
 
 def test_the_answer_sends_no_cors_headers(hostboxd):
     code = hostboxd.code()
-    origin = {"Origin": "https://evil.example", "Host": LOOPBACK}
+    origin = {"Origin": "https://evil.example", "Host": hostboxd.host}
     answer = httpx.post(f"{hostboxd.url}/v1/pair", json={"code": code}, headers=origin)
     assert not [name for name in answer.headers if name.startswith("access-control")]
 

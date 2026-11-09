@@ -22,6 +22,7 @@ from hostbox.runtime.base import (
     ExecHandle,
     ExecSpec,
     ExitStatus,
+    NotSent,
     RuntimeUnavailable,
 )
 
@@ -194,7 +195,9 @@ async def started(request: Request, machine: t.Machine, body: wire.Exec) -> Run:
         if isinstance(error, RuntimeUnavailable):
             logging.warning("exec: %s", error.reason)
             state.metrics.execs.labels("error").inc()
-            raise ApiError(Http.HOST_UNAVAILABLE, MAY_HAVE_RUN) from error
+            sent = not isinstance(error, NotSent)
+            said = MAY_HAVE_RUN if sent else NOT_CHECKED
+            raise ApiError(Http.HOST_UNAVAILABLE, said, not sent) from error
         raise
     return Run(request, handle, row)
 

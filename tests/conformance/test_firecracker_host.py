@@ -131,14 +131,14 @@ async def test_destroy_leaves_no_process_network_cgroup_or_jail(firecracker_runt
     await launch(runtime)
     vm, pid = runtime._read("i-a"), vmm_pid(runtime)
     jail, group = runtime._jail(vm), runtime._group(vm)
-    assert runtime._disk("m-a").stat().st_nlink == 2
+    assert runtime._disk("m-a").stat()[3:5] == (2, vm.uid)
 
     await runtime.destroy_instance("i-a")
 
     assert not Path(f"/proc/{pid}").exists()
     assert not Path(f"/var/run/netns/hostbox-{vm.uid}").exists()
     assert not group.exists() and not jail.parent.exists()
-    assert runtime._disk("m-a").stat().st_nlink == 1
+    assert runtime._disk("m-a").stat()[3:6] == (1, 0, 0)
     assert "m-a" not in runtime.locks
 
 

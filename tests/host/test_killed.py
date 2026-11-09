@@ -24,7 +24,10 @@ class Killed(BaseException):
 
 @pytest.fixture
 def killed_in_write(monkeypatch):
-    """Dies in put() on its nth write, with half the file written or all of it."""
+    """Dies in put() on its nth write, with half the file written or all of it.
+
+    Moving the symlink is not counted: it has no half to leave.
+    """
     replace = Path.replace
 
     @contextmanager
@@ -32,7 +35,9 @@ def killed_in_write(monkeypatch):
         count = iter(range(n - 1, -1, -1))
 
         def replacing(path, target):
-            if not path.name.endswith(".new") or next(count) != 0:
+            if path.is_symlink() or not path.name.endswith(".new"):
+                return replace(path, target)
+            if next(count) != 0:
                 return replace(path, target)
             if landed:
                 replace(path, target)
@@ -178,7 +183,7 @@ def newer(tmp_path):
     return release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
 
 
-@pytest.mark.parametrize("n", range(4, 3 + WRITES_IN_A_REPAIR))
+@pytest.mark.parametrize("n", range(5, 4 + WRITES_IN_A_REPAIR))
 @pytest.mark.parametrize("landed", [False, True])
 def test_a_rerun_applies_what_a_killed_upgrade_never_did(
     box, machine, release, newer, killed_in_write, n, landed
@@ -193,19 +198,24 @@ def test_a_rerun_applies_what_a_killed_upgrade_never_did(
     settled(box, machine, newer)
 
 
-def test_a_rollback_leaves_what_is_unapplied_for_the_next_run(
+def test_a_rollback_applies_what_is_unapplied(
     box, machine, release, newer, killed_in_write
 ):
     host.install(box, release, FACTS)
     spoil(box)
-    with killed_in_write(8, landed=True):
+    spoiled = {name: box.at(name).read_text() for name in SETTINGS}
+    with killed_in_write(9, landed=True):
         host.upgrade(box, newer, FACTS)
+    machine.calls = []
     host.rollback(box)
+    assert ran(machine, RELOAD, LIMITS, DIRTY) and machine.running
+    assert {name: box.at(name).read_text() for name in SETTINGS} == spoiled
     recovers(box, machine, release, RELOAD, LIMITS, DIRTY, RESTART)
 
 
 @pytest.mark.parametrize(
-    ("n", "left"), [(1, ".bbbbbbbbbbbb.new"), (2, ".upgrading.json.new")]
+    ("n", "left"),
+    [(1, ".bbbbbbbbbbbb.new"), (2, "..0.1.0.json.new"), (3, ".upgrading.json.new")],
 )
 def test_a_rerun_finishes_an_upgrade_killed_in_a_write(
     box, machine, release, newer, killed_in_write, n, left
@@ -228,3 +238,11 @@ def test_an_uninstall_leaves_no_temporary_file(
     host.uninstall(box, lambda: None, "host")
     assert temporaries(machine.root) == []
     assert not (machine.root / "var/lib/hostbox/applying.json").exists()
+
+
+def test_an_uninstall_removes_the_link_a_killed_move_left(box, machine, release):
+    host.install(box, release, FACTS)
+    left = machine.root / "usr/local/bin/.hostbox.new"
+    left.symlink_to(machine.root / "opt/hostbox/0.1.0/bin/hostbox")
+    host.uninstall(box, lambda: None, "host")
+    assert not left.is_symlink() and temporaries(machine.root) == []

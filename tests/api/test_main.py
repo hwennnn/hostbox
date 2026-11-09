@@ -6,9 +6,17 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from test_lifecycle_contract import finish, serving
 
-from hostbox.daemon import CannotStart, host_from, runtime_kind, started_runtime
+from hostbox.daemon import (
+    CannotStart,
+    allowing,
+    host_from,
+    runtime_kind,
+    started_runtime,
+)
 from hostbox.runtime.docker import DockerRuntime
+from hostbox.store.store import Store
 
 LAUNCH = """
 import hostbox.daemon as daemon
@@ -16,7 +24,6 @@ from hostbox.cli.main import main
 daemon.PORT = 0
 main(["up", "--runtime", "fake"])
 """
-LOOPBACK = {"Host": "127.0.0.1:8817"}
 
 
 def serve(home):
@@ -37,13 +44,14 @@ def test_up_serves_the_fake_runtime_on_loopback(tmp_path):
     process = serve(tmp_path)
     try:
         url = bound_url(process)
-        healthy = httpx.get(f"{url}/healthz", headers=LOOPBACK)
+        served = {"Host": url.removeprefix("http://")}
+        healthy = httpx.get(f"{url}/healthz", headers=served)
         assert healthy.json()["status"] == "ok"
         token = (tmp_path / ".hostbox/token").read_text()
         assert re.fullmatch(r"hbo_[A-Za-z0-9_-]{43}", token)
         assert (tmp_path / ".hostbox/token").stat().st_mode & 0o777 == 0o600
         assert (tmp_path / ".hostbox/hostbox.sqlite3").exists()
-        headers = LOOPBACK | {
+        headers = served | {
             "Authorization": f"Bearer {token}", "Idempotency-Key": "k",
         }  # fmt: skip
         made = httpx.post(f"{url}/v1/machines", json={"name": "t"}, headers=headers)
@@ -136,3 +144,28 @@ def test_firecracker_without_its_binaries_says_so(monkeypatch):
     monkeypatch.setattr("hostbox.runtime.firecracker.shutil.which", lambda _: None)
     with pytest.raises(CannotStart, match="jailer and firecracker"):
         started_runtime("firecracker", {}, "ours")
+
+
+def test_a_docker_policy_reads_each_machines_hosts_from_the_store(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(DockerRuntime, "version", AsyncMock(return_value="29.9.2"))
+    store = Store(tmp_path / "db")
+    with serving(store) as client:
+        made = [
+            finish(client, client.post("/v1/machines", json={"egress": egress}))["id"]
+            for egress in ({"mode": "allowlist"}, {"mode": "none"})
+        ]
+    allowed = allowing(store)
+    assert started_runtime("docker", {}, "ours", allowed=allowed)[0].allowed is allowed
+    assert allowed() == {made[0]: []}
+    store.close()
+
+
+def test_a_configured_loopback_name_on_another_port_stops_up(tmp_path):
+    (tmp_path / ".hostbox").mkdir(mode=0o700)
+    names = '[server]\nallowed_hosts = ["localhost:8817"]\n'
+    (tmp_path / ".hostbox/config.toml").write_text(names)
+    _, said = serve(tmp_path).communicate(timeout=30)
+    assert "hostbox: [server] allowed_hosts entry 'localhost:8817'" in said
+    assert "Traceback" not in said

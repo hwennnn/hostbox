@@ -2,7 +2,7 @@ import httpx
 import pytest
 from cli_rig import Rig
 from mcp_agent import Agent
-from test_pair import LOOPBACK, Hostboxd
+from test_pair import Hostboxd
 
 HEADERS = (
     {"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": ""},
@@ -26,14 +26,14 @@ def rig(tmp_path):
 
 
 def send(hostboxd, method, path, headers=None, **sent):
-    asked = {"Host": LOOPBACK, "Authorization": f"Bearer {hostboxd.token}"}
+    asked = {"Host": hostboxd.host, "Authorization": f"Bearer {hostboxd.token}"}
     return httpx.request(
         method, f"{hostboxd.url}{path}", headers=asked | (headers or {}), **sent
     )
 
 
 def post_from_a_page(hostboxd, headers, body):
-    sent = {"Host": LOOPBACK} | headers
+    sent = {"Host": hostboxd.host} | headers
     return httpx.post(f"{hostboxd.url}/v1/pair", headers=sent, content=body)
 
 
@@ -48,6 +48,22 @@ def denied(answer, words):
 @pytest.mark.parametrize("path", ["/healthz", "/v1/host"])
 def test_a_request_with_an_origin_is_refused(hostboxd, path, headers):
     denied(send(hostboxd, "GET", path, headers), next(iter(headers)))
+
+
+def test_a_loopback_name_on_a_port_it_does_not_serve_is_refused(hostboxd):
+    port = int(hostboxd.host.rpartition(":")[2])
+    assert port != 8817
+    for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        assert send(hostboxd, "GET", "/v1/host", {"Host": host}).status_code == 200
+    for host in ("127.0.0.1:8817", "localhost:8817", f"127.0.0.1:{port + 1}"):
+        denied(send(hostboxd, "GET", "/v1/host", {"Host": host}), "is not allowed")
+
+
+def test_the_page_origin_is_the_served_port_under_http(hostboxd):
+    own = {"Origin": f"http://{hostboxd.host}"}
+    assert send(hostboxd, "GET", "/v1/host", own).status_code == 200
+    for origin in ("http://127.0.0.1:8817", f"https://{hostboxd.host}"):
+        denied(send(hostboxd, "GET", "/v1/host", {"Origin": origin}), "Origin")
 
 
 @pytest.mark.parametrize("headers", ALLOWED)

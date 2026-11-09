@@ -10,6 +10,8 @@ from hostbox.api.exec import client_gone
 from hostbox.api.limits import WITHIN
 from hostbox.domain.errors import HttpErrorCode as Http
 
+MIRRORED = ("mcp-protocol-version", "mcp-method", "mcp-name")
+
 
 class Leaves(list):
     """What ends a tool's requests. One added after its caller left runs at once:
@@ -38,8 +40,9 @@ async def serve(request: Request) -> Response:
     url = "http://{}:{}".format(*request.scope["server"])
     within = {WITHIN: request.scope.get(WITHIN, "")}
     leaves, scope = Leaves(), (token.scope.value, token.machine_id)
+    mirrored = {k: request.headers[k] for k in MIRRORED if k in request.headers}
     work = asyncio.ensure_future(run_in_threadpool(
-        request.app.state.mcp, url, value, within, *scope, body, leaves
+        request.app.state.mcp, url, value, within, *scope, mirrored, body, leaves
     ))  # fmt: skip
     gone = asyncio.ensure_future(client_gone(request))
     try:
@@ -52,11 +55,10 @@ async def serve(request: Request) -> Response:
             leaves.leave()
     if left:
         return Response(status_code=204)
-    answer = work.result()
+    answer, status = work.result()
     if answer is None:
         return Response(status_code=202)
-    unread = "error" in answer and answer["id"] is None
-    return JSONResponse(answer, 400 if unread else 200)
+    return JSONResponse(answer, status)
 
 
 class Lapsing:

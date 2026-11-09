@@ -16,9 +16,11 @@ from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, MARK
 
 OPT = "/opt/hostbox"
 LINK = "/usr/local/bin/hostbox"
+NEW_LINK = "/usr/local/bin/.hostbox.new"
 DATA = "/var/lib/hostbox"
 DATABASE = f"{DATA}/hostbox.sqlite3"
 BACKUPS = f"{DATA}/backup"
+SAVED = f"{BACKUPS}/.*.json"
 TEMPLATES = f"{DATA}/templates"
 UPGRADING = f"{DATA}/upgrading.json"
 APPLYING = f"{DATA}/applying.json"
@@ -26,11 +28,17 @@ CONFIG_DIR = "/etc/hostbox"
 CONFIG = f"{CONFIG_DIR}/config.toml"
 INSTALL_ID = f"{CONFIG_DIR}/install_id"
 TOKEN = f"{CONFIG_DIR}/token"
+HOST_SIGNERS = f"{CONFIG_DIR}/allowed_signers"
 SERVICE = "/etc/systemd/system/hostboxd.service"
 SLICE = f"/etc/systemd/system/{GUEST_SLICE}"
 SYSCTL = "/etc/sysctl.d/90-hostbox.conf"
+POOL_UNIT = "/etc/systemd/system/hostbox-pool.service"
+POOL_IMAGE = "/var/lib/hostbox-pool.img"
 SETTINGS = (SERVICE, SLICE, SYSCTL, CONFIG, FIREWALL_PATH)
-WRITTEN = (*SETTINGS, TOKEN, INSTALL_ID, UPGRADING, APPLYING, f"{TEMPLATES}/*/*")
+WRITTEN = (
+    *SETTINGS, TOKEN, INSTALL_ID, UPGRADING, APPLYING, f"{TEMPLATES}/*/*",
+    POOL_UNIT, POOL_IMAGE, SAVED,
+)  # fmt: skip
 MADE_MARK, DONE_MARK = "made-by-hostbox", "unpacked"
 TOKEN_FORM = r"hbo_[A-Za-z0-9_-]{43}"
 ID_FORM = r"[0-9a-f-]{36}\n"
@@ -130,8 +138,16 @@ def marked(box: Box, path: Path) -> bool:
     return plain(box, path) and path.read_bytes().startswith(MARK.encode())
 
 
+def pool_image(box: Box, path: Path) -> bool:
+    return plain(box, path) and marked(box, box.at(POOL_UNIT))
+
+
 def our_link(box: Box, _: Path) -> bool:
     return installed_version(box) is not None
+
+
+def into_opt(box: Box, path: Path) -> bool:
+    return path.is_symlink() and path.readlink().parent.parent.parent == box.at(OPT)
 
 
 def record(box: Box, path: Path) -> bool:
@@ -146,7 +162,20 @@ def unapplied(box: Box, path: Path) -> bool:
         found = json.loads(path.read_text()) if plain(box, path) else None
     except ValueError:
         return False
-    return isinstance(found, list) and all(name in SETTINGS for name in found)
+    names = (*SETTINGS, POOL_UNIT)
+    return isinstance(found, list) and all(name in names for name in found)
+
+
+def saved(box: Box, path: Path) -> bool:
+    try:
+        found = json.loads(path.read_text()) if plain(box, path) else None
+    except ValueError:
+        return False
+    if not isinstance(found, dict):
+        return False
+    names = found.keys()
+    marked = all(str(text).startswith(MARK) for text in found.values())
+    return set(SETTINGS) <= names <= {*SETTINGS, POOL_UNIT} and marked
 
 
 def database(box: Box, path: Path) -> bool:
@@ -166,15 +195,18 @@ def data_folder(box: Box, path: Path) -> bool:
 
 def config_folder(box: Box, path: Path) -> bool:
     known = {box.at(place) for place in (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID)}
-    known |= set(map(temporary, known))
+    known |= set(map(temporary, known)) | {box.at(HOST_SIGNERS)}
     return folder(box, path) and set(path.iterdir()) <= known
 
 
 PROOFS: tuple[tuple[str, Proof], ...] = (
     (LINK, our_link),
+    (NEW_LINK, into_opt),
     (SERVICE, marked),
     (SLICE, marked),
     (SYSCTL, marked),
+    (POOL_UNIT, marked),
+    (POOL_IMAGE, pool_image),
     (CONFIG_DIR, config_folder),
     (CONFIG, marked),
     (FIREWALL_PATH, marked),
@@ -187,6 +219,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (f"{DATABASE}-*", plain),
     (BACKUPS, folder),
     (f"{BACKUPS}/[!.]*", backup),
+    (SAVED, saved),
     (TEMPLATES, folder),
     (f"{TEMPLATES}/*", folder),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),

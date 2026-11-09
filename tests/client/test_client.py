@@ -1,3 +1,4 @@
+import json
 import socket
 
 import httpx
@@ -244,8 +245,8 @@ def test_delete_names_the_machine_it_confirms():
 @pytest.mark.parametrize(
     ("url", "host"),
     [
-        ("http://127.0.0.1:50123", "127.0.0.1:8817"),
-        ("http://localhost:50123", "127.0.0.1:8817"),
+        ("http://127.0.0.1:50123", "127.0.0.1:50123"),
+        ("http://localhost:50123", "127.0.0.1:50123"),
         ("https://box.tail.ts.net", "box.tail.ts.net"),
     ],
 )
@@ -299,3 +300,11 @@ def test_a_success_with_no_body_answers_empty(served):
     path = "/v1/machines/t/activity-leases/job"
     assert client.request("PUT", path)["leaseId"] == "job"
     assert client.request("DELETE", path) == {}
+
+
+def test_an_empty_machine_is_sent_so_the_host_refuses_it():
+    script = Script(refusal(400, "bad_request"))
+    client = Client(URL, None, transport=script)
+    with pytest.raises(HostboxError):
+        client.pair("ABCD-EFGH", "")
+    assert json.loads(script.requests[0].content)["machineId"] == ""

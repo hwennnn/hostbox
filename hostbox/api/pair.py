@@ -10,14 +10,15 @@ from fastapi.responses import JSONResponse
 
 from hostbox.api import wire
 from hostbox.api.errors import ApiError
-from hostbox.api.lookup import CROCKFORD
+from hostbox.api.lookup import CROCKFORD, ulid
+from hostbox.api.tokens import mint
 from hostbox.domain.errors import HttpErrorCode as Http
+from hostbox.domain.types import TokenScope
 
 ALPHABET = CROCKFORD.upper()
 LOOKALIKES = str.maketrans("OIL", "011", "- \n\r\t")
 LIFETIME_SECONDS = 600
 WRONG_CODES_ALLOWED = 5
-MAX_BODY_BYTES = 1024
 
 
 def digest(code: str) -> bytes:
@@ -68,21 +69,18 @@ async def make_code(request: Request) -> Response:
     return JSONResponse({"code": code, "expiresAt": wire.stamp(expires_at)})
 
 
-async def small_body(request: Request) -> bytes:
-    raw = b""
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > MAX_BODY_BYTES:
-            raise ApiError(Http.TOO_LARGE, "a pairing request is one short code")
-    return raw
-
-
 async def pair(request: Request) -> Response:
-    body, state = wire.Pair.parse(await small_body(request)), request.app.state
-    if not state.pairing.redeem(body.code, datetime.now(UTC)):
+    body, state = wire.Pair.parse(await request.body()), request.app.state
+    now = datetime.now(UTC)
+    if not state.pairing.redeem(body.code, now):
         raise ApiError(Http.INVALID_TICKET, "this code does not work; make a new one")
+    scope = TokenScope.OWN if body.machineId is None else TokenScope.MACHINE
+    asked = wire.NewToken(
+        name=f"paired-{ulid()[-10:]}", scope=scope, machineId=body.machineId
+    )
+    with state.store.transaction() as tx:
+        _, value = mint(tx, asked, now)
     host = wire.host(state)
     return JSONResponse({
-        "token": state.token, "installId": host["installId"],
-        "hostname": host["hostname"],
+        "token": value, "installId": host["installId"], "hostname": host["hostname"],
     })  # fmt: skip

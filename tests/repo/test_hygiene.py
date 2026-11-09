@@ -75,6 +75,7 @@ TAILNET_ADDRESS = re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\
 SESSION_LINK = re.compile(r"\bsession_0\w{8,}")
 TAILNET_NAME = re.compile(r"([\w<>-]+)\.ts\.net\b")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+CONFLICT = re.compile(r"<{7}(?: .*)?|={7}|>{7}(?: .*)?")
 
 
 def digest(text):
@@ -112,6 +113,11 @@ def tracked_text():
         data = (ROOT / name).read_bytes()
         if b"\0" not in data:
             yield name, data.decode(errors="replace")
+
+
+def conflict_markers(text):
+    lines = enumerate(text.splitlines(), 1)
+    return [number for number, line in lines if CONFLICT.fullmatch(line)]
 
 
 def leftovers(root):
@@ -226,3 +232,15 @@ def test_planted_bad_links_are_found(tmp_path):
         "[d](gone.md) [e](other.md#gone) `[f](gone.md)`\n"
     )
     assert list(broken_links(page)) == ["gone.md", "other.md#gone"]
+
+
+def test_no_tracked_file_holds_a_merge_conflict_marker():
+    found = {name: conflict_markers(text) for name, text in tracked_text()}
+    assert {name: lines for name, lines in found.items() if lines} == {}
+
+
+def test_a_planted_conflict_marker_is_found():
+    planted = "\n".join(("a", "<" * 7 + " ours", "b", "=" * 7, "c", ">" * 7 + " x"))
+    assert conflict_markers(planted) == [2, 4, 6]
+    fine = "\n".join(("=" * 8, "a " + "=" * 7, "<" * 7 + "x", "# heading", "=" * 3))
+    assert conflict_markers(fine) == []

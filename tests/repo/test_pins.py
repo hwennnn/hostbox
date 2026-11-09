@@ -18,7 +18,8 @@ BARE_UV = re.compile(r"(?:^|[\s(\"])uvx?\s", re.MULTILINE)
 
 
 def dockerfile_images():
-    for path in sorted((ROOT / "templates").glob("*/Dockerfile")):
+    proxy = ROOT / "hostbox/egress/Dockerfile"
+    for path in [*sorted((ROOT / "templates").glob("*/Dockerfile")), proxy]:
         for match in IMAGE_LINE.finditer(path.read_text()):
             yield match[1] or match[2]
 

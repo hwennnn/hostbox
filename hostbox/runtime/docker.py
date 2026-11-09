@@ -1,16 +1,20 @@
 import asyncio
 import json
+import os
 import tarfile
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
+from secrets import token_hex
 from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
 from hostbox.domain.capabilities import DOCKER, Capabilities
 from hostbox.domain.types import Template
+from hostbox.egress import docker as egress
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker_socket import Engine, frames
@@ -33,6 +37,8 @@ COPY = (
 )
 COPY_CAPS = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID"]
 MIN_MEM_MIB = 256
+HELPER_SAID = 2**16
+HELPER_PIDS = 64
 OOM_POLLS, OOM_POLL_SECONDS = 10, 0.05
 NOFILE = 65_536
 IO_BPS, IO_OPS = 50 * 2**20, 1000
@@ -40,6 +46,13 @@ LOG_CAP = {"max-size": "1m", "max-file": "1", "compress": "false"}
 LAYERS = ("upper", "work", "lower")
 LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
+PROXY = "65534:65534"
+BUNDLE = "/run/hostbox/certs.pem"
+TRUST = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+WRITE_BUNDLE = (
+    "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done; "
+    f"{{ cat /etc/ssl/certs/ca-certificates.crt 2>/dev/null; cat; }} > {BUNDLE}"
+)
 
 
 def launched(argv: list[str], user: str) -> list[str]:
@@ -106,8 +119,23 @@ def create_body(
     uid: int,
     cgroup_parent: str | None = None,
     device: str | None = None,
+    network: tuple[str, str, str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
+    """`network` is a machine network's name, the proxy's address, the guest's,
+    and its secrets' placeholders. A guest with one also trusts the bundle."""
     disk = f"hostbox-disk-{spec.machine_id}"
+    joined: dict[str, Any] = {}
+    chosen = network[3] if network else {}
+    own = chosen | (dict.fromkeys(TRUST, BUNDLE) if chosen else {})
+    if network:
+        name, proxy, guest, _ = network
+        own |= dict.fromkeys(base.PROXY_SET, f"http://{proxy}:{egress.PORT}")
+        joined = {
+            "Env": [f"{name}={value}" for name, value in own.items()],
+            "NetworkingConfig": {
+                "EndpointsConfig": {name: {"IPAMConfig": {"IPv4Address": guest}}}
+            },
+        }
     init = uid + USERS["init"]
     parent = {"CgroupParent": cgroup_parent} if cgroup_parent else {}
     limits = io_limits(device) if device else {}
@@ -116,7 +144,7 @@ def create_body(
         "Entrypoint": ["/usr/local/bin/hostbox-init"],
         "User": run_as(uid, "init"),
         "Labels": {
-            ENV: json.dumps(spec.env),
+            ENV: json.dumps({k: v for k, v in spec.env.items() if k not in own}),
             INSTALL: spec.install_id,
             MACHINE: spec.machine_id,
             INSTANCE: spec.instance_id,
@@ -124,7 +152,7 @@ def create_body(
             UID: str(uid),
         },
         "HostConfig": {
-            "NetworkMode": "none",
+            "NetworkMode": network[0] if network else "none",
             "ReadonlyRootfs": True,
             "Tmpfs": {
                 "/tmp": "rw,exec,nosuid,nodev,size=256m,nr_inodes=65536",
@@ -144,6 +172,7 @@ def create_body(
             **parent,
             **limits,
         },
+        **joined,
     }
 
 
@@ -167,9 +196,24 @@ def copy_body(
         "HostConfig": {
             "NetworkMode": "none", "ReadonlyRootfs": True, "Mounts": mounts,
             "CapDrop": ["ALL"], "CapAdd": COPY_CAPS,
-            "SecurityOpt": ["no-new-privileges"], **parent,
+            "SecurityOpt": ["no-new-privileges"],
+            "Memory": MIN_MEM_MIB * 2**20, "MemorySwap": MIN_MEM_MIB * 2**20,
+            "PidsLimit": HELPER_PIDS, **parent,
         },
     }  # fmt: skip
+
+
+async def helper_said(reader: asyncio.StreamReader) -> bytes:
+    """The last 64 KiB a helper wrote: the size it ends with, or why it failed."""
+    kept = b""
+    async for _, data in frames(reader):
+        kept = (kept + data)[-HELPER_SAID:]
+    return kept
+
+
+def _started(inspected: dict[str, Any] | None) -> str | None:
+    """A process's start time names it: a restart is a new one."""
+    return ((inspected or {}).get("State") or {}).get("StartedAt")
 
 
 def _status(inspected: dict[str, Any]) -> base.InstanceStatus:
@@ -180,6 +224,12 @@ def _status(inspected: dict[str, Any]) -> base.InstanceStatus:
     reason = ended if phase == "exited" else None
     begun = datetime.fromisoformat(state["StartedAt"])
     return base.InstanceStatus(labels[INSTANCE], labels[MACHINE], phase, reason, begun)
+
+
+class _Turn(asyncio.Lock):
+    """A guest's isolation lock, and how many tasks hold it or wait for it."""
+
+    users = 0
 
 
 class _Exec(HeldOutput):
@@ -256,6 +306,24 @@ class _Exec(HeldOutput):
             await self.runtime.capture(self.container, argv, self.user)
 
 
+def named(host: object) -> bool:
+    """A host as a create takes it: lower case, exact, no wildcard."""
+    return isinstance(host, str) and len(host) <= 253 and bool(
+        egress.HOSTNAME.fullmatch(host)
+    )
+
+
+def _egress_hosts(labels: dict[str, str]) -> tuple[str, ...] | None:
+    """An image whose list is not a JSON array of names is not a template."""
+    try:
+        hosts = json.loads(labels.get(egress.HOSTS, "[]"))
+    except ValueError:
+        return None
+    if not isinstance(hosts, list) or not all(named(x) for x in hosts):
+        return None
+    return tuple(hosts)
+
+
 class DockerRuntime:
     kind = "docker"
 
@@ -265,14 +333,31 @@ class DockerRuntime:
         engine: Engine | None = None,
         cgroup_parent: str | None = None,
         pool: DiskPool | None = None,
+        grant: Callable[[str], dict | None] = lambda name: None,
+        authority: Path | None = None,
+        allowed: Callable[[], dict[str, list[str]]] | None = None,
     ) -> None:
+        """`grant` reads a secret as the proxy takes it, `authority` is the file
+        that keeps the install's certificate authority, and `allowed` reads a
+        machine's hosts as they are now, for every machine with an allowlist.
+        With no `allowed`, a running guest's hosts cannot change."""
         self.install_id = install_id
+        self.grant, self.authority, self.allowed = grant, authority, allowed
+        self.ca: dict[str, str] | None = None
         self.engine = engine or Engine()
         self.cgroup_parent = cgroup_parent
         self.pool = pool
         self.picking_uid = asyncio.Lock()
         self.held_uids: set[int] = set()
         self._copying: set[str] = set()
+        self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
+        self.building = asyncio.Lock()
+        self.proxy = f"{egress.NAME}-{install_id}"
+        self.sent: tuple[str | None, bytes] = (None, b"")
+        self.isolated: dict[str, str] = {}
+        self.trusted: dict[str, str | None] = {}
+        self.isolating: dict[str, _Turn] = {}
+        self._pumps: set[asyncio.Task] = set()
 
     def capabilities(self) -> Capabilities:
         return replace(DOCKER, disk_limit=self.pool is not None)
@@ -285,10 +370,12 @@ class DockerRuntime:
             Template(
                 id=image["Labels"][TEMPLATE], version=image["Id"][7:19],
                 digest=image["Id"], desktop=False, min_mem_mib=MIN_MEM_MIB,
+                egress_hosts=hosts,
             )
             for image in await self._labelled("images/json", TEMPLATE)
             if f"hostbox-template-{image['Labels'][TEMPLATE]}:latest"
             in (image["RepoTags"] or ())
+            and (hosts := _egress_hosts(image["Labels"])) is not None
         ]  # fmt: skip
 
     async def _list(self, kind: str, *labels: str) -> list[dict[str, Any]]:
@@ -338,7 +425,7 @@ class DockerRuntime:
             attach = f"{path}/attach?stream=1&stdout=1&stderr=1"
             reader, writer = await request("POST", attach, attach=True)
             await request("POST", f"{path}/start")
-            said = b"".join([data async for _, data in frames(reader)])
+            said = await helper_said(reader)
             writer.close()
             _, ended = await request("POST", f"{path}/wait")
         finally:
@@ -517,7 +604,9 @@ class DockerRuntime:
             create = f"/containers/create?name=hostbox-{spec.machine_id}"
             uid = await self._disk_uid(spec.machine_id)
             device = self.pool.device() if self.pool else None
-            body = create_body(spec, uid, self.cgroup_parent, device)
+            proxied = isinstance(spec.network, base.ProxyOnly)
+            network = await self._ensure_network(spec) if proxied else None
+            body = create_body(spec, uid, self.cgroup_parent, device, network)
             if (await self.engine.request("POST", create, body))[0] == 404:
                 raise base.RuntimeUnavailable(f"no template {spec.template_digest}")
             return await self.ensure_instance(spec)
@@ -526,11 +615,260 @@ class DockerRuntime:
         if not mine or labels.get(INSTANCE) != spec.instance_id:
             raise base.DiskBusy(spec.machine_id)
         if inspected["State"]["Status"] == "created":
+            if inspected["HostConfig"]["NetworkMode"] != "none":
+                await self._ensure_image()
             tree = disk_tree(int(labels[UID]))
             await self.engine.request("PUT", f"{path}/archive?path=/data", tree)
             await self.engine.request("POST", f"{path}/start")
             _, inspected = await self.engine.request("GET", f"{path}/json")
+        await self._isolate(inspected)
+        if isinstance(spec.network, base.ProxyOnly):
+            await self._egress()
+        await self._trust_once(inspected)
         return _status(inspected)
+
+    async def update_egress(self, instance_id: str, network: base.NetworkSpec) -> None:
+        """The policy reads each machine's hosts from `allowed`, not `network`."""
+        if self.allowed is None:
+            raise base.Unsupported("egress")
+        summary = await self._summary(instance_id)
+        if summary is None or summary["State"] != "running":
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        await self._egress()
+
+    async def _isolate(self, inspected: dict[str, Any]) -> None:
+        """A guest on a network is ready only once its network namespace has lost
+        the engine's resolver: after a failed helper, a crash, or a restart too.
+        A guest that keeps it is removed."""
+        state, guest = inspected["State"], inspected["Id"]
+        on_network = inspected["HostConfig"]["NetworkMode"] != "none"
+        if not on_network or state["Status"] != "running":
+            return
+        async with self._turn(guest):
+            if self.isolated.get(guest) == state["StartedAt"]:
+                return
+            try:
+                await self._deny_dns(inspected["Name"].lstrip("/"))
+            except BaseException:
+                self.isolated.pop(guest, None)
+                await self.engine.request("DELETE", f"/containers/{guest}?force=1")
+                raise
+            self.isolated[guest] = state["StartedAt"]
+
+    @asynccontextmanager
+    async def _turn(self, guest: str) -> AsyncIterator[None]:
+        """One isolation of a guest at a time. The last task to leave a guest with
+        no record takes the lock away with it."""
+        turn = self.isolating.setdefault(guest, _Turn())
+        turn.users += 1
+        try:
+            async with turn:
+                yield
+        finally:
+            turn.users -= 1
+            if not turn.users and guest not in self.isolated | self.trusted:
+                del self.isolating[guest]
+
+    async def _forget(self, guest: str) -> None:
+        async with self._turn(guest):
+            self.isolated.pop(guest, None)
+            self.trusted.pop(guest, None)
+
+    async def _ensure_network(self, spec: base.InstanceSpec) -> tuple:
+        """A new network holds new placeholders for the secrets that still exist."""
+        request, name = self.engine.request, f"hostbox-{spec.machine_id}"
+        if (await request("GET", f"/networks/{name}"))[0] == 404:
+            labels = {INSTALL: self.install_id, MACHINE: spec.machine_id,
+                      INSTANCE: spec.instance_id, "hostbox.run": spec.run,
+                      egress.HOSTS: json.dumps(list(spec.network.hosts))}  # fmt: skip
+            chosen = {s: f"hostboxsec_{token_hex(16)}"
+                      for s in spec.network.secrets if self.grant(s)}  # fmt: skip
+            labels |= {egress.SECRETS: json.dumps(chosen)} if chosen else {}
+            async with self.picking_network:
+                index = egress.free_index((await request("GET", "/networks"))[1])
+                if index is None:
+                    raise base.RuntimeUnavailable("every machine network is taken")
+                body = egress.network_body(name, index, labels)
+                await request("POST", "/networks/create", body)
+        _, network = await request("GET", f"/networks/{name}")
+        labels = network["Labels"] or {}
+        mine = {INSTALL: self.install_id, INSTANCE: spec.instance_id}
+        if mine.items() - labels.items():
+            raise base.DiskBusy(spec.machine_id)
+        chosen = json.loads(labels.get(egress.SECRETS, "{}"))
+        return name, *egress.placed(network), chosen
+
+    async def _egress(self) -> None:
+        """Each call compares the whole egress with what the engine holds and mends
+        every difference, whatever happened before: the proxy runs this package's
+        image, joins its route out and every machine network at its own address and
+        no other network, and its process holds the policy for those networks."""
+        request = self.engine.request
+        async with self.sending:
+            networks = await self._list("networks", egress.HOSTS)
+            if not networks:
+                found, proxy = await request("GET", f"/containers/{self.proxy}/json")
+                running = found == 200 and proxy["State"]["Running"]
+                if running and self.sent != (_started(proxy), self._policy([])):
+                    await self._send_policy([])
+                return
+            out = egress.out_body(self.install_id)
+            if (await request("GET", f"/networks/{out['Name']}"))[0] == 404:
+                await request("POST", "/networks/create", out)
+            proxy = await self._ensure_proxy(out["Name"])
+            wanted = {net["Name"]: egress.placed(net)[0] for net in networks}
+            settings = proxy["NetworkSettings"]["Networks"] or {}
+            joined = {name: given.get("IPAddress") for name, given in settings.items()}
+            for name, address in joined.items():
+                if name != out["Name"] and wanted.get(name) != address:
+                    body = {"Container": proxy["Id"], "Force": True}
+                    await request("POST", f"/networks/{name}/disconnect", body)
+            if out["Name"] not in joined:
+                body = {"Container": proxy["Id"]}
+                await request("POST", f"/networks/{out['Name']}/connect", body)
+            for name, address in wanted.items():
+                if joined.get(name) != address:
+                    config = {"IPAMConfig": {"IPv4Address": address}}
+                    body = {"Container": proxy["Id"], "EndpointConfig": config}
+                    await request("POST", f"/networks/{name}/connect", body)
+            if any(egress.SECRETS in net["Labels"] for net in networks):
+                await self._authority()
+            if self.sent != (_started(proxy), self._policy(networks)):
+                await self._send_policy(networks)
+
+    def _policy(self, networks: list[dict[str, Any]]) -> bytes:
+        entries = egress.policy(networks, self.grant, self.allowed and self.allowed())
+        if self.ca and any("secrets" in entry for entry in entries):
+            return json.dumps({"policy": entries, "authority": self.ca}).encode()
+        return json.dumps(entries).encode()
+
+    async def _authority(self) -> None:
+        """The install's certificate authority, made once by the proxy's openssl
+        and kept in a file that only hostbox's user reads."""
+        if self.ca or self.authority is None:
+            return
+        if not self.authority.exists():
+            made = await self._said(self.proxy, [*egress.CONTROL, "authority"], PROXY)
+            json.loads(made)
+            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            with os.fdopen(os.open(self.authority, only, 0o600), "wb") as file:
+                file.write(made)
+        self.ca = json.loads(self.authority.read_text())
+
+    async def _trust_once(self, inspected: dict[str, Any]) -> None:
+        """A guest that holds a placeholder is ready only once its bundle is written,
+        and /run starts empty, so each start of the guest writes it again."""
+        guest, env = inspected["Id"], inspected["Config"].get("Env") or ()
+        started = _started(inspected)
+        running = inspected["State"]["Status"] == "running"
+        if not running or f"{TRUST[0]}={BUNDLE}" not in env:
+            return
+        async with self._turn(guest):
+            if guest not in self.trusted or self.trusted[guest] != started:
+                await self._trust(inspected)
+                self.trusted[guest] = started
+
+    async def _trusted_status(self, inspected: dict[str, Any]) -> base.InstanceStatus:
+        status = _status(inspected)
+        try:
+            await self._trust_once(inspected)
+        except base.RuntimeUnavailable:
+            return replace(status, phase="starting")
+        return status
+
+    async def _trust(self, inspected: dict[str, Any]) -> None:
+        """The guest's bundle: its template's authorities and the install's."""
+        if self.ca is None:
+            raise base.RuntimeUnavailable("the install has no certificate authority")
+        user = exec_as(inspected["Config"]["Labels"], "init")
+        argv = [*base.SHELL, WRITE_BUNDLE]
+        await self._said(inspected["Id"], argv, user, self.ca["cert"].encode())
+
+    async def _said(self, container, argv, user, given: bytes = b"") -> bytes:
+        """What argv prints on stdout. One that fails raises."""
+        ran, reader, writer = await self._start(container, argv, user, stdin=True)
+        writer.write(given)
+        writer.write_eof()
+        try:
+            async with asyncio.timeout(30):
+                said = [(kind, data) async for kind, data in frames(reader)]
+        except TimeoutError as error:
+            raise base.RuntimeUnavailable(f"{argv[0]} did not end") from error
+        finally:
+            writer.close()
+        if (await self.engine.request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]:
+            errors = b"".join(data for kind, data in said if kind == "stderr")
+            raise base.RuntimeUnavailable(f"{argv[0]} failed: {errors[-200:]!r}")
+        return b"".join(data for kind, data in said if kind == "stdout")
+
+    async def _ensure_image(self) -> None:
+        """The proxy and the resolver helper run this package's proxy image, built
+        here if the engine lacks it."""
+        request, image = self.engine.request, egress.tag()
+        async with self.building:
+            if (await request("GET", f"/images/{image}/json"))[0] != 404:
+                return
+            built = f"/build?t={quote(image)}&labels={quote(egress.IMAGE_LABELS)}"
+            with suppress(ValueError):  # the build answers in many documents
+                await request("POST", built, egress.context(), timeout=600)
+            if (await request("GET", f"/images/{image}/json"))[0] == 404:
+                raise base.RuntimeUnavailable(f"the proxy image {image} did not build")
+
+    async def _ensure_proxy(self, out: str) -> dict[str, Any]:
+        """The proxy runs this package's proxy image."""
+        request, image = self.engine.request, egress.tag()
+        path = f"/containers/{self.proxy}"
+        found, proxy = await request("GET", f"{path}/json")
+        if found == 200 and proxy["Config"]["Image"] != image:
+            found, _ = await request("DELETE", f"{path}?force=1")
+        if found != 200:
+            await self._ensure_image()
+            body = egress.create_body(self.install_id, image, out)
+            await request("POST", f"/containers/create?name={self.proxy}", body)
+            found, proxy = await request("GET", f"{path}/json")
+            if found != 200:
+                raise base.RuntimeUnavailable(f"the proxy {self.proxy} was not made")
+        if not proxy["State"]["Running"]:
+            await request("POST", f"{path}/start")
+            _, proxy = await request("GET", f"{path}/json")
+        return proxy
+
+    async def _deny_dns(self, guest: str) -> None:
+        request, name = self.engine.request, f"{guest}-dns"
+        await self._ensure_image()
+        body = egress.deny_dns_body(egress.tag(), guest, self.install_id)
+        await request("DELETE", f"/containers/{name}?force=1")
+        try:
+            await request("POST", f"/containers/create?name={name}", body)
+            await request("POST", f"/containers/{name}/start")
+            waited, ended = await request("POST", f"/containers/{name}/wait")
+        finally:
+            await request("DELETE", f"/containers/{name}?force=1")
+        if waited != 200 or ended["StatusCode"]:
+            raise base.RuntimeUnavailable(f"{guest} kept the engine's resolver")
+
+    async def _send_policy(self, networks: list[dict[str, Any]]) -> None:
+        """Each send is the whole policy, from the machine networks as they are. A
+        proxy that restarted holds no policy until it is sent one again."""
+        request, sent = self.engine.request, self._policy(networks)
+        for _ in range(50):
+            _, before = await request("GET", f"/containers/{self.proxy}/json")
+            ran, reader, writer = await self._start(
+                self.proxy, egress.POLICY, PROXY, stdin=True
+            )
+            writer.write(sent)
+            writer.write_eof()
+            said = await helper_said(reader)
+            writer.close()
+            if (await request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]:
+                await asyncio.sleep(0.1)
+                continue
+            _, after = await request("GET", f"/containers/{self.proxy}/json")
+            if _started(after) != _started(before):
+                continue
+            self.sent = (_started(after), sent)
+            return
+        raise base.RuntimeUnavailable(f"the proxy took no policy: {said[-200:]!r}")
 
     async def _summary(self, instance_id: str) -> dict[str, Any] | None:
         found = await self._list("containers/json", f"{INSTANCE}={instance_id}")
@@ -542,9 +880,22 @@ class DockerRuntime:
 
     async def destroy_instance(self, instance_id: str, grace_seconds: int = 0) -> None:
         found = await self._container(instance_id)
-        if found is None:
-            return
-        container, labels = found
+        if found is not None:
+            try:
+                await self._remove(*found, grace_seconds)
+            finally:
+                await self._forget(found[0])
+        for network in await self._list("networks", f"{INSTANCE}={instance_id}"):
+            _, network = await self.engine.request("GET", f"/networks/{network['Id']}")
+            path = f"/networks/{network['Id']}"
+            for joined in network.get("Containers") or {}:
+                body = {"Container": joined, "Force": True}
+                await self.engine.request("POST", f"{path}/disconnect", body)
+            await self.engine.request("DELETE", path)
+            with suppress(base.RuntimeUnavailable):
+                await self._egress()
+
+    async def _remove(self, container: str, labels: dict, grace_seconds: int) -> None:
         for user in ("agent", "desktop") if grace_seconds > 0 else ():
             with suppress(base.RuntimeUnavailable):
                 argv = [*base.SHELL, "kill -TERM -1"]
@@ -557,13 +908,34 @@ class DockerRuntime:
             if (await self.engine.request("GET", f"{path}/json"))[0] == 404:
                 return
             await asyncio.sleep(0.05)
-        raise base.RuntimeUnavailable(f"{instance_id} is still there after removal")
+        raise base.RuntimeUnavailable(f"{container} is still there after removal")
 
     async def list_instances(self) -> list[base.InstanceStatus]:
-        found = await self._list("containers/json")
+        # Read before the listing, so a guest made since is kept.
+        recorded = set(self.isolated | self.trusted)
+        found = await self._list("containers/json", INSTANCE)
+        for gone in recorded - {summary["Id"] for summary in found}:
+            await self._forget(gone)
         paths = [f"/containers/{summary['Id']}/json" for summary in found]
-        replies = [await self.engine.request("GET", path) for path in paths]
-        return [_status(reply) for status, reply in replies if status == 200]
+        with suppress(base.RuntimeUnavailable):
+            await self._egress()
+        found = []
+        for path in paths:
+            listed, reply = await self.engine.request("GET", path)
+            with suppress(base.RuntimeUnavailable):
+                if listed == 200:
+                    await self._isolate(reply)
+                    found.append(await self._trusted_status(reply))
+        seen = {status.instance_id for status in found}
+        return found + [
+            base.InstanceStatus(
+                labels[INSTANCE], labels[MACHINE], "exited", "exited",
+                datetime.fromisoformat(network["Created"]),
+            )
+            for network in await self._list("networks", egress.HOSTS)
+            for labels in [network["Labels"]]
+            if labels[INSTANCE] not in seen
+        ]  # fmt: skip
 
     async def stats(self, instance_id: str) -> base.Stats:
         container, _ = await self._container(instance_id) or (None, {})
@@ -592,9 +964,10 @@ class DockerRuntime:
         body = {"AttachStdout": True, "AttachStderr": True, "AttachStdin": stdin}
         body |= {"Cmd": argv, "Env": list(env), "User": user, "WorkingDir": cwd}
         path = f"/containers/{container}/exec"
-        created, reply = await self.engine.request("POST", path, body)
+        with base.unsent():
+            created, reply = await self.engine.request("POST", path, body)
         if created != 201:
-            raise base.RuntimeUnavailable(f"{container} is not running")
+            raise base.NotSent(f"{container} is not running")
         start = f"/exec/{reply['Id']}/start"
         return reply["Id"], *await self.engine.request("POST", start, {}, attach=True)
 
@@ -610,15 +983,20 @@ class DockerRuntime:
             writer.close()
 
     async def exec(self, instance_id: str, spec: base.ExecSpec) -> _Exec:
-        summary = await self._summary(instance_id)
+        with base.unsent():
+            summary = await self._summary(instance_id)
         if summary is None:
-            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+            raise base.NotSent(f"{instance_id} is not running")
         container = summary["Id"]
         user = exec_as(summary["Labels"], spec.user)
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
         labelled = summary["Labels"].get(ENV, "{}")
         machine = json.loads(labelled) if spec.user != "init" else {}
-        env = machine | spec.env | {base.EXEC_TOKEN: token}
+        env = {
+            name: value
+            for name, value in (machine | spec.env).items()
+            if name not in base.PROXY_NAMES
+        } | {base.EXEC_TOKEN: token}
         stdin = spec.stdin is not None
         exec_id, reader, writer = await self._start(
             container, launched(spec.argv, spec.user), user, spec.cwd,
@@ -629,8 +1007,50 @@ class DockerRuntime:
             writer.write_eof()
         return _Exec(self, container, user, spec, exec_id, token, reader, writer)
 
+    async def open_stream(
+        self, instance_id: str, target: base.StreamTarget
+    ) -> base.ByteStream:
+        summary = await self._summary(instance_id)
+        if summary is None:
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        tcp = isinstance(target, base.TcpPort)
+        far = f"TCP:127.0.0.1:{target.port}" if tcp else f"UNIX-CONNECT:{target.path}"
+        user = exec_as(summary["Labels"], "agent" if tcp else target.user)
+        argv = ["socat", "-", far]
+        _, framed, writer = await self._start(summary["Id"], argv, user, stdin=True)
+        reader = asyncio.StreamReader()
+        reader.set_transport(writer.transport)
+
+        async def unframed() -> None:
+            async for stream, data in frames(framed):
+                reader.feed_data(data if stream == "stdout" else b"")
+            reader.feed_eof()
+
+        pump = asyncio.create_task(unframed())
+        self._pumps.add(pump)
+        pump.add_done_callback(self._pumps.discard)
+        return reader, writer
+
+    async def egress_counts(self) -> dict[tuple[str, str], int]:
+        """What the proxy counted, read over its control channel."""
+        _, reader, writer = await self._start(self.proxy, egress.COUNTS, PROXY)
+        try:
+            async with asyncio.timeout(30):
+                said = [data async for kind, data in frames(reader) if kind == "stdout"]
+        except TimeoutError as error:
+            raise base.RuntimeUnavailable(
+                "the proxy did not answer its counts"
+            ) from error
+        finally:
+            writer.close()
+        try:
+            rows = json.loads(b"".join(said))["counts"]
+        except (ValueError, KeyError) as error:
+            raise base.RuntimeUnavailable(f"the proxy said {said!r}") from error
+        return {(row["machine"], row["result"]): row["count"] for row in rows}
+
     async def list_foreign(self) -> list[base.ForeignInfo]:
-        containers = await self._labelled("containers/json", INSTALL)
+        containers = await self._labelled("containers/json", INSTALL, INSTANCE)
         instances = [(c["Names"][0][1:], c["Labels"]) for c in containers]
         volumes = await self._labelled("volumes", INSTALL)
         volumes = [(volume["Name"], volume["Labels"]) for volume in volumes]

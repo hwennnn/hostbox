@@ -215,19 +215,9 @@ def test_the_spinner_only_succeeds_when_the_time_ran_out():
 QUIET = HostboxError({"code": "runtime_error", "message": "quiet", "retryable": True})
 
 
-def test_a_guest_that_misses_one_exec_is_asked_again(monkeypatch):
-    monkeypatch.setattr(microvm, "sleep", Mock())
-    answer = {"exitCode": 0, "stdout": "oom_kill 2\n", "truncated": False}
-    lab = Mock()
-    lab.client.exec.side_effect = [QUIET, answer]
-    assert microvm.guest_oom_kills(lab, "m") == 2
-
-
-def test_a_guest_that_stays_quiet_did_not_run(monkeypatch):
-    monkeypatch.setattr(microvm, "GUEST_QUIET_SECONDS", 0)
-    monkeypatch.setattr(microvm, "sleep", Mock())
-    monkeypatch.setattr(microvm, "monotonic", Mock(side_effect=[0, 1]))
+def test_a_guest_that_misses_the_exec_after_an_attack_is_not_asked_again():
     lab = Mock()
     lab.client.exec.side_effect = QUIET
-    with pytest.raises(DidNotRun, match="stayed quiet"):
+    with pytest.raises(HostboxError):
         microvm.guest_oom_kills(lab, "m")
+    assert lab.client.exec.call_count == 1

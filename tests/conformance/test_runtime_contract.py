@@ -34,19 +34,31 @@ def contract(test):
 def make_runtime(request):
     if request.param in ("docker", "firecracker"):
         return request.getfixturevalue(f"{request.param}_runtimes")
-    capabilities = Capabilities(request.param, False, True, False, 0)
-    host = FakeHost()
-    base_template = Template(
-        id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
-    )
-    return lambda install_id="ours": FakeRuntime(
-        capabilities, install_id, host, (base_template,)
-    )
+    return FakeRun(Capabilities(request.param, False, True, False, 0))
+
+
+class FakeRun:
+    guest_write_seconds = 1
+
+    def __init__(self, capabilities):
+        self.capabilities, self.host = capabilities, FakeHost()
+
+    def __call__(self, install_id="ours"):
+        base_template = Template(
+            id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
+        )
+        return FakeRuntime(self.capabilities, install_id, self.host, (base_template,))
 
 
 @pytest.fixture
 def runtime(make_runtime):
     return make_runtime()
+
+
+@pytest.fixture
+def deadline(make_runtime):
+    """How long a guest may take to write its output, as a command's deadline."""
+    return make_runtime.guest_write_seconds
 
 
 def spec(runtime, instance="i-a", machine="m-a"):
@@ -91,10 +103,14 @@ async def sh(runtime, line, instance="i-a", **exec_fields):
     return await handle.wait(), output["stdout"], output["stderr"]
 
 
+async def appears(runtime, path):
+    while (await sh(runtime, f"cat {path}"))[0].exit_code != 0:
+        await asyncio.sleep(0.01)
+
+
 async def arm_term_trap(runtime):
     await runtime.exec("i-a", guest(TRAP_TERM))
-    while (await sh(runtime, "cat /data/armed"))[0].exit_code != 0:
-        await asyncio.sleep(0.01)
+    await appears(runtime, "/data/armed")
 
 
 async def counts(runtime, at_least, instance="i-a"):
@@ -528,49 +544,60 @@ def what_was_read(chunks, status):
     )
 
 
-@contract
-async def test_a_slow_reader_keeps_a_finished_command_whole(runtime):
+async def held_past_the_deadline(runtime, line, deadline, past):
+    """Runs line, which writes JUST_OVER_THE_HOLD and then /data/written, with a
+    reader that takes one chunk and waits: for the guest to say it has written
+    everything, then until `past` seconds after the exec. Only the write is
+    timed, by the runtime's `deadline`."""
     await launch(runtime)
-    spec = replace(guest(fake.JUST_OVER_THE_HOLD), timeout_seconds=1)
-    handle = await runtime.exec("i-a", spec)
-    chunks, status = [], None
+    clock = asyncio.get_running_loop().time
+    begun = clock()
+    handle = await runtime.exec("i-a", replace(guest(line), timeout_seconds=deadline))
+    output = handle.output()
+    first = await anext(output, None)
+    assert first, "the command wrote nothing before its deadline"
+    chunks, status, written = [first], None, None
     try:
-        output = handle.output()
-        chunks.append(await anext(output))
-        await asyncio.sleep(1 + firecracker.FLUSH_SECONDS + 0.1)
+        await appears(runtime, "/data/written")
+        written = round(clock() - begun, 2)
+        await asyncio.sleep(begun + past - clock())
         async for chunk in output:
             chunks.append(chunk)
         status = await handle.wait()
     finally:
-        read = what_was_read(chunks, status)
+        read = f"{what_was_read(chunks, status)}, written at {written} s"
         print(read)
-    assert sum(len(data) for _, data in chunks) == 2**20 + 2**16, read
-    assert status.exit_code == 0, read
-    assert not status.timed_out, read
-    assert not status.truncated, read
+    return sum(len(data) for _, data in chunks), status, read
 
 
 @contract
-async def test_a_reader_behind_a_killed_command_gets_what_it_wrote(runtime):
-    await launch(runtime)
-    spec = replace(guest(fake.WRITES_THEN_HANGS), timeout_seconds=1)
-    handle = await runtime.exec("i-a", spec)
-    output = handle.output()
-    got = len((await anext(output))[1])
-    await asyncio.sleep(1 + firecracker.FLUSH_SECONDS + 0.1)
-    got += sum([len(data) async for _, data in output])
-    status = await handle.wait()
-    assert got == 2**20 + 2**16
+async def test_a_slow_reader_keeps_a_finished_command_whole(runtime, deadline):
+    past = deadline + firecracker.FLUSH_SECONDS + 0.1
+    got, status, read = await held_past_the_deadline(
+        runtime, fake.WRITES_THEN_EXITS, deadline, past
+    )
+    assert got == 2**20 + 2**16, read
+    assert (status.exit_code, status.timed_out, status.truncated) == (0, False, False)
+
+
+@contract
+async def test_a_reader_behind_a_killed_command_gets_what_it_wrote(runtime, deadline):
+    got, status, read = await held_past_the_deadline(
+        runtime, fake.WRITES_THEN_HANGS, deadline, deadline + 0.5
+    )
+    assert got == 2**20 + 2**16, read
     assert (status.exit_code, status.timed_out, status.truncated) == (124, True, False)
 
 
 @contract
-async def test_a_stopped_reader_does_not_stop_the_deadline(runtime):
+async def test_a_stopped_reader_does_not_stop_the_deadline(runtime, deadline):
     await launch(runtime)
-    handle = await runtime.exec("i-a", replace(guest(fake.FLOOD), timeout_seconds=1))
+    begun = asyncio.get_running_loop().time()
+    flood = replace(guest(fake.FLOOD), timeout_seconds=deadline)
+    handle = await runtime.exec("i-a", flood)
     output = handle.output()
-    await anext(output)
-    await asyncio.sleep(1.5)
+    assert await anext(output, None), "the flood wrote nothing before its deadline"
+    await asyncio.sleep(begun + deadline + 0.5 - asyncio.get_running_loop().time())
     [_ async for _ in output]
     status = await handle.wait()
     assert (status.exit_code, status.timed_out) == (124, True)

@@ -5,6 +5,7 @@ from time import sleep
 from hostbox.cli.commands import given, show
 from hostbox.cli.terminal import inert, write
 from hostbox.client.client import Client, HostboxError, made_here
+from hostbox.client.wake import woken
 
 RUN_MARGIN_SECONDS = 300
 FOLLOW_SECONDS = 1
@@ -13,6 +14,16 @@ MIB = 2**20
 NO_SAMPLES = "no samples: a running machine gets one every 30 seconds"
 CUT = "hostbox: output was cut at 1 MiB a stream; --stream gets all of it"
 NO_PROCESS_LOG = "hostbox: process 1's output has no route yet; these are operations"
+
+
+def waking(run):
+    """Wake a stopped or suspended machine that refuses the command, and run it once
+    more. The CLI waits for the wake as long as hostbox start does."""
+
+    def woke(client: Client, args) -> int | None:
+        return woken(client, args.machine, lambda _: run(client, args), None)
+
+    return woke
 
 
 def command(words: list[str]) -> dict:
@@ -51,10 +62,14 @@ def streamed(client: Client, args, body: dict) -> int:
 
 def exec_(client: Client, args) -> int:
     body = exec_body(args)
-    try:
+
+    def once(_) -> int:
         if args.stream:
             return streamed(client, args, body)
         return shown(args, client.exec(args.machine, body))
+
+    try:
+        return woken(client, args.machine, once, None)
     except KeyboardInterrupt:
         print("hostbox: interrupted; the command is killed", file=sys.stderr)
         return 1

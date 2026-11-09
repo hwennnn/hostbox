@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS tokens (
     sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT, last_used TEXT, revoked TEXT
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS secrets (
+    name TEXT PRIMARY KEY, value TEXT NOT NULL, delivery TEXT NOT NULL, hosts TEXT NOT NULL,
+    header TEXT NOT NULL, format TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS slots (
     machine_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL UNIQUE, vcpus INTEGER NOT NULL, mem_mib INTEGER NOT NULL, acquired_at TEXT NOT NULL
 ) STRICT;

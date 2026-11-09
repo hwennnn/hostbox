@@ -1,15 +1,26 @@
+import socket
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from time import monotonic, sleep
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from test_agent_tokens import mint, said
 from test_token_ends import HELD
 
-from hostbox.api.auth import CALLER
+from hostbox.api import limits
+from hostbox.api.auth import CALLER, COOKIE, make_session
 from hostbox.api.errors import ApiError
-from hostbox.api.limits import FAILS_IN_ALL, MINUTE, Limits
-from hostbox.client.client import LOOPBACK_HOST
+from hostbox.api.limits import (
+    FAILS_IN_ALL,
+    JSON_BODY,
+    MINUTE,
+    PAIR_BODY,
+    RELEASE,
+    Limits,
+)
+from hostbox.api.linger import LINGER_SECONDS
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
 
@@ -98,6 +109,27 @@ def test_a_17th_event_stream_is_refused(fake):
         assert soon(status, 200) == 200
 
 
+def test_a_dashboard_session_holds_at_most_16_event_streams(fake):
+    def signed_in():
+        cookie = {COOKIE: make_session("hbo_t", datetime.now(UTC))}
+        host = {"Host": fake.server.url[7:]}
+        return httpx.Client(base_url=fake.server.url, headers=host, cookies=cookie)
+
+    with signed_in() as http, signed_in() as other, ExitStack() as held:
+        streamed = lambda: http.stream("GET", "/v1/events/stream")  # noqa: E731
+        opened = [held.enter_context(streamed()) for _ in range(16)]
+        assert [each.status_code for each in opened] == [200] * 16
+        refused = held.enter_context(streamed())
+        assert refused.status_code == 429
+        assert refused.read() and said(refused) == AT_ONCE
+        assert http.get("/v1/pool").status_code == 200
+        with other.stream("GET", "/v1/events/stream") as theirs:
+            assert theirs.status_code == 200
+        opened[0].close()
+        status = lambda: held.enter_context(streamed()).status_code  # noqa: E731
+        assert soon(status, 200) == 200
+
+
 def test_failed_checks_are_counted_per_address(fake):
     first = [said(guess(fake, "10.0.0.1")) for _ in range(10)]
     assert first == [(401, "invalid_key")] * 10
@@ -105,7 +137,7 @@ def test_failed_checks_are_counted_per_address(fake):
     assert said(refused) == QUOTA
     assert refused.json()["error"]["retryable"]
     assert 0 < int(refused.headers["retry-after"]) <= 60
-    bare = {"Host": LOOPBACK_HOST, "X-Forwarded-For": "10.0.0.1"}
+    bare = {"Host": fake.server.url[7:], "X-Forwarded-For": "10.0.0.1"}
     assert said(httpx.get(f"{fake.server.url}/v1/host", headers=bare)) == QUOTA
     assert said(guess(fake, "10.0.0.2")) == (401, "invalid_key")
 
@@ -155,12 +187,123 @@ def test_an_address_is_forgotten_a_minute_after_its_last_failure():
     assert len(limits.fails) == 1
 
 
+def call(limits, id):
+    request = SimpleNamespace(method="GET", url=SimpleNamespace(path="/"))
+    request.headers, request.scope = {}, {}
+    calling = CALLER.set(SimpleNamespace(id=id))
+    limits.hold(request)
+    CALLER.reset(calling)
+    request.scope[RELEASE]()
+
+
+def test_a_token_is_forgotten_a_minute_after_its_last_request():
+    now = [0.0]
+    limits = Limits(lambda: now[0])
+    for n in range(1_000):
+        call(limits, f"t{n}")
+    assert len(limits.rates) == 1_000
+    assert limits.held == {False: {}, True: {}}
+    now[0] = MINUTE + 1
+    call(limits, "late")
+    assert list(limits.rates) == ["late"]
+    now[0] = 2 * MINUTE + 2
+    limits.forget(now[0])
+    assert limits.rates == {}
+
+
 def test_a_json_body_over_1_mib_is_refused_as_it_is_read(fake):
     answer = fake.http.post("/v1/machines", content=chunks(17), headers=JSON)
     assert "content-length" not in answer.request.headers
     assert said(answer) == (413, "too_large")
     whole = fake.http.post("/v1/machines", content=chunks(16), headers=JSON)
     assert said(whole) == (400, "bad_request")
+
+
+class Endless:
+    """A body with no end, which counts what the server took from it."""
+
+    def __init__(self):
+        self.sent = 0
+
+    def __iter__(self):
+        while self.sent < 2**30:
+            self.sent += 2**16
+            yield b" " * 2**16
+
+
+@pytest.mark.parametrize("path", ["/v1/machines", "/v1/pair"])
+def test_the_server_stops_reading_a_json_body_past_its_cap(fake, path):
+    body = Endless()
+    try:
+        answer = fake.http.post(path, content=body, headers=JSON, timeout=30)
+        assert said(answer) == (413, "too_large")
+    except httpx.TransportError:
+        pass
+    assert body.sent < 16 * 2**20, body.sent
+
+
+def started(rig, path, length, first, method="POST", token="hbo_t"):
+    """A request whose head says `length` and whose body so far is `first`."""
+    port = int(rig.server.url.rsplit(":", 1)[-1])
+    held = socket.create_connection(("127.0.0.1", port))
+    head = (
+        f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {length}\r\n\r\n"
+    )
+    held.sendall(head.encode() + first)
+    return held
+
+
+def answered_and_closed(held):
+    """The whole answer, read to the server's close, which comes sooner than
+    uvicorn's own 5 seconds of keep-alive."""
+    held.settimeout(2)
+    got = b""
+    with held:
+        while part := held.recv(2**16):
+            got += part
+    return got
+
+
+CAPS = [("/v1/machines", JSON_BODY), ("/v1/pair", PAIR_BODY)]
+
+
+@pytest.mark.parametrize("path, most", CAPS)
+def test_a_body_past_its_cap_is_answered_at_once_and_closed(fake, path, most):
+    got = answered_and_closed(started(fake, path, 4 * most, b" " * (most + 1)))
+    assert got.startswith(b"HTTP/1.1 413 ") and b"too_large" in got
+    assert b"connection: close" in got.lower()
+
+
+def test_a_client_that_sends_on_after_its_answer_is_cut_off(fake):
+    held = started(fake, "/v1/pair", 2**30, b" " * (PAIR_BODY + 1))
+    held.settimeout(2)
+    assert held.recv(2**16).startswith(b"HTTP/1.1 413 ")
+    deadline = monotonic() + LINGER_SECONDS + 3
+    with held, pytest.raises(OSError):
+        while monotonic() < deadline:
+            held.sendall(b" " * 2**10)
+            sleep(0.05)
+
+
+def test_a_body_that_does_not_arrive_in_time_is_refused_and_closed(fake, monkeypatch):
+    monkeypatch.setattr(limits, "BODY_SECONDS", 0.5)
+    got = answered_and_closed(started(fake, "/v1/machines", 100, b"{"))
+    assert got.startswith(b"HTTP/1.1 400 ") and b"bad_request" in got
+    assert b"connection: close" in got.lower()
+
+
+@pytest.mark.parametrize("unread", ["wrong token", "upload over 1 GiB"])
+def test_an_answer_before_the_body_ends_closes_the_connection(fake, unread):
+    if unread == "wrong token":
+        held = started(fake, "/v1/machines", 2**30, b" " * 2**10, token=WRONG)
+    else:
+        path = f"/v1/machines/{fake.machine['id']}/files?path=/data/f"
+        held = started(fake, path, 2**30 + 1, b" " * 2**10, method="PUT")
+    got = answered_and_closed(held)
+    assert got.startswith((b"HTTP/1.1 401 ", b"HTTP/1.1 413 "))
+    assert b"connection: close" in got.lower()
 
 
 def test_the_token_is_checked_before_the_body_is_read(fake):

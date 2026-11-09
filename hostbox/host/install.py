@@ -12,6 +12,14 @@ from pathlib import Path
 
 from hostbox.host.box import Box, Failed, fits, read
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, report
+from hostbox.host.disk import (
+    make_pool,
+    mount_pool,
+    owned_pool,
+    pool_room,
+    pool_unit,
+    remove_pool,
+)
 from hostbox.host.own import (
     APPLYING,
     BACKUPS,
@@ -21,8 +29,11 @@ from hostbox.host.own import (
     DATABASE,
     INSTALL_ID,
     LINK,
+    NEW_LINK,
     OPT,
+    POOL_UNIT,
     SERVICE,
+    SETTINGS,
     SLICE,
     SYSCTL,
     TEMPLATES,
@@ -230,6 +241,7 @@ def owe(box: Box, paths: Sequence[str]) -> list[str]:
 
 
 def lay_down(box: Box, files: dict[str, str]) -> list[str]:
+    files = pool_unit(box) | files
     stale = [path for path, text in files.items() if not fits(box.at(path), text)]
     changed = owe(box, stale) if stale else unapplied(box)
     for path in stale:
@@ -238,7 +250,12 @@ def lay_down(box: Box, files: dict[str, str]) -> list[str]:
 
 
 def apply(box: Box, changed: Sequence[str], pool: Pool) -> None:
-    if set(UNITS) & set(changed):
+    settle(box, changed, pool)
+    start(box, changed)
+
+
+def settle(box: Box, changed: Sequence[str], pool: Pool) -> None:
+    if {*UNITS, POOL_UNIT} & set(changed):
         box.run(("systemctl", "daemon-reload"))
     if SLICE in changed and box.asks("systemctl", "is-active", "--quiet", GUESTS):
         box.run((
@@ -248,6 +265,9 @@ def apply(box: Box, changed: Sequence[str], pool: Pool) -> None:
         ))  # fmt: skip
     if SYSCTL in changed:
         box.run(("sysctl", "-p", str(box.at(SYSCTL))))
+
+
+def start(box: Box, changed: Sequence[str]) -> None:
     if not box.asks("systemctl", "is-active", "--quiet", "hostboxd"):
         box.run(("systemctl", "enable", "--now", "hostboxd"))
     elif changed:
@@ -260,10 +280,10 @@ def install(
     box: Box, release: Release, facts: HostFacts, options: Options | None = None
 ) -> Done:
     options = options or Options()
-    found, old = report(facts), installed_version(box)
-    preflight(found, old is not None, options.force)
-    wall = wall_for(facts, options)
     check_host(box, options.adopt)
+    found, old = report(pool_room(box, facts)), installed_version(box)
+    preflight(found, installed_here(box) or owned_pool(box), options.force)
+    wall = wall_for(facts, options)
     check_unfinished(box, release)
     if old and numbers(old) > numbers(release.version):
         raise Refused(
@@ -275,6 +295,7 @@ def install(
     config = saved_config(box)
     pool = pool_for(config, found, options.resize)
     packages(box, facts)
+    facts = make_pool(box, facts, pool)
     add_user(box)
     home = unpack(box, release)
     point_link(box, release.version)
@@ -305,8 +326,11 @@ def stop_hostboxd(box: Box) -> None:
     check_stopped(box, "the database is untouched")
 
 
-def back_up(database: Path, target: Path) -> None:
+def back_up(box: Box, database: Path, target: Path) -> None:
     target.parent.mkdir(mode=0o700, exist_ok=True)
+    names = (*SETTINGS, POOL_UNIT)
+    files = {name: read(box, name) for name in names if box.at(name).exists()}
+    write(box, f"{BACKUPS}/.{target.stem}.json", json.dumps(files), mode=0o600)
     fresh = spare(target)
     with closing(sqlite3.connect(f"file:{database}?mode=rw", uri=True)) as old:
         with closing(sqlite3.connect(fresh)) as copy:
@@ -341,6 +365,12 @@ def check_upgrade(
     check_host(box, options.adopt)
     check_unfinished(box, release)
     old = upgrade_source(box, release)
+    for name in [] if unfinished(box) else SETTINGS:
+        if not box.at(name).exists():
+            raise Refused(
+                f"{name} is missing, and a rollback to {old} needs it back. Run "
+                f"hostbox host install --from the {old} release, then upgrade"
+            )
     preflight(report(facts), True, True)
     return old, wall_for(facts, options)
 
@@ -374,6 +404,7 @@ def upgrade(
 ) -> Done:
     options = options or Options()
     old, wall = check_upgrade(box, release, facts, options)
+    facts = mount_pool(box, facts)
     resuming = unfinished(box) is not None
     home = unpack(box, release)
     add_template(box, home, release, "base")
@@ -382,7 +413,7 @@ def upgrade(
     database = box.at(DATABASE)
     try:
         if not resuming:
-            back_up(database, box.at(BACKUPS) / f"{old}.sqlite3")
+            back_up(box, database, box.at(BACKUPS) / f"{old}.sqlite3")
             write(box, UPGRADING, json.dumps({"from": old, "to": release.version}))
         migrate(database, target, steps)
     except (sqlite3.Error, KeyError, OSError, Failed) as why:
@@ -429,16 +460,29 @@ def rollback(box: Box) -> str:
     backup, database = box.at(BACKUPS) / f"{previous}.sqlite3", box.at(DATABASE)
     if not backup.exists():
         raise Refused(f"no backup at {backup}")
-    stop_hostboxd(box)
-    point_link(box, previous)
+    current = installed_version(box)
+    files = json.loads(read(box, f"{BACKUPS}/.{previous}.json") or "{}")
     fresh = spare(database)
-    shutil.copy(backup, fresh)
-    fresh.replace(database)
+    try:
+        shutil.copy(backup, fresh)
+        stop_hostboxd(box)
+        if not moving:
+            write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
+        fresh.replace(database)
+    finally:
+        fresh.unlink(missing_ok=True)
     for suffix in ("-wal", "-shm"):
         remove(box, f"{DATABASE}{suffix}")
+    changed = lay_down(box, files) if files else unapplied(box)
+    config = saved_config(box)
+    try:
+        settle(box, changed, saved_pool(config["pool"], config["limits"]))
+        remove(box, APPLYING)
+        point_link(box, previous)
+        start(box, changed)
+    except Failed as why:
+        raise Failed(f"{why}. {FINISH}") from why
     remove(box, UPGRADING)
-    box.run(("systemctl", "start", "hostboxd"))
-    box.ready()
     return previous
 
 
@@ -477,7 +521,7 @@ def uninstall(
             box.asks("tailscale", "serve", f"--https={port}", "--set-path=/", "off")
         if not ports:
             print("No Tailscale entry reaches hostboxd, so none is turned off.")
-    for path in (*UNITS, FIREWALL_PATH, SYSCTL, UPGRADING, APPLYING, LINK):
+    for path in (*UNITS, FIREWALL_PATH, SYSCTL, UPGRADING, APPLYING, LINK, NEW_LINK):
         remove(box, path)
     remove_temporaries(box)
     box.asks("systemctl", "daemon-reload")
@@ -525,6 +569,7 @@ def purge_data(box: Box, label: str) -> None:
             box.run(("docker", *deleting, *found))
     for marker in box.at(TEMPLATES).glob("*/[!.]*"):
         box.asks("docker", "rmi", marker.name)
+    remove_pool(box)
     remove_tree(box, DATA)
     remove_tree(box, CONFIG_DIR)
 
@@ -556,11 +601,12 @@ def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) 
     config = saved_config(box)
     if not config:
         raise Refused("hostbox is not installed here; run the installer first")
-    old, found = saved_pool(config["pool"], config["limits"]), report(facts)
+    old = saved_pool(config["pool"], config["limits"])
+    found = report(pool_room(box, facts))
     fresh = pool_for(config, found, True)
     if not confirmed(old, fresh):
         return False
-    wall = wall_for(facts, Options())
+    wall, facts = wall_for(facts, Options()), mount_pool(box, facts)
     changed = lay_down(box, rendered(fresh, wall, facts, allowed_hosts(config)))
     apply(box, changed, fresh)
     return True

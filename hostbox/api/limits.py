@@ -1,3 +1,4 @@
+import asyncio
 import re
 import secrets
 from collections import Counter, OrderedDict, deque
@@ -7,7 +8,7 @@ from time import monotonic
 
 from fastapi import Request
 
-from hostbox.api.auth import CALLER, MCP, UPLOAD
+from hostbox.api.auth import CALLER, MCP, SESSION_KEY, UPLOAD
 from hostbox.api.errors import ApiError
 from hostbox.domain.errors import HttpErrorCode as Http
 
@@ -18,13 +19,18 @@ STREAMS = 16
 FAILS_PER_ADDRESS = 10
 FAILS_IN_ALL = 100
 JSON_BODY = 2**20
+PAIR_BODY = 2**10
 EXEC_BODY = 8 * 2**20
 MCP_BODY = 2 * 2**20
 FAILED = (Http.MISSING_KEY, Http.INVALID_KEY)
 STREAM = ("GET", "/v1/events/stream")
+PAIR = "/v1/pair"
+SESSION = "/v1/session"
 EXEC = re.compile(r"/v1/machines/[^/]+/exec")
 RELEASE = "hostbox.release"
 WITHIN = "x-hostbox-within"
+ENDED = "hostbox.ended"
+BODY_SECONDS = 30
 
 
 class Window:
@@ -50,7 +56,7 @@ class Window:
 class Limits:
     def __init__(self, clock: Callable[[], float] = monotonic) -> None:
         self.clock = clock
-        self.rates: dict[str, Window] = {}
+        self.rates = OrderedDict[str, Window]()
         self.held = {False: Counter[str](), True: Counter[str]()}
         self.everyone = Window(FAILS_IN_ALL)
         self.fails = OrderedDict[str, Window]()
@@ -78,35 +84,46 @@ class Limits:
         return ApiError(Http.QUOTA_EXCEEDED, said, True, retry_after=ceil(left))
 
     def forget(self, now: float) -> None:
-        """Drops each address whose last failure is a minute old, oldest first.
-        Its bar ended with that minute. An address is kept only while the count
-        over all addresses is not past, so at most that many are kept."""
-        while self.fails:
-            address, window = next(iter(self.fails.items()))
-            if window.marks[-1] > now - MINUTE:
-                return
-            del self.fails[address]
+        """Drops each address whose last failure is a minute old, and each token
+        whose last request is, oldest first. Its bar or its wait ended with that
+        minute. An address is kept only while the count over all addresses is
+        not past, so at most that many are kept."""
+        for windows in (self.fails, self.rates):
+            while windows:
+                key, window = next(iter(windows.items()))
+                if window.marks[-1] > now - MINUTE:
+                    break
+                del windows[key]
 
     def hold(self, request: Request) -> None:
         """Spends an agent token's rate, then refuses it or holds a call. What it
         holds is let go when the answer is sent, by `Release`. A call at /mcp is one
-        request and one call in flight, and the requests its tool makes are none."""
+        request and one call in flight, and the requests its tool makes are none.
+        A dashboard session spends no rate, and holds only its event streams."""
         token = CALLER.get()
+        stream = (request.method, request.url.path) == STREAM
         if token is None:
+            if stream and (session := request.scope.get(SESSION_KEY)):
+                self.keep(request, f"session {session}", stream)
             return
         now, id = self.clock(), token.id
         if self.within.get(request.headers.get(WITHIN, "")) == id:
             return
+        self.forget(now)
         rate = self.rates.setdefault(id, Window(PER_MINUTE))
         if wait := rate.wait(now):
             said = f"this token passed {PER_MINUTE} requests a minute"
             raise ApiError(Http.QUOTA_EXCEEDED, said, True, retry_after=wait)
         rate.marks.append(now)
-        stream = (request.method, request.url.path) == STREAM
+        self.rates.move_to_end(id)
+        self.keep(request, id, stream)
+
+    def keep(self, request: Request, id: str, stream: bool) -> None:
         held, most = self.held[stream], STREAMS if stream else IN_FLIGHT
         if held[id] >= most:
             what = "event streams open" if stream else "calls in flight"
-            said = f"this token has {most} {what}; let one finish"
+            who = "session" if id.startswith("session ") else "token"
+            said = f"this {who} has {most} {what}; let one finish"
             raise ApiError(Http.CONCURRENCY_LIMIT, said, True)
         held[id] += 1
         if request.url.path == MCP:
@@ -114,7 +131,9 @@ class Limits:
             self.within[key] = id
 
         def release() -> None:
-            held.subtract((id,))
+            held[id] -= 1
+            if not held[id]:
+                del held[id]
             self.within.pop(request.scope.get(WITHIN), None)
 
         request.scope[RELEASE] = release
@@ -139,28 +158,53 @@ def body_cap(scope) -> int | None:
         return None
     if scope["method"] == "PUT" and UPLOAD.fullmatch(scope["path"]):
         return None
-    if scope["path"] == MCP:
-        return MCP_BODY
+    if scope["path"] in (MCP, PAIR, SESSION):
+        return MCP_BODY if scope["path"] == MCP else PAIR_BODY
     return EXEC_BODY if EXEC.fullmatch(scope["path"]) else JSON_BODY
 
 
+def size(most: int) -> str:
+    return f"{most >> 20} MiB" if most >= 2**20 else f"{most >> 10} KiB"
+
+
+def unended(request: Request) -> bool:
+    """Whether the request has a body not yet read to its end. An answer sent
+    then closes the connection, so the server does not read the rest."""
+    sent = request.headers.get("content-length", "0") != "0"
+    sent = sent or "transfer-encoding" in request.headers
+    return sent and not request.scope.get(ENDED)
+
+
 class BodyCap:
-    """Inside the token check, so it counts only what a handler reads."""
+    """Inside the token check, so it counts only what a handler reads. The read
+    that passes the cap, or a body not whole `BODY_SECONDS` after its first read,
+    is answered at once, and the rest is never read: the answer closes the
+    connection, by `unended`."""
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        most, read = body_cap(scope), 0
-        if most is None:
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        most, read, deadline = body_cap(scope), 0, None
 
         async def counted():
-            nonlocal read
-            message = await receive()
+            nonlocal read, deadline
+            if most is None or scope.get(ENDED):
+                message = await receive()
+            else:
+                deadline = deadline or asyncio.get_running_loop().time() + BODY_SECONDS
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        message = await receive()
+                except TimeoutError:
+                    said = f"a body must arrive within {BODY_SECONDS} seconds"
+                    raise ApiError(Http.BAD_REQUEST, said) from None
+            scope[ENDED] = scope.get(ENDED) or not message.get("more_body")
             read += len(message.get("body", b""))
-            if read > most:
-                said = f"a JSON body here must be at most {most // 2**20} MiB"
+            if most is not None and read > most:
+                said = f"a JSON body here must be at most {size(most)}"
                 raise ApiError(Http.TOO_LARGE, said)
             return message
 

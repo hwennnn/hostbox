@@ -23,7 +23,7 @@ from hostbox.client.hosts import client_at, load, reach, save
 from hostbox.client.tunnel import Ssh, parse_ssh, tunnel_command
 from hostbox.dirs import Dirs
 
-TOKEN = "hbo_" + "a" * 43
+TOKEN = "hba_" + "a" * 43
 FAKE_SSH = Path(__file__).with_name("fake_ssh.py")
 
 
@@ -251,7 +251,8 @@ def test_token_is_never_printed(owner, remote, ssh):
     printed = "".join(a.stdout + a.stderr for a in answers)
     assert token not in printed
     assert token not in ssh.read_text()
-    assert token in (owner.home / ".hostbox/hosts/a.toml").read_text()
+    saved = (owner.home / ".hostbox/hosts/a.toml").read_text()
+    assert "hbo_" not in saved and "hba_" in saved
 
 
 def test_the_code_never_reaches_a_command_line(owner, remote, ssh):

@@ -1,3 +1,5 @@
+from functools import partial
+
 import pytest
 from test_exec_contract import Rig, listening, served
 
@@ -18,10 +20,9 @@ def store(tmp_path):
 def fake(store):
     caps = Capabilities(True, False, False, False, 0)
     runtime = FakeRuntime(caps, store.meta.install_id)
-    app = served(store, runtime, "sha256:b")
-    with listening(app) as server:
+    with listening(partial(served, store, runtime, "sha256:b")) as server:
         rig = Rig(server, runtime, store)
-        rig.seats = app.state.seats
+        rig.seats = server.app.state.seats
         yield rig
 
 
@@ -29,10 +30,9 @@ def fake(store):
 def docker(store, docker_runtimes):
     docker_runtimes.install_ids["api"] = store.meta.install_id
     runtime = DockerRuntime(store.meta.install_id)
-    app = served(store, runtime, DockerRuntime.digest)
-    with listening(app) as server:
+    with listening(partial(served, store, runtime, DockerRuntime.digest)) as server:
         rig = Rig(server, runtime, store)
-        rig.seats = app.state.seats
+        rig.seats = server.app.state.seats
         yield rig
 
 

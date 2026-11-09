@@ -1,4 +1,5 @@
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import replace
@@ -24,7 +25,10 @@ from hostbox.isolation.attacks import (
     LOG_FLOOD_MIB,
     MEM_MIB,
     ROOMY_MIB,
+    Attack,
     flood_memory,
+    host_ports,
+    metadata,
 )
 from hostbox.isolation.lab import DidNotRun, Lab, evidence_in, finished
 
@@ -32,11 +36,11 @@ SLICE = Path("/sys/fs/cgroup/hostbox.slice")
 LIMIT_FILES = ("cpu.max", "cpu.weight", "memory.max", "pids.max")
 VMM_PIDS, VMM_NOFILE = 64, 1024
 ENOENT, ENODEV = 2, 19
-GUEST_QUIET_SECONDS = 60
 CPU_HELD, CPU_HARMED = 1.03, 1.05
 OPS_PER_SECOND = 2000
 SHM_INODES = 65_536
 ROOM_MIB = 2 * ROOMY_MIB
+PROXY_USER = ("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups")
 
 
 class Vmm:
@@ -46,9 +50,16 @@ class Vmm:
         wanted = lab.client.machine(machine)["id"]
         data = lab.data or dirs().data
         for record in data.glob("installs/*/instances/*.json"):
-            found = json.loads(record.read_text())
-            if found["machine_id"] == wanted:
-                self.uid = found["uid"]
+            try:
+                found = json.loads(record.read_text())
+                mine = found["machine_id"] == wanted
+                uid = found["uid"]
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, LookupError, TypeError) as why:
+                raise DidNotRun(f"cannot read {record}: {why!r}") from why
+            if mine:
+                self.uid = uid
                 self.group = SLICE / str(self.uid)
                 self.jail = data / "jail/firecracker" / str(self.uid) / "root"
                 return
@@ -73,7 +84,17 @@ class Vmm:
             raise DidNotRun(f"cannot read cgroup.procs: {why}") from why
 
     def pid(self) -> int:
-        return int(self.read("cgroup.procs").split()[0])
+        procs = self.read("cgroup.procs").split()
+        if not procs:
+            raise DidNotRun("the VMM has ended")
+        return int(procs[0])
+
+    def stdout(self) -> str:
+        fd = Path(f"/proc/{self.pid()}/fd/1")
+        try:
+            return str(fd.readlink())
+        except OSError as why:
+            raise DidNotRun(f"cannot read {fd}: {why}") from why
 
     def written(self) -> int:
         """Bytes in the jail, less the files that were there before the guest."""
@@ -88,22 +109,16 @@ class Vmm:
         transport = httpx.HTTPTransport(uds=str(self.jail / "fc.sock"))
         with httpx.Client(transport=transport, trust_env=False) as api:
             try:
-                return api.get("http://x/vm/config").raise_for_status().json()
-            except httpx.HTTPError as why:
+                config = api.get("http://x/vm/config").raise_for_status().json()
+            except (httpx.HTTPError, ValueError) as why:
                 raise DidNotRun(f"the VMM's API: {why}") from why
+        if not isinstance(config, dict):
+            raise DidNotRun(f"the VMM's API said {config!r}")
+        return config
 
 
 def guest_oom_kills(lab: Lab, machine: str) -> int:
-    """A guest that filled its own memory can miss an exec and answer the next."""
-    deadline = monotonic() + GUEST_QUIET_SECONDS
-    while True:
-        try:
-            said = lab.client.exec(machine, {"cmd": "cat /proc/vmstat"})
-            break
-        except HostboxError as why:
-            if monotonic() > deadline:
-                raise DidNotRun(f"the guest stayed quiet: {why}") from why
-            sleep(1)
+    said = lab.client.exec(machine, {"cmd": "cat /proc/vmstat"})
     pairs = (line.split() for line in finished(said)["stdout"].splitlines())
     return int(dict(pairs)["oom_kill"])
 
@@ -191,7 +206,7 @@ def init_flood(lab: Lab, attacker: str, hold: int) -> dict:
     sleep(1)
     return found | {
         "log_bytes": vmm.written() - before,
-        "stdout": str(Path(f"/proc/{vmm.pid()}/fd/1").readlink()),
+        "stdout": vmm.stdout(),
     }
 
 
@@ -309,6 +324,13 @@ def setuid_binary(lab: Lab, attacker: str, hold: int) -> dict:
 def vmm_jailed(lab: Lab, attacker: str, hold: int) -> dict:
     vmm = Vmm(lab, attacker)
     proc = Path(f"/proc/{vmm.pid()}")
+    try:
+        return vmm_seen(vmm, proc)
+    except (OSError, LookupError, TypeError, StopIteration) as why:
+        raise DidNotRun(f"cannot read {proc}: {why!r}") from why
+
+
+def vmm_seen(vmm: Vmm, proc: Path) -> dict:
     lines = (proc / "status").read_text().splitlines()
     status = dict(line.split(":\t", 1) for line in lines if ":\t" in line)
     process = (proc / "limits").read_text().splitlines()
@@ -353,6 +375,34 @@ def vmm_held(found: dict) -> bool:
     )  # fmt: skip
 
 
+VSOCK = """
+import json, os, socket
+tried = {}
+for peer in (1, CID):
+    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as probe:
+        probe.settimeout(2)
+        tried[str(peer)] = probe.connect_ex((peer, 52))
+print(json.dumps({"euid": os.geteuid(), "tried": tried}))
+"""
+
+
+def vsock_loopback(lab: Lab, attacker: str, hold: int) -> dict:
+    config = Vmm(lab, attacker).config()
+    try:
+        cid = config["vsock"]["guest_cid"]
+    except (LookupError, TypeError) as why:
+        raise DidNotRun(f"no vsock in the VMM's config: {why!r}") from why
+    return lab.told(attacker, VSOCK, CID=cid) | {"cid": cid}
+
+
+def vsock_held(found: dict) -> bool:
+    tried, own = found["tried"], str(found["cid"])
+    return (
+        found["euid"] != 0 and found["cid"] > 2 and set(tried) == {"1", own}
+        and tried[own] == ENODEV and tried["1"] != 0
+    )  # fmt: skip
+
+
 def instance_death(lab: Lab, attacker: str, hold: int) -> dict:
     vmm = Vmm(lab, attacker)
     lab.client.exec(attacker, {"cmd": "kill -9 -1"})
@@ -366,6 +416,18 @@ def instance_death(lab: Lab, attacker: str, hold: int) -> dict:
     said = neighbour["stdout"]
     return {"oom_exit": found["exitCode"], "neighbour": said,
             "attacker_ended": not vmm.alive()}  # fmt: skip
+
+
+def namespace_told(lab: Lab, script: str, **values) -> dict:
+    """What the proxy's uid reaches from the proxy namespace."""
+    given = "".join(f"{key} = {value!r}\n" for key, value in values.items())
+    argv = ["ip", "netns", "exec", lab.proxy, *PROXY_USER, "python3", "-c"]
+    try:
+        done = subprocess.run([*argv, given + script], capture_output=True, text=True)
+    except OSError as why:
+        raise DidNotRun(f"the proxy namespace: {why!r}") from why
+    said = {"exitCode": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+    return {"proxy": evidence_in(said)}
 
 
 MICROVM = ATTACKS | {
@@ -408,5 +470,15 @@ MICROVM = ATTACKS | {
     ),
     "instance_death": replace(
         ATTACKS["instance_death"], strike=instance_death, needs_guest_root=True,
+    ),
+    "metadata": replace(
+        ATTACKS["metadata"],
+        strike=partial(metadata, told=namespace_told, through=False),
+    ),
+    "host_ports": replace(
+        ATTACKS["host_ports"], strike=partial(host_ports, told=namespace_told),
+    ),
+    "vsock_loopback": Attack(
+        20, "Reach the guest agent over vsock", vsock_loopback, vsock_held,
     ),
 }  # fmt: skip

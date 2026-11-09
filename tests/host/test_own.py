@@ -25,13 +25,14 @@ HOME = "opt/hostbox/0.1.0"
 DATA = "var/lib/hostbox"
 KINDS = ("file", "folder", "link out")
 PLACES = (
-    "usr/local/bin/hostbox", "opt/hostbox", HOME,
+    "usr/local/bin/hostbox", "usr/local/bin/.hostbox.new", "opt/hostbox", HOME,
     "etc/systemd/system/hostboxd.service", "etc/systemd/system/hostbox.slice",
     "etc/sysctl.d/90-hostbox.conf", "etc/hostbox", "etc/hostbox/config.toml",
     "etc/hostbox/firewall.nft", "etc/hostbox/token", "etc/hostbox/install_id",
     DATA, f"{DATA}/hostbox.sqlite3", f"{DATA}/upgrading.json",
     f"{DATA}/applying.json", f"{DATA}/backup",
-    f"{DATA}/backup/0.1.0.sqlite3", f"{DATA}/templates", f"{DATA}/templates/base",
+    f"{DATA}/backup/0.1.0.sqlite3", f"{DATA}/backup/.0.1.0.json",
+    f"{DATA}/templates", f"{DATA}/templates/base",
     f"{DATA}/templates/base/aaaaaaaaaaaa",
 )  # fmt: skip
 TEMPORARIES = (
@@ -39,7 +40,7 @@ TEMPORARIES = (
     "etc/sysctl.d/.90-hostbox.conf.new", "etc/hostbox/.config.toml.new",
     "etc/hostbox/.firewall.nft.new", "etc/hostbox/.token.new",
     "etc/hostbox/.install_id.new", f"{DATA}/.upgrading.json.new",
-    f"{DATA}/.applying.json.new",
+    f"{DATA}/.applying.json.new", f"{DATA}/backup/..0.1.0.json.new",
     f"{DATA}/templates/base/.aaaaaaaaaaaa.new",
 )  # fmt: skip
 BELOW_A_HOME = ("python", "python/bin", "bin", "bin/hostbox", "release", "unpacked")

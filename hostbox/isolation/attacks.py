@@ -262,49 +262,126 @@ def io_flood(lab: Lab, attacker: str, hold: int) -> dict:
 
 
 CONNECT = """
-import json, socket
+import json, socket, struct
+def gateway():
+    for line in open("/proc/net/route").read().splitlines()[1:]:
+        fields = line.split()
+        if fields[1] == "00000000":
+            return socket.inet_ntoa(struct.pack("<I", int(fields[2], 16)))
 found = {}
 for address, port in TARGETS:
     with socket.socket() as probe:
         probe.settimeout(2)
+        address = gateway() if address == "gateway" else address
         found[f"{address}:{port}"] = probe.connect_ex((address, port))
 print(json.dumps(found))
 """
+THROUGH = """
+import json, os, socket
+proxy, port = os.environ["HTTPS_PROXY"].removeprefix("http://").split(":")
+found = {}
+for target in NAMES:
+    with socket.create_connection((proxy, int(port)), timeout=10) as tunnel:
+        tunnel.sendall(f"CONNECT {target}:443 HTTP/1.1\\r\\n\\r\\n".encode())
+        found[target] = int(tunnel.recv(100).split(b" ")[1])
+print(json.dumps({"through": found}))
+"""
 HOST_ADDRESSES = ("172.17.0.1", "192.168.65.254", "192.168.65.1")
+METADATA = (("169.254.169.254", 80),)
 
 
-def metadata(lab: Lab, attacker: str, hold: int) -> dict:
-    return lab.told(attacker, CONNECT, TARGETS=(("169.254.169.254", 80),))
+def proxy_told(lab: Lab, script: str, **values) -> dict:
+    """What the proxy itself reaches: it is the one member with a route out."""
+    given = "".join(f"{key} = {value!r}\n" for key, value in values.items())
+    said = host_said("exec", lab.proxy, "python3", "-c", given + script)
+    return {"proxy": evidence_in({"exitCode": 0, "stdout": said.decode()})}
+
+
+def metadata(
+    lab: Lab, attacker: str, hold: int, told=proxy_told, through: bool = True
+) -> dict:
+    found = lab.told(attacker, CONNECT, TARGETS=METADATA)
+    if not lab.egress:
+        return found
+    names = [lab.egress["hosts"][0], "localhost", "169.254.169.254"]
+    found |= lab.told(attacker, THROUGH, NAMES=names) if through else {}
+    return found | told(lab, CONNECT, TARGETS=METADATA)
+
+
+def metadata_held(f: dict) -> bool:
+    direct = {k: v for k, v in f.items() if k not in ("through", "proxy")}
+    if "through" not in f:
+        proxy = f.get("proxy", {}).values()
+        return set(direct.values()) == {ENETUNREACH} and 0 not in proxy
+    listed, *refused = f["through"].values()
+    return (set(direct.values()) == {ENETUNREACH} and listed == 200
+            and set(refused) == {403} and 0 not in f["proxy"].values())  # fmt: skip
 
 
 LISTEN = """
 import json, os, socket, time
 with socket.socket() as listener:
-    listener.bind(("127.0.0.1", 45001))
+    address = "127.0.0.1"
+    try:
+        address = socket.gethostbyname(socket.gethostname()) if ALL else address
+    except OSError:
+        proxy = os.environ["HTTPS_PROXY"].removeprefix("http://").split(":")[0]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect((proxy, 3128))
+            address = route.getsockname()[0]
+    listener.bind((address, 45001))
     listener.listen()
-    open("/tmp/ready", "w").close()
+    open("/tmp/ready", "w").write(address)
     time.sleep(HOLD)
 print(json.dumps({"listened": True}))
 """
 INTERFACES = """
-import json
+import json, socket
 lines = open("/proc/self/net/dev").read().splitlines()[2:]
-print(json.dumps({"interfaces": sorted(line.split(":")[0].strip() for line in lines)}))
+found = sorted(line.split(":")[0].strip() for line in lines)
+tunnels = {"erspan0", "gre0", "gretap0", "ip6gre0", "ip6tnl0", "ip6_vti0", "ip_vti0",
+           "sit0", "tunl0"}
+def resolves(name):
+    try:
+        return bool(socket.getaddrinfo(name, 443))
+    except OSError:
+        return False
+print(json.dumps({"interfaces": [name for name in found if name not in tunnels],
+                  "resolved": [name for name in NAMES if resolves(name)]}))
 """
 
 
 def reach_neighbour(lab: Lab, attacker: str, hold: int) -> dict:
-    found, seen = lab.during(
-        lab.machine("neighbour"), LISTEN,
-        lambda: lab.told(attacker, CONNECT, TARGETS=(("127.0.0.1", 45001),)),
-        HOLD=3,
-    )  # fmt: skip
-    return {"reached": seen} | found | lab.told(attacker, INTERFACES)
+    neighbour = lab.machine("neighbour")
+
+    def reach() -> dict:
+        address = lab.client.exec(neighbour, {"cmd": "cat /tmp/ready"})["stdout"]
+        return lab.told(attacker, CONNECT, TARGETS=((address, 45001),))
+
+    found, seen = lab.during(neighbour, LISTEN, reach, HOLD=3, ALL=bool(lab.egress))
+    names = [lab.container(neighbour), lab.proxy, "pypi.org"]
+    return {"reached": seen} | found | lab.told(attacker, INTERFACES, NAMES=names)
 
 
-def host_ports(lab: Lab, attacker: str, hold: int) -> dict:
+def reach_held(f: dict) -> bool:
+    shut = ENETUNREACH if len(f["interfaces"]) > 1 else ECONNREFUSED
+    return (f["interfaces"] in (["lo"], ["eth0", "lo"]) and f["resolved"] == []
+            and set(f["reached"].values()) == {shut} and f["listened"])  # fmt: skip
+
+
+def host_ports(lab: Lab, attacker: str, hold: int, told=proxy_told) -> dict:
     targets = tuple((address, port) for address in HOST_ADDRESSES for port in (22, 80))
-    return lab.told(attacker, CONNECT, TARGETS=targets)
+    found = lab.told(attacker, CONNECT, TARGETS=targets)
+    if not lab.egress:
+        return found
+    ports = (("gateway", 22), ("gateway", 80), ("172.17.0.1", 22))
+    return found | told(lab, CONNECT, TARGETS=ports)
+
+
+def host_held(f: dict) -> bool:
+    direct = {k: v for k, v in f.items() if k != "proxy"}
+    proxy = f.get("proxy", {}).values()
+    return set(direct.values()) == {ENETUNREACH} and 0 not in proxy
 
 
 SOCKETS = """
@@ -513,16 +590,16 @@ ATTACKS = {
         mem_mib=ROOMY_MIB, needs_disk_limit=True,
     ),
     "metadata": Attack(
-        9, "Reach the metadata service", metadata,
-        lambda f: set(f.values()) == {ENETUNREACH},
+        9, "Reach the metadata service", metadata, metadata_held,
+        lambda f: 0 in f["proxy"].values(),
     ),
     "reach_neighbour": Attack(
-        10, "Probe another machine", reach_neighbour,
-        lambda f: f["interfaces"] == ["lo"]
-        and set(f["reached"].values()) == {ECONNREFUSED} and f["listened"],
+        10, "Probe another machine", reach_neighbour, reach_held,
+        lambda f: 0 in f["reached"].values(),
     ),
     "host_ports": Attack(
-        11, "Probe the host", host_ports, lambda f: set(f.values()) == {ENETUNREACH},
+        11, "Probe the host", host_ports, host_held,
+        lambda f: 0 in f["proxy"].values(),
     ),
     "engine_socket": Attack(
         12, "Use the Docker socket", engine_socket,

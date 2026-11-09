@@ -42,7 +42,7 @@ def test_a_running_machine_meant_to_be_stopped_stops_without_waiting_to_idle():
     meant = replace(RUNNING, desired_state=DesiredState.STOPPED)
     assert decide(meant, START, QUIET) == (Kind.STOP, Why.API)
     assert decide(replace(meant, state=S.STARTING), START, QUIET) is None
-    assert decide(meant, START, Signals(active=True)) is None
+    assert decide(meant, START, Signals(active=Kind.START)) is None
 
 
 def test_activity_restarts_the_idle_period():
@@ -58,8 +58,18 @@ def test_an_unexpired_lease_holds_and_an_expired_one_counts_from_its_end():
 
 
 def test_an_active_operation_blocks_both_stops():
-    busy = Signals(active=True)
+    busy = Signals(active=Kind.START)
     assert decide(RUNNING, later(hours=9), busy) is None
+
+
+def test_an_egress_change_gives_way_to_every_stop_but_not_to_a_suspend():
+    changing = Signals(active=Kind.UPDATE_EGRESS)
+    assert decide(RUNNING, later(seconds=60), changing) == (Kind.STOP, Why.IDLE)
+    assert decide(RUNNING, later(minutes=480), changing) == (Kind.STOP, Why.MAX_RUN)
+    draining = Signals(active=Kind.UPDATE_EGRESS, draining=True)
+    assert decide(RUNNING, START, draining) == (Kind.STOP, Why.SHUTDOWN)
+    suspends = replace(RUNNING, idle_action=IdleAction.SUSPEND, max_run_minutes=-1)
+    assert decide(suspends, later(hours=1), changing) is None
 
 
 def test_maximum_runtime_stops_through_a_lease():
@@ -76,11 +86,11 @@ def test_minus_one_is_no_maximum_runtime():
 @pytest.mark.parametrize("state", set(S) - {S.DELETING, S.DELETED})
 def test_the_deadline_applies_in_every_state_with_something_left(state):
     due = replace(RUNNING, state=state, delete_at=later(hours=1))
-    assert decide(due, later(minutes=59), Signals(active=True)) != (
+    assert decide(due, later(minutes=59), Signals(active=Kind.START)) != (
         Kind.DELETE, Why.DELETE_AT,
     )  # fmt: skip
     wanted = (Kind.DELETE, Why.DELETE_AT)
-    assert decide(due, later(hours=1), Signals(active=True)) == wanted
+    assert decide(due, later(hours=1), Signals(active=Kind.START)) == wanted
 
 
 @pytest.mark.parametrize("state", [S.DELETING, S.DELETED])

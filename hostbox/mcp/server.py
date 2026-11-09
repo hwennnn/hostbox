@@ -1,6 +1,8 @@
 import json
 import logging
+import secrets
 import sys
+from base64 import b64decode
 from collections.abc import Iterable
 from contextlib import suppress
 from importlib.metadata import version
@@ -16,9 +18,17 @@ import httpx
 from hostbox.client.client import Client, HostboxError, made_here
 from hostbox.mcp.tools import Tool, for_scope, next_step, offered
 
-PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+MODERN = ("2026-07-28",)
+LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+PROTOCOLS = MODERN + LEGACY
 PARSE_ERROR, INVALID_REQUEST = -32700, -32600
 NO_METHOD, INVALID_PARAMS = -32601, -32602
+HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
+VERSION, CAPABILITIES, SERVER_INFO = (
+    f"io.modelcontextprotocol/{key}"
+    for key in ("protocolVersion", "clientCapabilities", "serverInfo")
+)
+NAMED = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
 DRAIN_SECONDS = 10
 
 
@@ -32,18 +42,31 @@ def outcome(client: Client, tools: dict[str, Tool], name: str, arguments: dict) 
         return tool_result(tools[name].run(client, arguments), False)
     except HostboxError as error:
         refused = error.error
-    except Exception as bug:
+    except Exception:
         logging.exception(name)
-        refused = made_here("internal", f"a bug in hostbox mcp: {bug!r}", False)
+        refused = made_here("internal", "a bug in hostbox mcp; see its log", False)
     return tool_result(refused | {"next": next_step(name, refused, tools)}, True)
 
 
-class Server:
-    """With no out, handle returns each answer and runs a tool before it returns."""
+def named(header: str | None) -> str | None:
+    """Mcp-Name as the client meant it, with its base64 form undone."""
+    if header is None or not (header.startswith("=?base64?") and header.endswith("?=")):
+        return header
+    try:
+        return b64decode(header[9:-2], validate=True).decode()
+    except ValueError:  # binascii.Error, a non-ASCII header, or bytes not UTF-8
+        return None
 
-    def __init__(self, client: Client, tools: dict, out: BinaryIO | None) -> None:
+
+class Server:
+    """With no out, handle returns each answer and runs a tool before it returns.
+    Mirrored is the HTTP request's headers, lowercased, and None on stdio."""
+
+    def __init__(self, client: Client, tools, out: BinaryIO | None, mirrored=None):
         self.client, self.tools, self.out = client, tools, out
+        self.mirrored, self.status, self.failing = mirrored, 200, 200
         self.writing = Lock()
+        self.info = {"name": "hostbox", "version": version("hostbox")}
 
     def send(self, id: object, **answer: object) -> dict:
         message = {"jsonrpc": "2.0", "id": id} | answer
@@ -53,21 +76,29 @@ class Server:
                 self.out.flush()
         return message
 
-    def refuse(self, id: object, code: int, message: str) -> dict:
-        return self.send(id, error={"code": code, "message": message})
+    def refuse(self, id, code: int, message: str, status=None, data=None) -> dict:
+        self.status = self.failing if status is None else status
+        error = {"code": code, "message": message}
+        return self.send(id, error=error | ({} if data is None else {"data": data}))
 
     def initialize(self, params: dict) -> dict:
         asked = params.get("protocolVersion")
         return {
-            "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
+            "protocolVersion": asked if asked in LEGACY else LEGACY[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hostbox", "version": version("hostbox")},
+            "serverInfo": self.info,
         }
+
+    def complete(self, result: dict) -> dict:
+        return result | {"resultType": "complete", "_meta": {SERVER_INFO: self.info}}
+
+    def discover(self, _: dict) -> dict:
+        return {"supportedVersions": list(PROTOCOLS), "capabilities": {"tools": {}}}
 
     def list_tools(self, _: dict) -> dict:
         return {"tools": [tool.listing() for tool in self.tools.values()]}
 
-    def call_tool(self, id: object, params: dict) -> dict | None:
+    def call_tool(self, id: object, params: dict, shape=dict) -> dict | None:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or name not in self.tools:
             return self.refuse(id, INVALID_PARAMS, f"no tool {name!r}")
@@ -76,7 +107,7 @@ class Server:
 
         def work() -> dict:
             answer = outcome(self.client, self.tools, name, arguments)
-            return self.send(id, result=answer)
+            return self.send(id, result=shape(answer))
 
         if self.out is None:
             return work()
@@ -90,10 +121,67 @@ class Server:
             return None
         id, method = message["id"], message.get("method")
         params = message.get("params", {})
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        said = meta.get(VERSION) if isinstance(meta, dict) else None
+        header = (self.mirrored or {}).get("mcp-protocol-version")
+        modern = header in MODERN or said is not None and said not in LEGACY
+        self.failing = 400 if modern else 200
         if not isinstance(method, str):
             return self.refuse(id, INVALID_REQUEST, "a request needs a method")
         if not isinstance(params, dict):
             return self.refuse(id, INVALID_PARAMS, "params must be an object")
+        if said is None and header in MODERN:
+            return self.missing(id, VERSION)
+        if modern:
+            return self.modern(id, method, params, said)
+        if header is not None and header not in PROTOCOLS:
+            return self.unsupported(id, header)
+        if said is not None and header is not None and header != said:
+            wrong = f"Header mismatch: MCP-Protocol-Version {header!r} is not {said!r}"
+            return self.refuse(id, HEADER_MISMATCH, wrong, 400)
+        return self.legacy(id, method, params)
+
+    def missing(self, id: object, key: str) -> dict:
+        return self.refuse(id, INVALID_PARAMS, f"no {key} in params._meta", 400)
+
+    def unsupported(self, id: object, asked: object) -> dict:
+        said = {"supported": list(PROTOCOLS), "requested": asked}
+        refusal = "Unsupported protocol version"
+        return self.refuse(id, UNSUPPORTED_VERSION, refusal, 400, said)
+
+    def mismatch(self, method: str, params: dict, said: str) -> str | None:
+        """What in the HTTP headers disagrees with the body, if anything does."""
+        if self.mirrored is None:
+            return None
+        sent = {"MCP-Protocol-Version": said, "Mcp-Method": method}
+        if method in NAMED:
+            sent["Mcp-Name"] = params.get(NAMED[method])
+        for header, body in sent.items():
+            value = self.mirrored.get(header.lower())
+            value = named(value) if header == "Mcp-Name" else value
+            if value is None or value != body:
+                return f"Header mismatch: {header} {value!r} is not the body's {body!r}"
+        return None
+
+    def modern(self, id: object, method: str, params: dict, said) -> dict | None:
+        """A request of 2026-07-28: stateless, its version and capabilities in _meta."""
+        wrong = self.mismatch(method, params, said)
+        if wrong is not None:
+            return self.refuse(id, HEADER_MISMATCH, wrong, 400)
+        if said not in MODERN:
+            return self.unsupported(id, said)
+        if not isinstance(params["_meta"].get(CAPABILITIES), dict):
+            return self.missing(id, CAPABILITIES)
+        if method == "tools/call":
+            return self.call_tool(id, params, self.complete)
+        methods = {"server/discover": self.discover, "tools/list": self.list_tools}
+        if method not in methods:
+            return self.refuse(id, NO_METHOD, f"no method {method} in {said}", 404)
+        result = methods[method](params) | {"ttlMs": 0, "cacheScope": "private"}
+        return self.send(id, result=self.complete(result))
+
+    def legacy(self, id: object, method: str, params: dict) -> dict | None:
+        """A request of a revision that begins with initialize, as it says."""
         if method == "tools/call":
             return self.call_tool(id, params)
         methods = {
@@ -144,24 +232,59 @@ class Leaving(httpcore.SyncBackend):
 
 def remote(
     url: str, token: str, headers: dict, scope: str, machine: str | None,
-    body: bytes, leaves,
-):  # fmt: skip
+    mirrored: dict, body: bytes, leaves,
+) -> tuple[dict | None, int]:  # fmt: skip
     """One POST at /mcp, run on the caller's own token through hostboxd's routes, with
-    headers on each. What it adds to leaves ends the tool's requests in flight."""
+    headers on each, and mirrored the request's MCP headers. What it adds to leaves
+    ends the tool's requests in flight. It returns the answer and its HTTP status."""
     leaving, sent = Leaving(), httpx.HTTPTransport()
     sent._pool = httpcore.ConnectionPool(network_backend=leaving)
     leaves.add(leaving.leave)
     client = Client(url, token, sent, headers)
-    server = Server(client, for_scope(scope, machine), None)
+    server = Server(client, for_scope(scope, machine), None, mirrored)
     try:
-        return server.handle(json.loads(body))
+        answer = server.handle(json.loads(body))
     except ValueError:
-        return server.refuse(None, PARSE_ERROR, "the body was not JSON")
+        answer = server.refuse(None, PARSE_ERROR, "the body was not JSON")
     finally:
         client.close()
+    unread = answer is not None and "error" in answer and answer["id"] is None
+    return answer, 400 if unread else server.status
+
+
+WIDER = (
+    "this token reaches more than machine {0}, so hostbox mcp --machine will not "
+    "hold it; run `hostbox connect --machine {0}` to save a token for {0} alone"
+)
+
+
+def confine(client: Client, machine: str) -> None:
+    """Hold only a token of scope machine on this machine, or refuse to start."""
+    if (client.token or "").startswith("hbo_"):
+        asked = {"scope": "machine", "machineId": machine}
+        name = f"mcp-{secrets.token_hex(5)}"
+        client.use(client.create_token({"name": name} | asked)["token"])
+        return
+    said = made_here("permission_denied", WIDER.format(machine), False)
+    refusal = HostboxError(said, 403)
+    try:
+        client.request("GET", "/v1/machines", params={"limit": 1})
+    except HostboxError as error:
+        if error.code != "permission_denied":
+            raise
+    else:
+        raise refusal
+    try:
+        client.machine(machine)
+    except HostboxError as error:
+        if error.code != "not_found":
+            raise
+        raise refusal from None
 
 
 def run(client: Client, args) -> int:
     tools = offered(args.machine, args.admin)
+    if args.machine is not None:
+        confine(client, args.machine)
     Server(client, tools, sys.stdout.buffer).serve(sys.stdin.buffer)
     return 0

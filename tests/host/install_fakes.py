@@ -13,7 +13,7 @@ FACTS = HostFacts(
     cgroup_controllers=frozenset({"memory", "pids", "cpu", "cpuset", "io"}),
     distribution="ubuntu 24.04", docker_version="29.1.0", tailscale_running=False,
     port_holder="", install_id="", metadata_reachable=False, containers=(),
-    memory_users=(), docker_denied=False, quota_mount=True,
+    memory_users=(), docker_denied=False, quota_mount=True, data_mounted=True,
 )  # fmt: skip
 READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version",
@@ -45,6 +45,10 @@ class Machine:
             raise Failed("no such user")
         elif argv[0] == "useradd":
             self.users.add(argv[-1])
+        elif argv[0] == "fallocate":
+            os.truncate(argv[-1], int(argv[2][:-1]) * 2**30)
+        elif said == "systemctl enable --now hostbox-pool.service":
+            mount(self.root)
         elif argv[0] == "usermod":
             self.add_subordinate(argv)
         elif said.startswith("docker load"):
@@ -74,6 +78,24 @@ class Machine:
         return [call for call in self.calls if not reads(call)]
 
 
+def mount(root):
+    """The pool's unit mounts the pool, and what is inside it shows at the folder."""
+    data, inside = root / "var/lib/hostbox", root / "inside-the-pool"
+    if inside.is_dir():
+        data.rmdir()
+        inside.rename(data)
+    info = root / "proc/self/mountinfo"
+    info.parent.mkdir(parents=True, exist_ok=True)
+    info.write_text("36 25 7:0 / /var/lib/hostbox rw - xfs /dev/loop0 rw,prjquota\n")
+
+
+def unmount(root):
+    data = root / "var/lib/hostbox"
+    data.rename(root / "inside-the-pool")
+    data.mkdir(mode=0o700)
+    (root / "proc/self/mountinfo").unlink(missing_ok=True)
+
+
 def release_at(folder, version="0.1.0", image="aaaaaaaaaaaa", body=b"image"):
     (folder / "templates").mkdir(parents=True)
     (folder / "python").mkdir()
@@ -96,7 +118,9 @@ def tree(root):
     found = {}
     for path in sorted(root.rglob("*")):
         if path.is_file() and not path.is_symlink():
-            found[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+            sparse = path.stat().st_size > 2**20
+            body = path.stat().st_size if sparse else path.read_bytes()
+            found[path] = (body, path.stat().st_mtime_ns)
         elif path.is_symlink():
             found[path] = path.readlink()
     return found

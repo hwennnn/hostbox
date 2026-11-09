@@ -20,6 +20,7 @@ from hostbox.domain import lifecycle
 from hostbox.domain import types as t
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.errors import HttpErrorCode as Http
+from hostbox.runtime.base import PROXY_NAMES
 
 HOME = "/data/home"
 PATH_CAP = 4096
@@ -43,6 +44,8 @@ def outside(low: int, high: int) -> AfterValidator:
 
 def guest_names(env: dict[str, str]) -> dict[str, str]:
     for name in env:
+        if name in PROXY_NAMES:
+            raise ValueError(f"{name} is set by hostbox: the proxy is the one way out")
         if name in RESERVED_ENV or name.startswith(RESERVED_PREFIXES):
             raise ValueError(f"{name} is reserved")
     return env
@@ -76,6 +79,9 @@ EnvName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 GuestText = Annotated[str, AfterValidator(no_nul)]
 Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Name = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+Hostname = Annotated[
+    str, Field(max_length=253, pattern=r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+]
 Ref = Annotated[str, Field(min_length=1)]
 Env = Annotated[dict[EnvName, str], Field(max_length=64), AfterValidator(guest_names)]
 Metadata = Annotated[
@@ -103,7 +109,7 @@ class Body(BaseModel):
 
 class Egress(Body):
     mode: Literal["none", "allowlist"] = "none"
-    hosts: list[str] = Field([], max_length=64)
+    hosts: list[Hostname] = Field([], max_length=64)
 
 
 class Settings(Body):
@@ -116,10 +122,6 @@ class Settings(Body):
     egress: Egress | None = None
     secrets: list[str] | None = None
     metadata: Metadata | None = None
-
-    def reserved(self) -> dict[str, object]:
-        egress = self.egress and (self.egress.mode != "none" or self.egress.hosts)
-        return {"egress": egress, "secrets": self.secrets}
 
 
 class Patch(Settings):
@@ -143,12 +145,23 @@ class SaveSnapshot(Body):
     name: Name
 
 
+class Fork(Body):
+    name: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,60}$")]
+    count: int = Field(1, ge=1, le=5)
+
+
 class Stop(Body):
     timeoutSeconds: int = Field(10, ge=0, le=600)
 
 
 class Pair(Body):
     code: str
+    machineId: Ref | None = None
+
+
+class Session(Body):
+    code: str | None = None
+    token: str | None = None
 
 
 class NewToken(Body):
@@ -268,13 +281,15 @@ def capabilities(caps: Capabilities) -> dict[str, bool]:
     return {
         "suspend": caps.suspend, "liveSnapshot": caps.live_snapshot,
         "diskLimit": caps.disk_limit, "rootInGuest": caps.root_in_guest,
+        "copyOnWrite": caps.copy_on_write,
     }  # fmt: skip
 
 
 def template(x: t.Template) -> dict[str, object]:
     return {
         "id": x.id, "version": x.version, "digest": x.digest, "desktop": x.desktop,
-        "minMemMiB": x.min_mem_mib, "built": True,
+        "minMemMiB": x.min_mem_mib, "egressHosts": list(x.egress_hosts),
+        "built": True,
     }  # fmt: skip
 
 

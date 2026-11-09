@@ -1,0 +1,6 @@
+# The project's release keys, in OpenSSH allowed_signers form. hostbox host
+# upgrade checks SHA256SUMS.sig beside a release tarball against them and against
+# /etc/hostbox/allowed_signers, for the principal and namespace hostbox-release.
+# A key committed here ships in every release; a key only for this host goes in
+# /etc/hostbox/allowed_signers, which no upgrade replaces. One line per key:
+# hostbox-release namespaces="hostbox-release" ssh-ed25519 AAAA... owner

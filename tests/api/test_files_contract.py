@@ -46,7 +46,7 @@ def opened(on, path, length):
     split = urlsplit(on.rig.client.url)
     sent = socket.create_connection((split.hostname, split.port))
     head = (
-        f"PUT {on.base}?path={quote(path)} HTTP/1.1\r\nHost: 127.0.0.1:8817\r\n"
+        f"PUT {on.base}?path={quote(path)} HTTP/1.1\r\nHost: {split.netloc}\r\n"
         f"Authorization: Bearer hbo_t\r\nContent-Length: {length}\r\n\r\n"
     )
     sent.sendall(head.encode())

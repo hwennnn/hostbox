@@ -9,7 +9,14 @@ from hypothesis import settings, stateful
 from hypothesis import strategies as st
 
 from hostbox.domain.capabilities import Capabilities
-from hostbox.domain.lifecycle import Observed, granted, next_step, request, withdraw
+from hostbox.domain.lifecycle import (
+    HOLD_STILL,
+    Observed,
+    granted,
+    next_step,
+    request,
+    withdraw,
+)
 from hostbox.domain.lifecycle import StepKind as K
 from hostbox.domain.types import TRANSITIONAL_STATES, DesiredState, Machine
 from hostbox.domain.types import MachineState as S
@@ -115,7 +122,7 @@ class Walk(stateful.RuleBasedStateMachine):
             }.get(kind, lambda: None)()
 
     @stateful.rule(
-        name=NAMES, kind=st.sampled_from(sorted(set(T) - {T.SNAPSHOT})),
+        name=NAMES, kind=st.sampled_from(sorted(set(T) - set(HOLD_STILL))),
         steps=st.integers(0, 3), lands=st.booleans(),
         stops_after=st.sampled_from(["load", "removal", None]),
         gave_up=st.sampled_from([False, False, False, True]),
@@ -192,7 +199,7 @@ def test_every_model_action_has_a_step():
     body = MODEL.split("\nNext ==")[1].split("\nSpec ==")[0]
     actions = set(re.findall(r"\\/ (\w+)", body)) - OUTSIDE_THE_REDUCER
     requests = {action for action in actions if action.startswith("Req")}
-    assert {T(action[3:].lower()) for action in requests} == set(T) - {T.SNAPSHOT}
+    assert {T(action[3:].lower()) for action in requests} == set(T) - set(HOLD_STILL)
     snake = {re.sub(r"(?<!^)([A-Z])", r"_\1", a).lower() for a in actions - requests}
     assert snake - {"unpause"} == set(K) | {"withdraw"}
     stateful.run_state_machine_as_test(Walk, settings=settings(CI, max_examples=300))

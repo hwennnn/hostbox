@@ -19,6 +19,7 @@ KEPT = timedelta(hours=24)
 class Sample:
     at: datetime
     stats: base.Stats
+    run: datetime | None
 
 
 class Sampler:
@@ -34,7 +35,7 @@ class Sampler:
         self._now = now
         self.samples: dict[t.MachineId, deque[Sample]] = {}
 
-    async def _read(self, machine: t.Machine) -> tuple[t.MachineId, base.Stats] | None:
+    async def _read(self, machine: t.Machine) -> tuple[t.Machine, base.Stats] | None:
         try:
             stats = await self._runtime.stats(machine.instance_id)
         except base.RuntimeUnavailable as why:
@@ -43,7 +44,7 @@ class Sampler:
         if stats.disk_used_bytes is None:
             used = self._reconciler.disk_use.get(machine.id)
             stats = replace(stats, disk_used_bytes=used)
-        return machine.id, stats
+        return machine, stats
 
     async def tick(self) -> None:
         with self._store.transaction() as tx:
@@ -55,8 +56,9 @@ class Sampler:
             gauge.clear()
         for id, used in self._reconciler.disk_use.items():
             metrics.disk_used.labels(id).set(used)
-        for id, stats in filter(None, read):
-            self.samples.setdefault(id, deque()).append(Sample(now, stats))
+        for machine, stats in filter(None, read):
+            id, run = machine.id, machine.run_started_at
+            self.samples.setdefault(id, deque()).append(Sample(now, stats, run))
             metrics.instance_mem.labels(id).set(stats.mem_bytes)
             metrics.instance_cpu.labels(id).set(stats.cpu_seconds)
             if stats.disk_used_bytes is not None:

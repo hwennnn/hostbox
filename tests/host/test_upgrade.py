@@ -1,18 +1,28 @@
+import json
+import os
 import shutil
 import sqlite3
+import tarfile
 import tomllib
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from install_fakes import FACTS, release_at, spoil_opt, tree
+from test_signed import keypair, sign, signers_for
 
 from hostbox.cli.main import main
 from hostbox.host import install as host
-from hostbox.host.box import Failed
+from hostbox.host import own, signed
+from hostbox.host.box import Failed, temporary
 from hostbox.host.install import Options
+from hostbox.host.own import HOST_SIGNERS, SETTINGS
 from hostbox.host.plan import Refused
+from hostbox.host.release import sha256
 from hostbox.host.uids import ROW
+from hostbox.host.units import MARK
 from hostbox.lock import hold
 from hostbox.store.store import SCHEMA_VERSION, Store
 
@@ -194,13 +204,21 @@ def direct_upgrade(monkeypatch, box, facts):
     return children
 
 
+def packed(release):
+    tarball = release.folder.with_name(f"hostbox-{release.version}.tar.gz")
+    with tarfile.open(tarball, "w:gz") as archive:
+        archive.add(release.folder, arcname=tarball.name.removesuffix(".tar.gz"))
+    return tarball, sha256(tarball)
+
+
 def test_a_direct_upgrade_probes_before_it_unpacks(
     box, machine, installed, newer, monkeypatch, capsys
 ):
     bad = replace(FACTS, cgroup_controllers=frozenset())
     children = direct_upgrade(monkeypatch, box, bad)
+    tarball, digest = packed(newer)
     before, machine.calls = tree(machine.root), []
-    assert main(["host", "upgrade", "--from", str(newer.folder)]) == 1
+    assert main(["host", "upgrade", "--from", str(tarball), "--sha256", digest]) == 1
     assert "cgroup v2" in capsys.readouterr().err
     assert tree(machine.root) == before
     assert machine.calls == [] and children == []
@@ -210,9 +228,49 @@ def test_a_direct_upgrade_hands_over_after_the_checks(
     box, machine, installed, newer, monkeypatch
 ):
     children = direct_upgrade(monkeypatch, box, FACTS)
-    assert main(["host", "upgrade", "--from", str(newer.folder)]) == 0
+    tarball, digest = packed(newer)
+    assert main(["host", "upgrade", "--from", str(tarball), "--sha256", digest]) == 0
     assert (machine.root / "opt/hostbox/0.2.0/unpacked").exists()
-    assert children[0][1:3] == ("host", "upgrade")
+    assert children[0][1:] == ("host", "upgrade", "--from", ANY, "--sha256", digest)
+    assert children[0][4] != tarball and children[0][4].name == tarball.name
+
+
+@pytest.mark.parametrize("given", [[], ["--sha256", "0" * 64]])
+def test_an_unverified_upgrade_changes_nothing_and_says_why(
+    box, machine, installed, newer, monkeypatch, capsys, given
+):
+    children = direct_upgrade(monkeypatch, box, FACTS)
+    tarball, _ = packed(newer)
+    before, machine.calls = tree(machine.root), []
+    assert main(["host", "upgrade", "--from", str(tarball), *given]) == 1
+    assert ("no release key" if not given else "--sha256") in capsys.readouterr().err
+    assert tree(machine.root) == before
+    assert machine.calls == [] and children == []
+
+
+def test_the_owners_signers_file_is_not_foreign(box, installed, newer):
+    box.at(HOST_SIGNERS).write_text("# the owner's keys\n")
+    host.check_upgrade(box, newer, FACTS, Options())
+    host.upgrade(box, newer, FACTS)
+    assert box.at(HOST_SIGNERS).read_text() == "# the owner's keys\n"
+
+
+@pytest.mark.install
+def test_a_key_in_the_host_file_outlives_an_upgrade(
+    box, machine, installed, newer, monkeypatch, tmp_path
+):
+    children = direct_upgrade(monkeypatch, box, FACTS)
+    monkeypatch.setattr(signed, "OWNER", os.getuid())
+    key = keypair(tmp_path)
+    Path(shutil.copy(signers_for(tmp_path, key), box.at(HOST_SIGNERS))).chmod(0o644)
+    tarball, digest = packed(newer)
+    tarball.with_name("SHA256SUMS").write_text(f"{digest}  {tarball.name}\n")
+    sign(key, tarball.with_name("SHA256SUMS"))
+    for running in ("0.1.0", "0.2.0"):
+        packaged = shutil.copy(signed.SIGNERS, tmp_path / running)
+        monkeypatch.setattr(signed, "SIGNERS", Path(packaged))
+        assert main(["host", "upgrade", "--from", str(tarball)]) == 0
+    assert [child[4].name for child in children] == [tarball.name] * 2
 
 
 def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
@@ -266,6 +324,258 @@ def test_rollback_restores_the_backup(box, machine, installed, newer):
     assert machine.running
 
 
+SERVICE_FILE = "etc/systemd/system/hostboxd.service"
+BACKUP = "var/lib/hostbox/backup/0.1.0.sqlite3"
+TABLES = "SELECT name, sql FROM sqlite_master ORDER BY name"
+
+
+@pytest.fixture
+def stricter(monkeypatch):
+    """The new version ships a stricter unit than the one installed."""
+    render = host.render_units
+
+    def rendering(*args, **kwargs):
+        files = render(*args, **kwargs)
+        unit = "/" + SERVICE_FILE
+        return files | {unit: files[unit] + "ProtectHostname=yes\n"}
+
+    monkeypatch.setattr("hostbox.host.install.render_units", rendering)
+
+
+# The rows of the version a rollback returns to. A path no row matches goes unchecked.
+PREVIOUS_ROWS = {
+    own.LINK, own.SERVICE, own.SLICE, own.SYSCTL, own.POOL_UNIT, own.POOL_IMAGE,
+    own.CONFIG_DIR, own.CONFIG, own.FIREWALL_PATH, own.TOKEN, own.INSTALL_ID,
+    own.DATA, own.UPGRADING, own.APPLYING, own.DATABASE, f"{own.DATABASE}-*",
+    own.BACKUPS, f"{own.BACKUPS}/[!.]*", own.TEMPLATES, f"{own.TEMPLATES}/*",
+    f"{own.TEMPLATES}/*/*",
+    *(str(temporary(Path(path))) for path in (
+        *SETTINGS, own.TOKEN, own.INSTALL_ID, own.UPGRADING, own.APPLYING,
+        f"{own.TEMPLATES}/*/*", own.POOL_UNIT, own.POOL_IMAGE,
+    )),
+}  # fmt: skip
+
+
+def previous_rows():
+    previous = tuple(row for row in own.PROOFS if row[0] in PREVIOUS_ROWS)
+    assert {row for row, _ in previous} == PREVIOUS_ROWS
+    return previous
+
+
+def check_as_the_previous_version(box):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(own, "PROOFS", previous_rows())
+        own.check_host(box)
+
+
+def test_the_previous_version_accepts_what_its_install_leaves(box, installed):
+    check_as_the_previous_version(box)
+
+
+def previous_rollback(box):
+    """The previous version's rollback, which a retry runs once the link names it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(own, "PROOFS", previous_rows())
+        own.check_places(box)
+        moving = host.unfinished(box)
+        previous = moving["from"] if moving else host.earlier_version(box)
+        backup = box.at(own.BACKUPS) / f"{previous}.sqlite3"
+        database = box.at(own.DATABASE)
+        host.stop_hostboxd(box)
+        host.point_link(box, previous)
+        fresh = own.spare(database)
+        shutil.copy(backup, fresh)
+        fresh.replace(database)
+        for suffix in ("-wal", "-shm"):
+            own.remove(box, f"{own.DATABASE}{suffix}")
+        own.remove(box, own.UPGRADING)
+        box.run(("systemctl", "start", "hostboxd"))
+        box.ready()
+        return previous
+
+
+def by_the_link(box):
+    return previous_rollback if version(box) == "0.1.0" else host.rollback
+
+
+def rolled_back(box, machine, shipped, rollback=host.rollback):
+    assert rollback(box) == "0.1.0" and version(box) == "0.1.0"
+    check_as_the_previous_version(box)
+    assert (machine.root / SERVICE_FILE).read_text() == shipped
+    database = machine.root / "var/lib/hostbox/hostbox.sqlite3"
+    assert schema(database) == SCHEMA_VERSION and machine.running
+    assert rows(database, TABLES) == rows(machine.root / BACKUP, TABLES)
+    for left in ("applying.json", "upgrading.json"):
+        assert not (machine.root / "var/lib/hostbox" / left).exists()
+
+
+def back_on_the_old_unit(box, machine, shipped):
+    machine.calls = []
+    rolled_back(box, machine, shipped)
+    said = [" ".join(call) for call in machine.calls]
+    assert said.index("systemctl daemon-reload") < said.index(
+        "systemctl enable --now hostboxd"
+    )
+
+
+def test_rollback_writes_the_unit_the_old_version_shipped(
+    box, machine, installed, newer, stricter
+):
+    shipped = (machine.root / SERVICE_FILE).read_text()
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert "ProtectHostname" in (machine.root / SERVICE_FILE).read_text()
+    back_on_the_old_unit(box, machine, shipped)
+
+
+def test_rollback_of_an_interrupted_upgrade_writes_the_old_unit(
+    box, machine, installed, newer, stricter
+):
+    shipped = (machine.root / SERVICE_FILE).read_text()
+    with pytest.raises(Failed, match="--rollback"):
+        host.upgrade(
+            replace(box, ready=hostboxd_never_answers), newer, FACTS, NEW_SCHEMA, GOOD
+        )
+    back_on_the_old_unit(box, machine, shipped)
+
+
+SAVED = "var/lib/hostbox/backup/.0.1.0.json"
+
+
+def test_a_backup_without_saved_files_leaves_the_files(
+    box, machine, installed, newer, stricter
+):
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    (machine.root / SAVED).unlink()
+    rolled_back(box, machine, (machine.root / SERVICE_FILE).read_text())
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda saved: saved | {"/etc/passwd": f"{MARK}\n"},
+        lambda saved: saved | {"/" + SERVICE_FILE: "[Unit]\n"},
+        lambda saved: {k: v for k, v in saved.items() if k != "/" + SERVICE_FILE},
+    ],
+    ids=["foreign path", "no mark", "a file left out"],
+)
+def test_a_rollback_refuses_saved_files_hostbox_did_not_write(
+    box, machine, installed, newer, edit
+):
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    saved = json.loads((machine.root / SAVED).read_text())
+    (machine.root / SAVED).write_text(json.dumps(edit(saved)))
+    machine.calls = []
+    with pytest.raises(Refused, match=r"\.0\.1\.0\.json"):
+        host.rollback(box)
+    assert machine.calls == [] and version(box) == "0.2.0"
+    no_copy_left(machine)
+
+
+@pytest.mark.parametrize("path", SETTINGS)
+def test_an_upgrade_refuses_a_missing_generated_file_before_it_changes_anything(
+    box, machine, installed, newer, release, request, path
+):
+    shipped = (machine.root / SERVICE_FILE).read_text()
+    (machine.root / path.lstrip("/")).unlink()
+    machine.calls = []
+    with pytest.raises(Refused, match=f"{path}.*hostbox host install"):
+        host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert machine.calls == [] and version(box) == "0.1.0"
+    assert not (machine.root / "var/lib/hostbox/backup").exists()
+    host.install(box, release, FACTS)
+    request.getfixturevalue("stricter")
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    back_on_the_old_unit(box, machine, shipped)
+
+
+def test_rollback_writes_back_the_pool_unit_the_old_version_wrote(
+    box, machine, release, newer, monkeypatch
+):
+    host.install(box, release, replace(FACTS, quota_mount=False, data_mounted=False))
+    unit = machine.root / own.POOL_UNIT.lstrip("/")
+    shipped = unit.read_text()
+    monkeypatch.setattr("hostbox.host.disk.UNIT", shipped + "# newer\n")
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert unit.read_text() != shipped
+    assert host.rollback(box) == "0.1.0" and unit.read_text() == shipped
+
+
+def no_copy_left(machine):
+    assert not list((machine.root / "var/lib/hostbox").glob(".hostbox.sqlite3.*"))
+
+
+class Interrupted(BaseException):
+    pass
+
+
+@pytest.fixture(params=["finished", "stopped"])
+def upgraded(request, box, machine, installed, newer, stricter):
+    shipped = (machine.root / SERVICE_FILE).read_text()
+    if request.param == "finished":
+        host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    else:
+        with pytest.raises(Failed, match="--rollback"):
+            stopping = replace(box, ready=hostboxd_never_answers)
+            host.upgrade(stopping, newer, FACTS, NEW_SCHEMA, GOOD)
+    for name in SETTINGS:
+        with box.at(name).open("a") as file:
+            file.write("# changed\n")
+    return shipped
+
+
+# A rollback of a stopped upgrade finds the record, so it writes one file fewer.
+ROLLBACK_WRITES = [("finished", n) for n in range(1, 10)] + [
+    ("stopped", n) for n in range(1, 9)
+]
+ROLLBACK_STEPS = ("systemctl stop", "systemctl daemon-reload", "systemctl set-prop",
+                  "sysctl -p", "systemctl enable", "ready")  # fmt: skip
+
+
+@pytest.mark.parametrize(("upgraded", "n"), ROLLBACK_WRITES, indirect=["upgraded"])
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_rollback_interrupted_in_a_write_resumes(
+    box, machine, upgraded, monkeypatch, n, landed
+):
+    real, count = Path.replace, iter(range(n - 1, -1, -1))
+
+    def replacing(path, target):
+        if next(count) != 0:
+            return real(path, target)
+        if landed:
+            real(path, target)
+        raise Interrupted(path)
+
+    with monkeypatch.context() as patch, pytest.raises(Interrupted):
+        patch.setattr(Path, "replace", replacing)
+        host.rollback(box)
+    no_copy_left(machine)
+    rolled_back(box, machine, upgraded, by_the_link(box))
+
+
+@pytest.mark.parametrize("step", ROLLBACK_STEPS)
+def test_a_rollback_interrupted_at_a_step_resumes(box, machine, upgraded, step):
+    def run(argv):
+        if " ".join(map(str, argv)).startswith(step):
+            raise Interrupted(step)
+        return box.run(argv)
+
+    with pytest.raises(Interrupted):
+        host.rollback(replace(box, run=run, ready=lambda: run(("ready",))))
+    no_copy_left(machine)
+    rolled_back(box, machine, upgraded, by_the_link(box))
+
+
+def test_a_rollback_stopped_before_the_files_finishes_through_the_old_version(
+    box, machine, upgraded, newer, monkeypatch
+):
+    with monkeypatch.context() as patch, pytest.raises(Interrupted):
+        patch.setattr(host, "lay_down", lambda *_: (_ for _ in ()).throw(Interrupted()))
+        host.rollback(box)
+    rolled_back(box, machine, upgraded, by_the_link(box))
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert version(box) == "0.2.0"
+
+
 def test_an_upgrade_never_makes_a_database_that_was_not_there(
     box, machine, installed, newer
 ):
@@ -275,17 +585,13 @@ def test_an_upgrade_never_makes_a_database_that_was_not_there(
     assert not installed.exists() and machine.running
 
 
-def test_a_home_unpacked_before_the_mark_is_still_ours(
-    box, machine, installed, newer
-):
+def test_a_home_unpacked_before_the_mark_is_still_ours(box, machine, installed, newer):
     (machine.root / "opt/hostbox/0.1.0/made-by-hostbox").unlink()
     host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
     assert version(box) == "0.2.0"
 
 
-def test_an_upgrade_refuses_what_it_did_not_make_in_opt(
-    box, machine, installed, newer
-):
+def test_an_upgrade_refuses_what_it_did_not_make_in_opt(box, machine, installed, newer):
     stray = machine.root / "opt/hostbox/backup"
     stray.mkdir()
     (stray / "theirs").write_text("theirs")

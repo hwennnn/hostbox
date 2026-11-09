@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -70,13 +70,21 @@ async def main():
     body = {"argv": argv, "user": "agent", "timeout_seconds": 5}
     writer.write(wire.frame(wire.EXEC, json.dumps(body).encode()))
     assert b"\\x12\\0\\0\\0\\x03\\x07\\0\\0" in await reader.read()
+    reader, writer = await vsock()
+    body["argv"] = ["sh", "-c", "ls -l /proc/$$/fd"]
+    writer.write(wire.frame(wire.EXEC, json.dumps(body).encode()))
+    fds = await reader.read()
+    assert b"pipe:" in fds and b"socket:" not in fds, fds
     await asyncio.sleep(0.6)
     stats = [open(path).read() for path in glob.glob("/proc/[0-9]*/stat")]
     assert not [stat for stat in stats if ") Z " in stat], stats
     [server] = servers()
     os.kill(server, signal.SIGKILL)
-    await asyncio.sleep(0.1)
-    await wire.stats(await vsock())
+    while os.path.exists(f"/proc/{server}"):
+        await asyncio.sleep(0.01)
+    agent = socket.socket(socket.AF_VSOCK)
+    agent.connect((1, 52))
+    await wire.stats(await asyncio.open_connection(sock=agent))
     assert servers() not in ([], [server])
     print("guest ok")
 
@@ -273,7 +281,8 @@ async def test_a_background_writer_does_not_hold_the_exit_back(agent):
     last = {}
     while (frame := await wire.read_frame(reader))[0] != wire.EXIT:
         last[frame[0]] = frame[1]
-    os.kill(int(last[wire.STDERR]), 9)
+    with suppress(ProcessLookupError):  # the session's end may have reaped it
+        os.kill(int(last[wire.STDERR]), 9)
     assert wire.parse_exit(frame[1]).exit_code == 3
 
 

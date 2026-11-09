@@ -6,8 +6,8 @@ ROOT = Path(__file__).parents[2]
 SPEC = ROOT / "docs/spec/isolation.md"
 ATTACKS = Path(__file__).with_name("test_attacks.py")
 NETWORK_ROWS = {9, 10, 11}
-EGRESS_BUILT = False
-MICROVM_EGRESS_BUILT = False
+EGRESS_BUILT = True
+MICROVM_EGRESS_BUILT = True
 NAME = re.compile(r"`((?:[\w/.-]+\.py)?(?:::)?(test_\w+))`")
 
 
@@ -53,7 +53,7 @@ def has_test(reference: str, local: dict[str, set[str]]) -> bool:
 
 
 def problems(
-    spec: str, source: str, egress=EGRESS_BUILT, microvm_egress=MICROVM_EGRESS_BUILT
+    spec: str, source: str, egress=False, microvm_egress=False
 ) -> list[str]:
     local, found, named = defined(source), [], set()
     table, limits = rows(spec), microvm_limits(spec)
@@ -101,7 +101,8 @@ def problems(
 def test_every_attack_has_both_tests():
     spec = SPEC.read_text()
     assert len(rows(spec)) == 21
-    assert problems(spec, ATTACKS.read_text()) == []
+    built = {"egress": EGRESS_BUILT, "microvm_egress": MICROVM_EGRESS_BUILT}
+    assert problems(spec, ATTACKS.read_text(), **built) == []
 
 
 SPEC_ROWS = """

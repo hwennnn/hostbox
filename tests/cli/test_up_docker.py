@@ -3,9 +3,11 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from cli_rig import Rig
+from test_port import served
 
 from hostbox.cli.template import build
 from hostbox.client.client import Client
@@ -98,3 +100,40 @@ def test_a_job_outlives_a_killed_hostboxd(rig):
     rig.process.wait()
     rig.up("--runtime", "docker")
     assert rig("jobs", "ls", "t").stdout == f"{job} running\n"
+
+
+def test_a_guest_port_reaches_the_owner_and_the_host_publishes_none(rig):
+    assert rig("create", "--name", "t").returncode == 0
+    assert "Directory listing for /" in served(rig).text
+    (container,) = left(rig.install_id)[0]
+    shown = "{{json .HostConfig.PortBindings}}"
+    assert docker("inspect", "--format", shown, container) in (["{}"], ["null"])
+
+
+def test_an_owners_dockerfile_makes_a_template_a_create_accepts(rig, tmp_path):
+    name = f"owner-{uuid4().hex[:12]}"
+    good, bad, empty = (tmp_path / n / "Dockerfile" for n in ("good", "bad", "empty"))
+    for file, step in (
+        (good, "echo mine >/etc/mark"),
+        (bad, "rm /etc/hostbox/passwd"),
+        (empty, "truncate -s 0 /usr/local/bin/hostbox-init"),
+    ):
+        file.parent.mkdir()
+        file.write_text(f"FROM hostbox-template-base:latest\nRUN {step}\n")
+    try:
+        refused = rig("template", "build", name, "--dockerfile", str(bad))
+        assert refused.returncode == 1 and "agent (uid 1000)" in refused.stderr
+        refused = rig("template", "build", name, "--dockerfile", str(empty))
+        assert refused.returncode == 1 and "not hostbox's own" in refused.stderr
+        made = rig("template", "build", name, "--dockerfile", str(good))
+        assert made.returncode == 0, made.stderr
+        created = rig("create", "--name", "t", "--template", name)
+        assert created.returncode == 0, created.stderr
+        assert rig("exec", "t", "--", "cat /etc/mark").stdout == "mine\n"
+        assert rig("rm", "t", "--yes").returncode == 0
+    finally:
+        shown = ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        tags = docker(*shown, f"hostbox-template-{name}")
+        tags += docker(*shown, f"hostbox-candidate-{name}")
+        if tags:
+            docker("rmi", *tags)

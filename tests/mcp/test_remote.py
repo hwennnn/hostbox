@@ -28,7 +28,7 @@ from hostbox.store.store import Store
 LOOPBACK = "127.0.0.1:8817"
 OVER_2_MIB = 2 * 2**20 + 1
 UNREAD = (
-    "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:8817\r\nAuthorization: Bearer hba_nope\r\n"
+    "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer hba_nope\r\n"
     "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
 )
 
@@ -52,7 +52,8 @@ def owner(hostbox):
 
 
 def remote(hostbox, token=None, **headers):
-    sent = {"Host": LOOPBACK} | ({"Authorization": f"Bearer {token}"} if token else {})
+    served = hostbox.url.removeprefix("http://")
+    sent = {"Host": served} | ({"Authorization": f"Bearer {token}"} if token else {})
     return httpx.Client(base_url=hostbox.url, headers=sent | headers, timeout=60)
 
 
@@ -106,7 +107,8 @@ def test_a_pairing_code_is_not_a_credential(hostbox):
     code = Client(hostbox.url, owner(hostbox)).make_pair_code()["code"]
     answer = remote(hostbox, code).post("/mcp", json={})
     assert refusal(answer) == (401, "invalid_key")
-    assert Client(hostbox.url, None).pair(code)["token"] == owner(hostbox)
+    paired = Client(hostbox.url, None).pair(code)["token"]
+    assert paired.startswith("hba_") and paired != owner(hostbox)
 
 
 def test_a_cross_origin_request_is_refused(hostbox):
@@ -122,7 +124,7 @@ def test_a_wrong_host_is_refused(hostbox):
 def test_the_token_is_checked_before_the_body_is_read(hostbox):
     with socket.create_connection(("127.0.0.1", int(hostbox.url.rsplit(":")[-1]))) as s:
         s.settimeout(10)
-        s.sendall(UNREAD.encode())
+        s.sendall(UNREAD.format(hostbox.url.removeprefix("http://")).encode())
         assert s.recv(4096).startswith(b"HTTP/1.1 401 ")
 
 
@@ -147,6 +149,8 @@ def test_a_token_sees_only_the_tools_it_may_call(hostbox, admin):
     assert set(listed(remote(hostbox, mint(hostbox)))) == every - {
         "drain_host",
         "reap_now",
+        "list_secrets",
+        "delete_secret",
     }
     made = admin.tool("create_machine", name="mine")
     pinned = remote(hostbox, mint(hostbox, "machine", made["id"]))
@@ -179,7 +183,8 @@ def test_a_caller_that_leaves_ends_its_command(hostbox):
     call(http, "create_machine", name="far", wait_seconds=60)
     asked = {"name": "exec", "arguments": {"machine": "far", "cmd": COUNTER}}
     sent = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call", params=asked))
-    head = UNREAD.replace("hba_nope", token).replace("1000", str(len(sent)))
+    head = UNREAD.format(hostbox.url.removeprefix("http://"))
+    head = head.replace("hba_nope", token).replace("1000", str(len(sent)))
     counted = partial(call, http, "exec", machine="far", cmd="cat /data/count")
     before, deadline = None, monotonic() + 10
     with socket.create_connection(("127.0.0.1", int(hostbox.url.rsplit(":")[-1]))) as s:
@@ -258,7 +263,7 @@ def held_at(tmp_path, where):
             args[-1].add(left.set)
             reached.set()
             left.wait(10)
-        return {"jsonrpc": "2.0", "id": 1, "result": {}}
+        return {"jsonrpc": "2.0", "id": 1, "result": {}}, 200
 
     app = create_app(store, None, host_from({}), "hbo_t", mcp=tool)
     body = b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}'
@@ -321,6 +326,7 @@ def test_a_revoked_token_ends_its_call_wherever_it_waits(tmp_path, where):
     assert took < 1, f"the call outlived its token by {took:.1f}s"
     assert held == 0, "the call still holds its place"
     if where == "answer":
+        assert sent[0]["status"] == 200, sent[0]
         assert [m["type"] for m in sent] == [
             "http.response.start",
             "http.response.body",

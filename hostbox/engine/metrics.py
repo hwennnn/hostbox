@@ -10,6 +10,7 @@ from prometheus_client import (
     disable_created_metrics,
     generate_latest,
 )
+from prometheus_client.core import CounterMetricFamily
 
 from hostbox.domain import types as t
 
@@ -42,7 +43,8 @@ class Metrics:
         self.instance_mem = gauge("hostbox_instance_mem_bytes", "machine")
         self.instance_cpu = gauge("hostbox_instance_cpu_seconds", "machine")
         self.disk_used = gauge("hostbox_disk_used_bytes", "machine")
-        self.egress = counter("hostbox_egress_requests_total", "machine", "result")
+        self.egress = EgressCounts()
+        self.registry.register(self.egress)
 
     def _add(self, kind, name: str, *labels: str, **more: object):
         said = name.removeprefix("hostbox_").replace("_", " ")
@@ -59,6 +61,7 @@ class Metrics:
         self, machines: Iterable[t.Machine], slots: Collection[t.Slot],
         queue: Iterable[t.Operation], budget: t.Budget,
         orphan_disks: int, violations: Mapping[str, int],
+        egress: Mapping[tuple[str, str], int],
     ) -> bytes:  # fmt: skip
         states = Tally(machine.state for machine in machines)
         wants = Tally(operation.priority for operation in queue)
@@ -72,4 +75,21 @@ class Metrics:
         self.slot_mem_reserved.set(sum(slot.mem_mib for slot in slots))
         self.slot_mem_budget.set(budget.mem_budget_mib)
         self.orphan_disks.set(orphan_disks)
+        self.egress.seen = dict(egress)
         return generate_latest(self.registry)
+
+
+class EgressCounts:
+    """The proxy's counts as last read: a machine the proxy forgot has none."""
+
+    def __init__(self) -> None:
+        self.seen: dict[tuple[str, str], int] = {}
+
+    def collect(self):
+        labels = ("machine", "result")
+        family = CounterMetricFamily(
+            "hostbox_egress_requests", "egress requests", labels=labels
+        )
+        for key, count in sorted(self.seen.items()):
+            family.add_metric(key, count)
+        yield family

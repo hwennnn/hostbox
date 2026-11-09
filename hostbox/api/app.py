@@ -8,13 +8,14 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response
 from starlette.exceptions import HTTPException
 
-from hostbox.api.auth import MCP, admit, owner_token, refuse_an_ended_answer
+from hostbox.api.auth import MCP, admit, admitted, owner_token, refuse_an_ended_answer
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import Seats
 from hostbox.api.host import Host
-from hostbox.api.limits import FAILED, BodyCap, Limits, Release
+from hostbox.api.limits import FAILED, BodyCap, Limits, Release, unended
 from hostbox.api.mcp import Lapsing, serve
 from hostbox.api.pair import Pairing
+from hostbox.api.ports import PORT, port_stream
 from hostbox.api.routes import ROUTES, refresh_templates, ulid
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.engine.converger import Converger
@@ -36,6 +37,7 @@ def create_app(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     token_file: Path | None = None,
     mcp: Callable | None = None,
+    port: int = 8817,
 ) -> FastAPI:  # fmt: skip
     converger = Converger(store, runtime, host.budget)
     reaper = Reaper(store, runtime, converger, now=now)
@@ -69,13 +71,16 @@ def create_app(
     app.state.reconciler, app.state.metrics = reconciler, converger.metrics
     app.state.sampler = sampler
     app.state.host = host
+    app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
     app.state.pairing, app.state.token = Pairing(), token
     app.state.token_file, app.state.token_seen = token_file, None
     app.state.templates = ()
     app.state.seats, app.state.running = Seats(), {}
+    app.state.tickets = {}
     app.state.limits = limits = Limits()
     for method, path, handler in ROUTES:
         app.add_api_route(path, handler, methods=[method])
+    app.add_api_websocket_route(PORT, port_stream)
     app.state.mcp = mcp
     if mcp:
         app.add_api_route(MCP, serve, methods=["POST"])
@@ -94,9 +99,7 @@ def create_app(
         id = request.state.id = f"req_{ulid()}"
         try:
             try:
-                admit(
-                    request, owner_token(app.state), host.allowed_hosts, limits.hold
-                )
+                admit(request, owner_token(app.state), limits.hold)
             except ApiError as error:
                 if error.code not in FAILED:
                     raise
@@ -113,6 +116,8 @@ def create_app(
             logging.exception(id)
             response = ApiError(Http.INTERNAL, "a bug; see the log").render(id)
         response.headers["X-Request-Id"] = id
+        if unended(request):
+            response.headers["Connection"] = "close"
         if response.status_code == 401 and request.url.path == MCP:
             response.headers["WWW-Authenticate"] = "Bearer"
         return response

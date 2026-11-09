@@ -4,7 +4,7 @@ import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from hostbox.runtime.base import RuntimeUnavailable
+from hostbox.runtime.base import NotSent, RuntimeUnavailable
 
 
 def find_docker_socket() -> str | None:
@@ -43,17 +43,24 @@ class Engine:
         head = f"{method} /v1.44{path} HTTP/{version}\r\n"
         head += f"Content-Type: application/{'x-tar' if tar else 'json'}\r\n"
         head += f"Content-Length: {len(payload)}\r\n\r\n"
+        failed = NotSent
         try:
             async with asyncio.timeout(timeout):
                 socket_path = find_docker_socket() or ""
                 reader, writer = await asyncio.open_unix_connection(socket_path)
+                failed = RuntimeUnavailable
                 writer.write(head.encode() + payload)
                 ending = reader.readuntil(b"\r\n\r\n") if attach else reader.read()
                 raw = await ending
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as error:
-            raise RuntimeUnavailable(f"{method} {path}: {error!r}") from error
+            raise failed(f"{method} {path}: {error!r}") from error
         head, _, reply = raw.partition(b"\r\n\r\n")
-        status = int(head.split()[1])
+        try:
+            status = int(head.split()[1])
+        except (IndexError, ValueError):
+            writer.close()
+            said = f"{method} {path}: no answer {raw[:200]!r}"
+            raise RuntimeUnavailable(said) from None
         if status >= 400 and (attach or status not in (404, 409)):
             writer.close()
             raise RuntimeUnavailable(f"{method} {path}: {status} {reply[:200]!r}")

@@ -13,7 +13,6 @@ import httpx
 from hostbox.dirs import dirs
 
 DEFAULT_URL = "http://127.0.0.1:8817"
-LOOPBACK_HOST = "127.0.0.1:8817"
 LOOPBACK_NAMES = ("127.0.0.1", "localhost")
 RETRY_BUDGET_SECONDS = 5
 FIRST_BACKOFF_SECONDS = 0.1
@@ -87,12 +86,12 @@ class Client:
     def __init__(
         self, url: str, token: str | None, transport=None, headers: dict | None = None
     ) -> None:
-        self.url, self.token = url, token
+        self.url, self.token, self.tunneled = url, token, transport is not None
         headers = dict(headers or {})
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if urlsplit(url).hostname in LOOPBACK_NAMES:
-            headers["Host"] = LOOPBACK_HOST
+        if (parts := urlsplit(url)).hostname in LOOPBACK_NAMES:
+            headers["Host"] = f"127.0.0.1:{parts.port or 80}"
         self._http = httpx.Client(
             base_url=url, headers=headers, timeout=TIMEOUT, transport=transport,
             trust_env=False,
@@ -162,8 +161,13 @@ class Client:
     def make_pair_code(self) -> dict:
         return self.request("POST", "/v1/admin/pair")
 
-    def pair(self, code: str) -> dict:
-        return self.request("POST", "/v1/pair", body={"code": code})
+    def pair(self, code: str, machine: str | None = None) -> dict:
+        body = {"code": code} | ({} if machine is None else {"machineId": machine})
+        return self.request("POST", "/v1/pair", body=body)
+
+    def use(self, token: str) -> None:
+        self.token = token
+        self._http.headers["Authorization"] = f"Bearer {token}"
 
     def create_token(self, body: dict) -> dict:
         return self.request("POST", "/v1/admin/tokens", body=body)
@@ -308,6 +312,11 @@ class Client:
     def save_snapshot(self, machine: str, name: str, key: str | None = None) -> dict:
         return self.act(machine, "snapshots", {"name": name}, key)
 
+    def fork(
+        self, machine: str, name: str, count: int = 1, key: str | None = None
+    ) -> dict:
+        return self.act(machine, "fork", {"name": name, "count": count}, key)
+
     def snapshots(self) -> list[dict]:
         return self.request("GET", "/v1/snapshots")["snapshots"]
 
@@ -319,6 +328,27 @@ class Client:
     ) -> dict:
         path = snapshot_path(snapshot)
         return self.request("DELETE", path, confirm=confirm, key=key or new_key())
+
+    def put_secret(self, name: str, body: dict) -> dict:
+        return self.request("PUT", secret_path(name), body=body)
+
+    def secrets(self) -> list[dict]:
+        return self.request("GET", "/v1/secrets")["secrets"]
+
+    def delete_secret(self, name: str) -> dict:
+        return self.request("DELETE", secret_path(name))
+
+    def access(self, machine: str, port: int) -> dict:
+        body = {"purpose": "port", "port": port}
+        return self.request("POST", f"{machine_path(machine)}/access", body=body)
+
+    def socket(self, path: str) -> tuple[str, dict]:
+        """A loopback hostboxd is named as the Host it allows, on its port."""
+        parts = urlsplit(self.url)
+        if parts.hostname in LOOPBACK_NAMES:
+            dial = {"host": parts.hostname, "port": parts.port or 80}
+            return f"ws://127.0.0.1:{dial['port']}{path}", dial
+        return f"ws{parts.scheme[4:]}://{parts.netloc}{path}", {}
 
     def wait(self, operation: dict, seconds: float | None = None) -> dict:
         deadline = None if seconds is None else monotonic() + seconds
@@ -351,6 +381,10 @@ def machine_path(machine: str) -> str:
 
 def snapshot_path(snapshot: str) -> str:
     return f"/v1/snapshots/{quote(snapshot, safe='')}"
+
+
+def secret_path(name: str) -> str:
+    return f"/v1/secrets/{quote(name, safe='')}"
 
 
 def lease_path(machine: str, lease: str) -> str:

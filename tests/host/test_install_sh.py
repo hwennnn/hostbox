@@ -93,6 +93,37 @@ def test_install_sh_checks_the_sums_then_the_tarball(tmp_path, change):
     assert (done.returncode == 0) == (change is None), done.stderr
 
 
+STUB_TAR = """#!/bin/sh
+while [ "$1" != -C ]; do shift; done
+mkdir -p "$2/venv/bin"
+printf '#!/bin/sh\\n' >"$2/uv"
+printf '#!/bin/sh\\necho "$@" >"%s"\\n' >"$2/venv/bin/hostbox"
+chmod +x "$2/uv" "$2/venv/bin/hostbox"
+"""
+
+
+def test_install_sh_hands_the_tarball_and_its_checked_hash_over(tmp_path):
+    tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
+    tarball.write_bytes(b"release")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/tar").write_text(STUB_TAR % (tmp_path / "handed"))
+    (tmp_path / "bin/tar").chmod(0o755)
+    rest = after_the_preflight()
+    stamp = sha256(sums.read_bytes())
+    script = f"set -eu\nSHA256={stamp}\ntarball={tarball}\nsums={sums}\n{rest}"
+    script = script[: script.rindex("}")]
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-c", script, "sh", "--force"], env=env)
+    assert done.returncode == 0
+    handed = (tmp_path / "handed").read_text().split()
+    assert handed == [
+        "host", "install", "--from", str(tarball), "--sha256", sha256(b"release"),
+        "--force",
+    ]  # fmt: skip
+
+
 def test_the_base_template_builds_on_a_distribution_engine():
     assert "--chmod" not in (TEMPLATE / "Dockerfile").read_text()
     for name in ("hostbox-init", "hostbox-job"):

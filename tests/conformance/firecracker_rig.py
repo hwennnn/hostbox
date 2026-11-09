@@ -1,13 +1,15 @@
 import hashlib
 import os
 import shutil
+import sys
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from hostbox.cli.template import build, export
-from hostbox.runtime import uid_claims
+from hostbox.runtime import microvm_net, uid_claims
 from hostbox.runtime.fake import FaultPlan
 from hostbox.runtime.firecracker import SLICE, FirecrackerRuntime
 
@@ -26,6 +28,9 @@ class FirecrackerUnderTest(FirecrackerRuntime):
 
 
 class FirecrackerRun:
+    # Five microVMs booting at once wrote their first output within 4.2 s.
+    guest_write_seconds = 10
+
     def __init__(self, root, digest):
         self.root, self.digest, self.run = root, digest, uuid4().hex[:8]
         self.made = {}
@@ -47,7 +52,18 @@ class FirecrackerRun:
 
 
 @pytest.fixture(scope="session")
-def firecracker_template(tmp_path_factory):
+def proxy_python():
+    """An interpreter the proxy's uid can run: a home folder may be closed to it."""
+    folder = Path(tempfile.mkdtemp(prefix="hostbox-python-"))
+    folder.chmod(0o755)
+    shutil.copytree(sys.base_prefix, folder / "python", symlinks=True)
+    microvm_net.PYTHON = str(folder / "python/bin/python3")
+    yield microvm_net.PYTHON
+    shutil.rmtree(folder)
+
+
+@pytest.fixture(scope="session")
+def firecracker_template(tmp_path_factory, proxy_python):
     SLICE.mkdir(exist_ok=True)
     (SLICE / "cgroup.subtree_control").write_text("+memory +pids +cpu")
     root = tmp_path_factory.mktemp("fc")

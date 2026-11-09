@@ -92,6 +92,22 @@ def test_only_an_enforcing_xfs_mount_on_the_folder_itself_qualifies(
     assert facts(tmp_path, closed_port).quota_mount is qualifies
 
 
+@pytest.mark.parametrize(
+    ("mounts", "mounted"),
+    [
+        (ROOT_EXT4 + XFS.format(place=POOL, options="noquota"), True),
+        (ROOT_EXT4 + f"31 30 8:2 / {POOL} rw - ext4 /dev/sdb rw\n", True),
+        (ROOT_EXT4 + XFS.format(place=POOL + "/disks", options="prjquota"), False),
+        (ROOT_EXT4, False),
+    ],
+)
+def test_any_mount_on_the_folder_itself_counts_as_mounted(
+    tmp_path, closed_port, mounts, mounted
+):
+    write(tmp_path, "proc/self/mountinfo", mounts)
+    assert facts(tmp_path, closed_port).data_mounted is mounted
+
+
 def test_probe_reads_the_rows_of_the_hosts_table(tmp_path, closed_port):
     write(tmp_path, "run/systemd/system/.keep", "")
     write(tmp_path, "sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")

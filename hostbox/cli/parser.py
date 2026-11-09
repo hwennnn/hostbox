@@ -13,6 +13,8 @@ from hostbox.cli import (
     guest,
     host,
     jobs,
+    port,
+    secrets,
     service,
     template,
     tokens,
@@ -33,6 +35,12 @@ def positive(text: str) -> int:
     if re.fullmatch(r"\d+", text) and int(text) > 0:
         return int(text)
     raise ArgumentTypeError(f"{text!r} is not a whole number above 0")
+
+
+def machine(text: str) -> str:
+    if text.strip():
+        return text
+    raise ArgumentTypeError("an empty machine would narrow nothing")
 
 
 def expiry(text: str) -> str:
@@ -115,6 +123,16 @@ def add_set(add) -> None:
         )
 
 
+def released(verb: ArgumentParser, required: bool) -> None:
+    verb.add_argument(
+        "--from", dest="source", type=Path, required=required, metavar="RELEASE",
+        help="a release tarball, with SHA256SUMS and SHA256SUMS.sig beside it",
+    )  # fmt: skip
+    verb.add_argument(
+        "--sha256", metavar="HEX", help="the tarball's SHA-256, in place of a signature"
+    )
+
+
 def add_host(add, plain: ArgumentParser) -> None:
     said = "install, inspect, and publish hostbox on this Linux host"
     actions = add("host", None, said, here=True).add_subparsers(
@@ -127,10 +145,7 @@ def add_host(add, plain: ArgumentParser) -> None:
         return verb
 
     setup = action("install", host.install, "make this machine a host, or repair it")
-    setup.add_argument(
-        "--from", dest="source", type=Path, required=True, metavar="RELEASE",
-        help="a release tarball or an unpacked release",
-    )  # fmt: skip
+    released(setup, required=True)
     setup.add_argument("--force", action="store_true", help="on an untested system")
     setup.add_argument("--adopt", action="store_true", help="take over found data")
     setup.add_argument("--resize", action="store_true", help="size the pool again")
@@ -140,10 +155,7 @@ def add_host(add, plain: ArgumentParser) -> None:
     setup.add_argument("--runtime", choices=["docker", "firecracker"])
     setup.add_argument("--require-vm", action="store_true", help="never use Docker")
     newer = action("upgrade", host.upgrade, "move to a newer release, or back")
-    newer.add_argument(
-        "--from", dest="source", type=Path, metavar="RELEASE",
-        help="a release tarball or an unpacked release",
-    )  # fmt: skip
+    released(newer, required=False)
     newer.add_argument(
         "--rollback", action="store_true", help="go back to the previous version"
     )
@@ -167,6 +179,8 @@ def add_template(add) -> None:
     )
     image = actions.add_parser("build", help="build the image")
     image.add_argument("template", help="the template's id")
+    mine = "your own, in place of hostbox's"
+    image.add_argument("--dockerfile", type=Path, metavar="PATH", help=mine)
     fetch = actions.add_parser("install", help="add a template from the release")
     fetch.add_argument("template", help="the template's id")
     export = actions.add_parser("export", help="write an ext4 file with the agent in")
@@ -226,8 +240,8 @@ def group(verbs, common: ArgumentParser, name: str, said: str):
     parent.set_defaults(here=False)
     verbs = parent.add_subparsers(dest=name, required=True, metavar="COMMAND")
 
-    def verb(name: str, run, said: str) -> ArgumentParser:
-        parser = verbs.add_parser(name, parents=[common], help=said, description=said)
+    def verb(name: str, run, said: str, flags=common) -> ArgumentParser:
+        parser = verbs.add_parser(name, parents=[flags], help=said, description=said)
         parser.set_defaults(run=run, parser=parser)
         return parser
 
@@ -294,7 +308,7 @@ def add_tokens(verbs, common: ArgumentParser) -> None:
     create = verb("create", tokens.create, "make an agent token; prints it once")
     create.add_argument("name", help="what to call the client")
     scope = create.add_mutually_exclusive_group()
-    scope.add_argument("--machine", metavar="M", help="only this machine")
+    scope.add_argument("--machine", type=machine, metavar="M", help="only this machine")
     scope.add_argument(
         "--all", dest="scope", action="store_const", const="all",
         help="every tool on every machine; needs an expiry",
@@ -309,6 +323,21 @@ def add_tokens(verbs, common: ArgumentParser) -> None:
     end.add_argument("--stop", action="store_true", help="also stop its machines")
     said = "on the host: a new owner token; agent tokens still work"
     verb("rotate-owner", tokens.rotate_owner, said).set_defaults(here=True)
+
+
+def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
+    verb = group(verbs, common, "secrets", "store credentials the egress proxy sends")
+    said = "store a value from stdin or a hidden prompt; HOSTBOX_HOST picks the host"
+    put = verb("set", secrets.put, said, plain)
+    put.set_defaults(host=None)
+    put.add_argument("name", help="what machines select it by")
+    many(put, "--host", dest="hosts", required=True, metavar="HOST", help="exact")
+    put.add_argument("--header", metavar="H", help="default Authorization")
+    put.add_argument("--format", metavar="F", help="default 'Bearer {value}'")
+    verb("ls", secrets.ls, "names, hosts, and versions, never a value")
+    remove = verb("rm", secrets.rm, "delete a secret for good")
+    remove.add_argument("name", help="its name")
+    remove.add_argument("--yes", action="store_true", help="do not ask first")
 
 
 def add_bench(add) -> None:
@@ -385,8 +414,13 @@ def build() -> ArgumentParser:
     joining.add_argument(
         "--name", type=connect.host_name, metavar="N", help="what to call this host"
     )
+    joining.add_argument(
+        "--machine", type=machine, metavar="M",
+        help="save a token that reaches only this machine",
+    )
     add_host(add, plain)
     add("pair", connect.pair, "print a one-use pairing code for a new client")
+    add("open", connect.open_page, "open the dashboard in a browser, signed in")
     said = "probe this host and say what would stop an install"
     add("doctor", doctor.run, said, here=True).add_argument(
         "--isolation", action="store_true",
@@ -417,15 +451,22 @@ def build() -> ArgumentParser:
     add_set(add)
     add_guest(add)
     add_files(add)
+    forward = add("port", port.run, "serve a guest's port on this computer")
+    forward.add_argument("machine", help="id or name")
+    forward.add_argument("port", type=port.number, help="the guest's port")
+    forward.add_argument("--listen", type=port.listen, metavar="HOST:PORT",
+                         help="default 127.0.0.1 and the same port")  # fmt: skip
     add_snapshot(add, verbs, common)
     add_jobs(verbs, common)
     add_admin(verbs, common)
     add_tokens(verbs, common)
+    add_secrets(verbs, common, plain)
     add_bench(add)
     server = add("mcp", mcp.run, "serve every control as an MCP tool on stdio")
     reach = server.add_mutually_exclusive_group()
     reach.add_argument(
-        "--machine", metavar="NAME", help="offer only this machine's tools"
+        "--machine", type=machine, metavar="NAME",
+        help="offer only this machine's tools",
     )
     reach.add_argument(
         "--admin", action="store_true",

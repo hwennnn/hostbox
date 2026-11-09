@@ -38,11 +38,11 @@ class Reaper:
         now, draining = self._now(), self._converger.draining
         with self._store.transaction() as tx:
             rows, ends = tx.machines(), tx.lease_ends()
-            busy = {o.machine_id for o in tx.active_operations()}
+            busy = {o.machine_id: o.type for o in tx.active_operations()}
         plans = []
         for row in rows:
             signals = Signals(
-                active=row.id in busy, lease_ends=ends.get(row.id), draining=draining
+                active=busy.get(row.id), lease_ends=ends.get(row.id), draining=draining
             )
             if decision := decide(row, now, signals):
                 plans.append(Plan(row, *decision))

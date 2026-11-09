@@ -48,6 +48,7 @@ class HostFacts:
     passwd: str = ""
     subuid: str = ""
     subgid: str = ""
+    data_mounted: bool = False
 
 
 def command(argv: Sequence[str]) -> str:
@@ -93,22 +94,27 @@ def probe(
         containers=tuple(run(("docker", "ps", "--format", "{{.Names}}")).split()),
         memory_users=_memory_users(proc),
         docker_denied=_denied(root / "var/run/docker.sock"),
-        quota_mount=_quota_mount(_text(proc / "self/mountinfo")),
+        quota_mount=limits_disks(_text(proc / "self/mountinfo")),
         kvm_denied=_denied(root / "dev/kvm"),
         install_denied=_closed(root / "etc/hostbox"),
         passwd=_text(root / "etc/passwd"),
         subuid=_text(root / "etc/subuid"),
         subgid=_text(root / "etc/subgid"),
+        data_mounted=bool(_mount_at_data(_text(proc / "self/mountinfo"))),
     )
 
 
-def _quota_mount(mountinfo: str) -> bool:
-    """`xfs_quota` takes only a mount point, so a folder on an XFS root is not one."""
+def _mount_at_data(mountinfo: str) -> list[str]:
     mounts = [line.split(" - ") for line in mountinfo.splitlines()]
     here = [after.split() for before, after in mounts if before.split()[4] == DATA]
-    if not here:
+    return here[-1] if here else []
+
+
+def limits_disks(mountinfo: str) -> bool:
+    """`xfs_quota` takes only a mount point, so a folder on an XFS root is not one."""
+    if not (found := _mount_at_data(mountinfo)):
         return False
-    kind, _, options = here[-1]
+    kind, _, options = found
     return kind == "xfs" and "prjquota" in options.split(",")
 
 

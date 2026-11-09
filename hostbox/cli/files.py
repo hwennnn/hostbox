@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+from hostbox.cli.guest import waking
 from hostbox.cli.terminal import inert, write
 from hostbox.client.client import Client
 
@@ -30,6 +31,7 @@ def ls(client: Client, args) -> None:
         write(args, sys.stdout, found["content"])
 
 
+@waking
 def pull(client: Client, args) -> None:
     name = posixpath.basename(args.remote)
     if not name:
@@ -51,6 +53,7 @@ def pull(client: Client, args) -> None:
         print(json.dumps({"path": str(local), "size": local.stat().st_size}))
 
 
+@waking
 def push(client: Client, args) -> None:
     local = Path(args.local)
     if not local.is_file():

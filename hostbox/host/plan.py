@@ -4,8 +4,23 @@ from enum import StrEnum
 DEFAULT_MACHINE_MEM_MIB = 512
 CPU_SHARE = 8
 DISK_LEFT_FREE_GIB = 10
+POOL_RESERVE_GIB = 2
 DEFAULT_MACHINE_DISK_GIB = 5
-MIN_DISK_FREE_GIB = DISK_LEFT_FREE_GIB + DEFAULT_MACHINE_DISK_GIB
+
+
+def pool_image_gib(disk_budget_gib: int) -> int:
+    """The budget, hostbox's own data, and the 2 percent XFS keeps for itself."""
+    return disk_budget_gib + POOL_RESERVE_GIB + -(-disk_budget_gib // 32)
+
+
+def budget_in(room_gib: int) -> int:
+    budget = max(room_gib - POOL_RESERVE_GIB, 0) * 32 // 33
+    while budget and pool_image_gib(budget) > room_gib:
+        budget -= 1
+    return budget
+
+
+MIN_DISK_FREE_GIB = DISK_LEFT_FREE_GIB + pool_image_gib(DEFAULT_MACHINE_DISK_GIB)
 
 VM_STATEMENT = """\
 Isolation: virtual machine.
@@ -129,7 +144,7 @@ def size_pool(
         )
     slice_cpus = max(cpus - 1, 1)
     vcpu_budget = slice_cpus * cpu_share
-    disk_budget = min(disk_free // 2, disk_free - DISK_LEFT_FREE_GIB)
+    disk_budget = budget_in(min(disk_free // 2, disk_free - DISK_LEFT_FREE_GIB))
     return Pool(
         headroom_mib=headroom,
         mem_budget_mib=budget,

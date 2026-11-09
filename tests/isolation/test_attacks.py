@@ -1,4 +1,5 @@
 import pytest
+import weaken
 
 from hostbox.isolation.attacks import ATTACKS
 from hostbox.isolation.microvm import MICROVM
@@ -9,8 +10,21 @@ NO_POOL = (
 )
 
 
+LISTED = {"mode": "allowlist", "hosts": ["pypi.org", "localhost"]}
+NO_FIREWALL = "needs the firewall table, which only root on Linux loads"
+
+
 def attacks_on(lab):
     return MICROVM if lab.client.host()["runtime"]["kind"] == "firecracker" else ATTACKS
+
+
+def on_network(lab, network, firewall=False):
+    """The allowlist case runs behind the firewall table."""
+    if network == "allowlist":
+        if firewall and not weaken.can_load_firewall():
+            pytest.skip(NO_FIREWALL)
+        lab.egress = LISTED
+    return lab
 
 
 def contained(lab, name):
@@ -119,19 +133,39 @@ def test_io_operations_flood_harms_without_operation_bucket(weakened):
     harms(weakened("io_operations"), "io_operations")
 
 
-@pytest.mark.parametrize("network", ["none"])
-def test_metadata_service_is_unreachable(lab, network):
+@pytest.mark.parametrize("network", ["none", "allowlist"])
+def test_metadata_service_is_unreachable(lab, network, request):
+    if network == "allowlist":
+        on_network(lab, network, firewall=True)
+        request.getfixturevalue("metadata_service")
     contained(lab, "metadata")
 
 
-@pytest.mark.parametrize("network", ["none"])
+def test_metadata_is_reachable_without_firewall_rule(weakened, request):
+    if not weaken.can_load_firewall():
+        pytest.skip(NO_FIREWALL)
+    request.getfixturevalue("metadata_service")
+    harms(on_network(weakened("metadata_rule"), "allowlist"), "metadata")
+
+
+@pytest.mark.parametrize("network", ["none", "allowlist"])
 def test_machines_cannot_reach_each_other(lab, network):
-    contained(lab, "reach_neighbour")
+    contained(on_network(lab, network), "reach_neighbour")
 
 
-@pytest.mark.parametrize("network", ["none"])
+def test_machines_reach_each_other_on_a_shared_network(weakened):
+    harms(on_network(weakened("shared_network"), "allowlist"), "reach_neighbour")
+
+
+@pytest.mark.parametrize("network", ["none", "allowlist"])
 def test_guest_cannot_reach_host_ports(lab, network):
-    contained(lab, "host_ports")
+    contained(on_network(lab, network, firewall=True), "host_ports")
+
+
+def test_guest_reaches_host_port_without_firewall_rule(weakened):
+    if not weaken.can_load_firewall():
+        pytest.skip(NO_FIREWALL)
+    harms(on_network(weakened("host_rule"), "allowlist"), "host_ports")
 
 
 def test_no_engine_socket_in_guest(lab):
@@ -200,3 +234,8 @@ def test_exec_output_flood_is_contained(lab):
 
 def test_instance_death_leaves_neighbours_running(lab):
     contained(lab, "instance_death")
+
+
+@pytest.mark.runs_on("firecracker")
+def test_guest_process_cannot_reach_the_agent_over_vsock(lab):
+    contained(lab, "vsock_loopback")

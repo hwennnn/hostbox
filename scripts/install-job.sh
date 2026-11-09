@@ -40,6 +40,10 @@ connect_ms=$(($(now) - start))
 [ "$answer" = "$nonce" ] || fail "the nonce did not come back: $answer"
 HOME=$client HOSTBOX_HOST=ci "$hostbox" rm "$machine" --yes
 
+journey=$(sudo "$hostbox" token create ci-journey --json | jq -r .token)
+HOSTBOX_JOURNEY_ADDRESS=http://127.0.0.1:8817/mcp HOSTBOX_JOURNEY_TOKEN=$journey \
+    uv run pytest -q -s -m install tests/journey || fail "the first run over MCP failed"
+
 mark=$(mktemp)
 sleep 1
 # shellcheck disable=SC2024

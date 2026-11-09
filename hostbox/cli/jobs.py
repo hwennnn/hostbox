@@ -2,10 +2,11 @@ import json
 import sys
 
 from hostbox.cli.commands import given
-from hostbox.cli.guest import command
+from hostbox.cli.guest import command, waking
 from hostbox.cli.terminal import inert, write
 from hostbox.client import jobs
 from hostbox.client.client import Client
+from hostbox.client.wake import woken
 
 TIMED_OUT = 124
 LOST = "hostbox: job {id} is lost: its machine stopped before the command ended"
@@ -29,11 +30,13 @@ def code_of(job: dict) -> int:
     return int(status.removeprefix("exited(").removesuffix(")"))
 
 
+@waking
 def start(client: Client, args) -> None:
     settings = given(cwd=args.cwd, envs=args.env and dict(args.env))
     shown(args, jobs.start(client, args.machine, command(args.command), **settings))
 
 
+@waking
 def ls(client: Client, args) -> None:
     found = jobs.listed(client, args.machine)
     if args.json:
@@ -56,6 +59,7 @@ def follow(client: Client, args) -> int:
     return code_of(job)
 
 
+@waking
 def logs(client: Client, args) -> int | None:
     if args.follow:
         return follow(client, args)
@@ -67,10 +71,18 @@ def logs(client: Client, args) -> int | None:
 
 
 def wait(client: Client, args) -> int:
-    job = jobs.wait(client, args.machine, args.job, args.timeout)
+    def once(seconds: float | None) -> dict:
+        return jobs.wait(client, args.machine, args.job, seconds)
+
+    job = woken(client, args.machine, once, args.timeout)
+    if "machineId" in job:
+        said = f"hostbox: {args.machine} is still waking: {job['type']} {job['id']}"
+        print(json.dumps(job, indent=2) if args.json else inert(said))
+        return TIMED_OUT
     shown(args, job)
     return code_of(job)
 
 
+@waking
 def kill(client: Client, args) -> None:
     shown(args, jobs.kill(client, args.machine, args.job, args.signal))

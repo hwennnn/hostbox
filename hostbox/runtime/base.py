@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -8,6 +9,8 @@ from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 
 EXEC_TOKEN = "HOSTBOX_EXEC"
+PROXY_SET = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+PROXY_NAMES = {*PROXY_SET, "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
 KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0"
 while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do
     for file in $found; do pid=${{file#/proc/}}; kill -9 "${{pid%/environ}}"; done
@@ -46,12 +49,32 @@ class RuntimeUnavailable(Exception):
     reason: str
 
 
+class NotSent(RuntimeUnavailable):
+    """A call that failed before any of it was sent, so from exec nothing ran."""
+
+
+@contextmanager
+def unsent() -> Iterator[None]:
+    try:
+        yield
+    except NotSent:
+        raise
+    except RuntimeUnavailable as error:
+        raise NotSent(error.reason) from error
+
+
 @dataclass(frozen=True)
 class NoNetwork:
     pass
 
 
-type NetworkSpec = NoNetwork
+@dataclass(frozen=True)
+class ProxyOnly:
+    hosts: tuple[str, ...]
+    secrets: tuple[str, ...] = ()
+
+
+type NetworkSpec = NoNetwork | ProxyOnly
 type SnapshotRef = str
 
 
@@ -177,6 +200,7 @@ class Runtime(Protocol):
         self, instance_id: str, grace_seconds: int = 0
     ) -> None: ...
     async def list_instances(self) -> list[InstanceStatus]: ...
+    async def update_egress(self, instance_id: str, network: NetworkSpec) -> None: ...
 
     async def suspend_instance(self, instance_id: str) -> None: ...
     async def remove_image(self, machine_id: str) -> None: ...
@@ -187,5 +211,6 @@ class Runtime(Protocol):
         self, instance_id: str, target: StreamTarget
     ) -> ByteStream: ...
     async def stats(self, instance_id: str) -> Stats: ...
+    async def egress_counts(self) -> dict[tuple[str, str], int]: ...
 
     async def list_foreign(self) -> list[ForeignInfo]: ...

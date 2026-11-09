@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from hostbox.domain import types as t
 from hostbox.domain.admission import admit, fits_an_empty_pool
+from hostbox.domain.lifecycle import EgressStep as Egress
 from hostbox.domain.lifecycle import Observed, Step, granted, next_step, snapshot_of
 from hostbox.domain.lifecycle import SnapshotStep as Saving
 from hostbox.domain.lifecycle import StepKind as K
@@ -22,6 +23,7 @@ ATTEMPT_SECONDS = 120
 BACKOFF_CAP_SECONDS = 30
 KEEPS_ITS_IMAGE = (S.SUSPENDING, S.SUSPENDED, S.RESUMING)
 ENDED = (OpState.SUCCEEDED, OpState.FAILED)
+ENDS_ONLY = (Egress.FAIL, Saving.FAIL)
 PHASES = {
     K.MAKE_DISK: Phase.MAKING_DISK, K.ACQUIRE_SLOT: Phase.WAITING_FOR_SLOT,
     K.LAUNCH: Phase.LAUNCHING, K.SNAP_IMAGE: Phase.SAVING_MEMORY,
@@ -60,6 +62,26 @@ def _assumed(machine: t.Machine, now: datetime) -> Observed:
     return Observed(now, False, image, machine.instance_id, False, gave_up=False)
 
 
+def _retire_a_fork(tx, machine: t.Machine, operation: t.Operation) -> bool:
+    """A fork's snapshot is named by its id. It goes once it is saved and no create
+    from it is left, whichever of the two ends last."""
+    saved = operation.type is t.OperationType.SNAPSHOT
+    id = snapshot_of(operation) if saved else machine.snapshot_id
+    source = operation.state in ENDED and id and tx.snapshot_by_ref(id)
+    if not source or source.name != source.id or tx.copying_from(source.id):
+        return False
+    if source.state is not t.SnapshotState.READY:
+        return False
+    tx.retire_snapshot(source.id)
+    return True
+
+
+def network(machine: t.Machine) -> base.NetworkSpec:
+    if machine.egress_mode is t.EgressMode.ALLOWLIST:
+        return base.ProxyOnly(tuple(machine.egress_hosts), tuple(machine.secrets))
+    return base.NoNetwork()
+
+
 class Converger:
     def __init__(
         self, store: Store, runtime: base.Runtime, budget: t.Budget, *,
@@ -76,6 +98,7 @@ class Converger:
         self.draining = False
         self.saving: set[t.SnapshotId] = set()
         self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
+        self.snapshot_retired: Callable[[], None] = lambda: None
         self.metrics = Metrics()
 
     def kick(self, machine_id: t.MachineId) -> None:
@@ -120,16 +143,17 @@ class Converger:
             if step is None:
                 return
             try:
-                if listed or step.machine.state not in t.RESTING_STATES:
+                blind = not listed and not (step.kind in ENDS_ONLY and gave_up)
+                if not blind or step.machine.state not in t.RESTING_STATES:
                     await self._perform(machine, seen, step)
-                if not listed:
+                if blind:
                     raise base.RuntimeUnavailable("cannot list the runtime")
                 attempt = _Attempt()
             except _Stale:
                 pass
             except _Parked:
                 return
-            except base.DiskMissing:
+            except (base.DiskMissing, base.Unsupported):
                 attempt.deadline = now
             except (base.RuntimeUnavailable, base.DiskBusy, base.ImageMissing):
                 await self._sleep(attempt.next_delay(now))
@@ -182,7 +206,7 @@ class Converger:
     async def _perform(self, read: t.Machine, seen: Observed, step: Step) -> None:
         if step.kind is K.COMMIT_DELETED:
             self.disk_removed(step.machine.id)
-        if step.kind not in PHASES:
+        if step.kind not in PHASES and step.kind is not Egress.SEND:
             return self._commit(read, step)
         self._begin(step, seen.at)
         m, runtime = step.machine, self._runtime
@@ -192,6 +216,7 @@ class Converger:
                 if not self._holds_slot(m.id):
                     raise _Parked
             case K.MAKE_DISK:
+                self._refuse_unsaved(m)
                 await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
             case K.LAUNCH:
                 status = await runtime.ensure_instance(self._spec(m))
@@ -210,11 +235,17 @@ class Converger:
                 await runtime.remove_disk(m.id)
             case Saving.SAVE:
                 size = await self._save(m.id, snapshot_of(step.operation))
-                ended = replace(
-                    step.operation, state=OpState.SUCCEEDED, updated_at=self._now(),
-                    phase=Phase.COPYING_DISK,
-                )  # fmt: skip
-                self._commit(read, step._replace(operation=ended), size)
+                self._commit(read, self._succeeded(step), size)
+            case Egress.SEND:
+                await runtime.update_egress(m.instance_id, network(m))
+                self._commit(read, self._succeeded(step))
+
+    def _succeeded(self, step: Step) -> Step:
+        ended = replace(
+            step.operation, state=OpState.SUCCEEDED, updated_at=self._now(),
+            phase=PHASES.get(step.kind),
+        )  # fmt: skip
+        return step._replace(operation=ended)
 
     async def _save(self, machine_id: t.MachineId, id: t.SnapshotId) -> int:
         """A delete ends the operation, not the copy, and only the row can sweep what
@@ -225,9 +256,22 @@ class Converger:
         finally:
             self.saving.discard(id)
 
+    def _refuse_unsaved(self, machine: t.Machine) -> None:
+        """A fork's create waits for its snapshot, and the parent's commit kicks it.
+        No await comes between this read and the park, so that kick is not lost."""
+        if machine.snapshot_id is None:
+            return
+        with self._store.transaction() as tx:
+            source = tx.snapshot_by_ref(machine.snapshot_id)
+        if source and source.state is t.SnapshotState.SAVING:
+            raise _Parked
+        if source is None or source.state is not t.SnapshotState.READY:
+            raise base.DiskMissing(machine.id)
+
     def _begin(self, step: Step, at: datetime) -> None:
         to = OpState.QUEUED if step.kind is K.ACQUIRE_SLOT else OpState.RUNNING
-        op = replace(step.operation, state=to, phase=PHASES[step.kind], updated_at=at)
+        phase = PHASES.get(step.kind)
+        op = replace(step.operation, state=to, phase=phase, updated_at=at)
         with self._store.transaction() as tx:
             if not tx.write_operation(op):
                 raise _Stale
@@ -271,6 +315,12 @@ class Converger:
                 tx.release_slot(machine.id, machine.updated_at)
             if step.operation.type is t.OperationType.SNAPSHOT:
                 tx.settle_snapshot(machine.id, saved)
+            waiting = tx.waiting_on(machine.id)
+            retired = _retire_a_fork(tx, machine, step.operation)
+        for id in waiting:
+            self.kick(id)
+        if retired:
+            self.snapshot_retired()
         if step.operation.state in ENDED:
             self.metrics.ended(machine, step.operation)
         if machine.state in t.RESTING_STATES:
@@ -280,6 +330,6 @@ class Converger:
         return base.InstanceSpec(
             machine.instance_id, machine.id, self._store.meta.install_id,
             machine.run_started_at.isoformat(), machine.template_digest,
-            machine.vcpus, machine.mem_mib, base.NoNetwork(), dict(machine.env),
+            machine.vcpus, machine.mem_mib, network(machine), dict(machine.env),
             restore=machine.state is S.RESUMING,
         )  # fmt: skip

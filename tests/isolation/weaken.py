@@ -1,15 +1,21 @@
 import copy
+import os
 import re
+import shutil
 import subprocess
 import sys
 from functools import partial
 from pathlib import Path
-from time import sleep
+from threading import Thread
+from time import monotonic, sleep
 
 import hostbox.daemon as daemon
 import hostbox.runtime.docker as docker
 import hostbox.runtime.firecracker as firecracker
+import hostbox.runtime.microvm_net as microvm_net
 from hostbox.cli.main import main
+from hostbox.host.units import FIREWALL, GUEST_INTERFACES
+from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker_socket import Engine
 
@@ -50,6 +56,18 @@ def no_new_privileges_off(body):
     body["HostConfig"]["SecurityOpt"].remove("no-new-privileges")
 
 
+STAND_INS = {"listed.hostbox.test": "11.88.0.2", "second.hostbox.test": "11.88.0.3"}
+
+
+def stand_ins(body):
+    """The proxy finds the test's hosts and trusts the test's authority alone."""
+    if body["Labels"].get("hostbox.egress") == "proxy":
+        body["Env"] = ["SSL_CERT_FILE=/trust/ca.pem"]
+        body["HostConfig"]["Binds"] = [f"{os.environ['HOSTBOX_TEST_TRUST']}:/trust:ro"]
+        hosts = [f"{name}:{address}" for name, address in STAND_INS.items()]
+        body["HostConfig"]["ExtraHosts"] = hosts
+
+
 CHANGES = {
     "pids": without("PidsLimit"),
     "memory": without("Memory", "MemorySwap"),
@@ -62,8 +80,27 @@ CHANGES = {
     "seccomp": seccomp_off,
     "no_new_privileges": no_new_privileges_off,
     "nofile": without("Ulimits"),
+    "stand_ins": stand_ins,
 }
 SHARED_UID = "201000"
+READY_SECONDS = 30
+LAUNCHED: list[subprocess.Popen] = []
+FIREWALL_RULES = {
+    "metadata_rule": f'iifname "{GUEST_INTERFACES}" ip daddr 169.254.0.0/16 drop',
+    "host_rule": f'iifname "{GUEST_INTERFACES}" drop',
+}
+
+
+def can_load_firewall() -> bool:
+    return sys.platform == "linux" and os.geteuid() == 0 and bool(shutil.which("nft"))
+
+
+def load_firewall(without: str | None = None) -> None:
+    """The installer's table, less at most one rule."""
+    lines = FIREWALL.format(guests=GUEST_INTERFACES).splitlines(keepends=True)
+    gone = FIREWALL_RULES.get(without)
+    table = "".join(line for line in lines if line.strip() != gone)
+    subprocess.run(["nft", "-f", "-"], input=table, text=True, check=True)
 
 
 def without_cpu_max(argv):
@@ -108,11 +145,20 @@ def keeping_output(run):
         base = words[words.index("--chroot-base-dir") + 1]
         jail = Path(base) / "firecracker" / words[words.index("--id") + 1] / "root"
         with (jail / "console").open("wb") as console:
-            subprocess.Popen(
+            jailer = subprocess.Popen(
                 words, stdin=subprocess.DEVNULL, stdout=console, stderr=console
             )
+        LAUNCHED.append(jailer)
+        deadline = monotonic() + READY_SECONDS
         while not (jail / "fc.sock").exists():
+            if jailer.poll() is not None:
+                raise RuntimeUnavailable(f"the jailer ended with {jailer.returncode}")
+            if monotonic() > deadline:
+                jailer.kill()
+                jailer.wait()
+                raise RuntimeUnavailable(f"no API socket after {READY_SECONDS} s")
             sleep(0.01)
+        Thread(target=jailer.wait, daemon=True).start()
 
     return launch
 
@@ -129,7 +175,35 @@ def changed(real, change):
     return lambda *given: change(real(*given))
 
 
+def bridged(joined):
+    """Every microVM's end of its veth joins one bridge in the proxy namespace."""
+
+    def steps(install_id, uid, index):
+        proxy = microvm_net.proxy_netns(install_id)
+        shared = ["ip", "-n", proxy, "link", "add", "shared", "type", "bridge"]
+        made = subprocess.run(shared, capture_output=True, text=True)
+        if made.returncode and "exists" not in made.stderr:
+            raise RuntimeUnavailable(made.stderr)
+        end = microvm_net.proxy_end(uid)
+        joins = [["ip", "-n", proxy, "link", "set", "shared", "up"],
+                 ["ip", "-n", proxy, "link", "set", end, "master", "shared"]]
+        return [*joined(install_id, uid, index), *joins]
+
+    return steps
+
+
+def shared_microvm_network():
+    """One subnet and one bridge for all guests, in a proxy namespace that forwards."""
+    microvm_net.PREFIX = 24
+    microvm_net.joined = bridged(microvm_net.joined)
+    table = microvm_net.TABLE.replace("        fib saddr . iif oif missing drop\n", "")
+    forward = "hook forward priority filter; policy "
+    microvm_net.TABLE = table.replace(f"{forward}drop;", f"{forward}accept;")
+
+
 def weaken_microvm(name):
+    if name == "shared_network":
+        shared_microvm_network()
     if name in JAILER:
         firecracker.jailer_args = changed(firecracker.jailer_args, JAILER[name])
     if name in VM_CONFIG:
@@ -165,6 +239,20 @@ class SharedUid(Engine):
         return await super().request(method, path, body, **options)
 
 
+class SharedNetwork(Engine):
+    """Every guest joins one network, as if the engine did not keep bridges apart."""
+
+    async def request(self, method, path, body=None, **options):
+        if path.startswith("/containers/create") and "NetworkingConfig" in body:
+            name = f"hostbox-shared-{os.getpid()}"
+            labels = {"hostbox.install": body["Labels"]["hostbox.install"]}
+            made = {"Name": name, "Internal": True, "Labels": labels}
+            await super().request("POST", "/networks/create", made)
+            body = body | {"NetworkingConfig": {"EndpointsConfig": {name: {}}}}
+            body["HostConfig"] = body["HostConfig"] | {"NetworkMode": name}
+        return await super().request(method, path, body, **options)
+
+
 class NoQuota(DiskPool):
     async def _limit(self, *_):
         pass
@@ -172,11 +260,16 @@ class NoQuota(DiskPool):
 
 if __name__ == "__main__":
     name, *argv = sys.argv[1:]
+    microvm_net.PYTHON = os.environ.get("HOSTBOX_TEST_PYTHON", microvm_net.PYTHON)
     weaken_microvm(name)
+    if can_load_firewall():
+        load_firewall(name)
     if name == "disk":
         daemon.DiskPool = NoQuota
     elif name == "shared_uid":
         docker.Engine = SharedUid
+    elif name == "shared_network":
+        docker.Engine = SharedNetwork
     elif name == "privileged":
         docker.Engine = partial(ExecsAsRoot, CHANGES[name])
     elif name in CHANGES:

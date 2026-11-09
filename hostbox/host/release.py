@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import shutil
 from dataclasses import dataclass
 from os.path import lexists
@@ -11,10 +10,12 @@ from hostbox.host.own import (
     DONE_MARK,
     LINK,
     MADE_MARK,
+    NEW_LINK,
     OPT,
     TEMPLATES,
     claim,
     foreign,
+    remove,
     write,
 )
 from hostbox.host.plan import Refused
@@ -91,7 +92,8 @@ def point_link(box: Box, version: str) -> None:
     if link.is_symlink() and link.readlink() == target:
         return
     link.parent.mkdir(parents=True, exist_ok=True)
-    fresh = link.with_name(f".hostbox.{os.getpid()}")
+    remove(box, NEW_LINK)
+    fresh = box.at(NEW_LINK)
     fresh.symlink_to(target)
     fresh.replace(link)
 

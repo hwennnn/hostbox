@@ -32,7 +32,7 @@ EgressMode = StrEnum("EgressMode", "NONE ALLOWLIST")
 SnapshotState = StrEnum("SnapshotState", "SAVING READY DELETING")
 
 OperationType = StrEnum(
-    "OperationType", "CREATE START STOP SUSPEND RESUME DELETE SNAPSHOT"
+    "OperationType", "CREATE START STOP SUSPEND RESUME DELETE SNAPSHOT UPDATE_EGRESS"
 )
 OperationState = StrEnum("OperationState", "QUEUED RUNNING SUCCEEDED FAILED")
 OperationPhase = StrEnum(
@@ -59,6 +59,7 @@ class Template:
     digest: str
     desktop: bool
     min_mem_mib: int
+    egress_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -191,6 +192,18 @@ class Token:
     expires: datetime | None
     last_used: datetime | None
     revoked: datetime | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Secret:
+    name: str
+    value: str
+    delivery: str
+    hosts: tuple[str, ...]
+    header: str
+    format: str
+    version: int
+    updated: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

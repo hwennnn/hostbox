@@ -6,10 +6,12 @@ from difflib import get_close_matches
 from functools import cache
 from math import inf
 from string import Formatter
+from time import monotonic
 from urllib.parse import quote
 
 from hostbox.client import jobs
 from hostbox.client.client import Client, HostboxError, made_here
+from hostbox.client.wake import woken
 
 TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict, "array": list}
 DEFAULT_WAIT_SECONDS = 120
@@ -131,12 +133,38 @@ def save_snapshot(client: Client, arguments: dict) -> dict:
     return final if "machineId" in final else client.snapshot(answer["snapshotId"])
 
 
+def fork_machine(
+    client: Client, arguments: dict, accepted: Callable[[dict], None] | None = None
+) -> dict:
+    answer = client.fork(
+        arguments["machine"], arguments["name"], arguments.get("count", 1)
+    )  # fmt: skip
+    if accepted:  # before waiting, so a child that fails is still known
+        accepted(answer)
+    ends = monotonic() + arguments.get("wait_seconds", DEFAULT_WAIT_SECONDS)
+    machines = [
+        settled(client, op, {"wait_seconds": max(ends - monotonic(), 0)})
+        for op in answer["operations"]
+    ]  # fmt: skip
+    return {"machines": machines, "copyOnWrite": answer["copyOnWrite"]}
+
+
 def delete_snapshot(client: Client, arguments: dict) -> dict:
     return client.delete_snapshot(arguments["snapshot"], arguments["confirm"])
 
 
+def waking(call: Callable[[Client, dict], dict]):
+    def answer(client: Client, arguments: dict) -> dict:
+        seconds = arguments.get("wait_seconds", DEFAULT_WAIT_SECONDS)
+        return woken(client, arguments["machine"], lambda left: call(
+            client, arguments | {"wait_seconds": left}
+        ), seconds)  # fmt: skip
+
+    return answer
+
+
 def exec_command(client: Client, arguments: dict) -> dict:
-    body = without(arguments, "machine", "timeout_seconds")
+    body = without(arguments, "machine", "timeout_seconds", "wait_seconds")
     if "timeout_seconds" in arguments:
         body["timeoutSeconds"] = arguments["timeout_seconds"]
     return guest_bytes(client.exec(arguments["machine"], body), "stdout", "stderr")
@@ -240,6 +268,13 @@ def drain_host(client: Client, arguments: dict) -> dict:
     return client.drain()
 
 
+def delete_secret(client: Client, arguments: dict) -> dict:
+    if arguments["confirm"] != arguments["name"]:
+        said = "confirm must equal the secret's name; nothing was deleted"
+        raise HostboxError(made_here("bad_request", said, False))
+    return client.delete_secret(arguments["name"])
+
+
 def page_of(arguments: dict, *names: str) -> dict:
     return {name: arguments[name] for name in names if name in arguments}
 
@@ -333,6 +368,11 @@ LEASE = arg("string", "Your name for the lease, 1 to 64 of A-Za-z0-9_.-.")
 SNAPSHOT = arg("string", "The snapshot's id or name.")
 JOB = arg("string", "The job's id, from start_job or list_jobs.")
 RAN_OUT = "If the wait runs out it answers the operation: call get_operation."
+WOKEN = "A stopped or suspended machine is woken first, within wait_seconds."
+WAKE = arg(
+    "integer", "How long to wait for a woken machine. Default 120.",
+    minimum=0, maximum=600,
+)
 
 TOOLS = (
     Tool(
@@ -346,8 +386,9 @@ TOOLS = (
     Tool(
         "list_templates",
         "List the templates a machine can be made from on this host. Use it to pick "
-        "templateId for create_machine. Returns templates; read id, desktop, and "
-        "minMemMiB. It only reads.",
+        "templateId for create_machine. Returns templates; read id, desktop, "
+        "minMemMiB, and egressHosts, the hosts an allowlist machine reaches with no "
+        "hosts of its own. It only reads.",
         lambda client, _: client.request("GET", "/v1/templates"),
     ),
     Tool(
@@ -451,18 +492,22 @@ TOOLS = (
         "argument is optional. Use start_machine to bring back a stopped one. It "
         "waits for the machine, and may queue for a slot. Returns the machine; read "
         f"name and state. {RAN_OUT} A running machine holds a slot, and its disk "
-        "counts against the host's budget until delete_machine. egress and secrets "
-        "are not available yet.",
+        "counts against the host's budget until delete_machine. egress allowlist "
+        "gives the machine HTTPS to its hosts alone, on Docker. secrets are not "
+        "available yet.",
         create_machine,
         CREATE,
     ),
     Tool(
         "update_machine",
         "Change a machine's name, priority, idle rules, run limit, delete deadline, "
-        "or labels. Size and template are fixed; use create_machine for another size. "
-        "Returns the machine. egress and secrets are not available yet, and the rest "
-        "apply now. metadata replaces every label, and a deleteAfterSeconds deadline "
-        "deletes the machine and its disk for good when it passes.",
+        "egress, secrets, or labels. Size and template are fixed; use create_machine "
+        "for another size. Returns the machine. On a running machine, new egress hosts "
+        "apply with no restart once operationId's update_egress succeeds: call "
+        "get_operation. egress.mode changes only while it is stopped, and secrets "
+        "apply at the next start. metadata replaces every label, and a "
+        "deleteAfterSeconds deadline deletes the machine and its disk for good when "
+        "it passes.",
         update_machine,
         PATCH,
         ("machine",),
@@ -521,13 +566,13 @@ TOOLS = (
     ),
     Tool(
         "exec",
-        "Run one command in a running machine and answer when it exits. Set cmd for a "
+        "Run one command in a machine and answer when it exits. Set cmd for a "
         "shell line or argv for an exact command. Anything that must outlive this call "
         "belongs to start_job. Returns exitCode, and stdout and stderr in guestOutput; "
         "read exitCode, because a command that failed is still a result. timedOut "
         "means it was killed at timeout_seconds, and truncated means output was cut at "
-        f"1 MiB a stream. A retry runs the command again. {UNTRUSTED}",
-        exec_command,
+        f"1 MiB a stream. A retry runs the command again. {WOKEN} {UNTRUSTED}",
+        waking(exec_command),
         {
             "machine": MACHINE,
             "cmd": arg("string", "A line for bash, up to 64 KiB. Or set argv."),
@@ -542,18 +587,19 @@ TOOLS = (
                 "integer", "Kill it after this long. Default 60.",
                 minimum=1, maximum=600,
             ),
+            "wait_seconds": WAKE,
         },
         ("machine",),
     ),  # fmt: skip
     Tool(
         "start_job",
-        "Start a command in a running machine and answer at once, for work that must "
+        "Start a command in a machine and answer at once, for work that must "
         "outlive this call. Set cmd for a shell line or argv for an exact command. Use "
         "exec for anything short. Returns id and status in guestOutput; pass id to "
         "wait_job, job_status, or job_logs. A job does not keep a machine awake: call "
         "wait_job or hold_lease, or idleAction can stop the machine. A stop ends the "
-        f"job. {UNTRUSTED}",
-        from_guest(start_job),
+        f"job. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(start_job)),
         {
             "machine": MACHINE,
             "cmd": arg("string", "A line for bash, up to 64 KiB. Or set argv."),
@@ -563,17 +609,20 @@ TOOLS = (
             ),
             "cwd": arg("string", "An absolute directory. Default /data/home."),
             "envs": arg("object", "Variables for this job only."),
+            "wait_seconds": WAKE,
         },
         ("machine",),
     ),  # fmt: skip
     Tool(
         "list_jobs",
-        "List the jobs on a running machine, ended ones too. Use job_status for one "
+        "List the jobs on a machine, ended ones too. Use job_status for one "
         "you know. Returns jobs in guestOutput, each with id and status: running, "
         "exited(N), or lost, which means a stop ended it and no exit code exists. It "
-        f"only reads. {UNTRUSTED}",
-        from_guest(lambda client, arguments: jobs.listed(client, arguments["machine"])),
-        {"machine": MACHINE},
+        f"only reads. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(
+            lambda client, arguments: jobs.listed(client, arguments["machine"])
+        )),
+        {"machine": MACHINE, "wait_seconds": WAKE},
         ("machine",),
     ),
     Tool(
@@ -581,11 +630,11 @@ TOOLS = (
         "Read one job's status without waiting. Use wait_job to wait for its end, and "
         "list_jobs to find its id. Returns id and status in guestOutput: running, "
         "exited(N), or lost, which means a stop ended it and no exit code exists. It "
-        f"only reads. {UNTRUSTED}",
-        from_guest(lambda client, arguments: jobs.status(
+        f"only reads. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(lambda client, arguments: jobs.status(
             client, arguments["machine"], arguments["job"]
-        )),
-        {"machine": MACHINE, "job": JOB},
+        ))),
+        {"machine": MACHINE, "job": JOB, "wait_seconds": WAKE},
         ("machine", "job"),
     ),
     Tool(
@@ -594,8 +643,8 @@ TOOLS = (
         "after it ended. Use job_status to learn whether it ended. Returns id and log "
         "in guestOutput. At most the last 1 MiB comes back, so use exec on "
         "/data/.hostbox/jobs/<id>/log for more. The log stays on the disk until the "
-        f"machine is deleted. It only reads. {UNTRUSTED}",
-        from_guest(job_logs),
+        f"machine is deleted. It only reads. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(job_logs)),
         {
             "machine": MACHINE,
             "job": JOB,
@@ -603,6 +652,7 @@ TOOLS = (
                 "integer", "How many lines from the end. Default 200.",
                 minimum=0, maximum=MOST_FILE_BYTES,
             ),
+            "wait_seconds": WAKE,
         },
         ("machine", "job"),
     ),  # fmt: skip
@@ -612,8 +662,8 @@ TOOLS = (
         "Use job_status to look without waiting. Returns id and status in guestOutput; "
         "read status, because running means the wait ran out, so call again. exited(N) "
         "has the command's code, and lost means a stop ended it. An ended wait leaves "
-        f"the job running, and the lease goes with the wait. {UNTRUSTED}",
-        from_guest(wait_job),
+        f"the job running, and the lease goes with the wait. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(wait_job)),
         {
             "machine": MACHINE,
             "job": JOB,
@@ -629,37 +679,42 @@ TOOLS = (
         "group. Use stop_machine to end every process at once. Returns id and status "
         "in guestOutput; a job that takes the signal soon reads exited(128+N), so call "
         "wait_job. A job that already ended is left as it is. What it did not save is "
-        f"lost. {UNTRUSTED}",
-        from_guest(kill_job),
+        f"lost. {WOKEN} {UNTRUSTED}",
+        waking(from_guest(kill_job)),
         {
             "machine": MACHINE,
             "job": JOB,
             "signal": arg("string", "A name such as KILL. Default TERM."),
+            "wait_seconds": WAKE,
         },
         ("machine", "job"),
     ),
     Tool(
         "list_files",
-        "See what is in a directory of a running machine, as the agent user. Use "
+        "See what is in a directory of a machine, as the agent user. Use "
         "read_file for a file's bytes, and exec to search. Returns type and entries in "
         "guestOutput, each with path, type, size, mode, and modTime; read path to go "
         "deeper. It shows at most 5000 entries with no sign of a cut, so use exec on a "
         "directory that big. A path to a text file answers its content too. It only "
-        f"reads. {UNTRUSTED}",
-        lambda client, arguments: {"guestOutput": client.files(
+        f"reads. {WOKEN} {UNTRUSTED}",
+        waking(lambda client, arguments: {"guestOutput": client.files(
             arguments["machine"], arguments.get("path")
-        )},
-        {"machine": MACHINE, "path": arg("string", "Absolute. Default /data/home.")},
+        )}),
+        {
+            "machine": MACHINE,
+            "path": arg("string", "Absolute. Default /data/home."),
+            "wait_seconds": WAKE,
+        },
         ("machine",),
     ),
     Tool(
         "read_file",
-        "Read a file from a running machine, as the agent user. Use list_files to find "
+        "Read a file from a machine, as the agent user. Use list_files to find "
         "it, and exec to search one too big to read whole. Returns base64, truncated, "
         "and content in guestOutput: base64 true means content is other bytes in "
         "base64, and truncated means the file goes on past max_bytes, so raise it or "
-        f"use exec. It only reads. {UNTRUSTED}",
-        read_file,
+        f"use exec. It only reads. {WOKEN} {UNTRUSTED}",
+        waking(read_file),
         {
             "machine": MACHINE,
             "path": arg("string", "Absolute."),
@@ -667,17 +722,18 @@ TOOLS = (
                 "integer", "Most bytes to read. Default 262144.",
                 minimum=1, maximum=MOST_FILE_BYTES,
             ),
+            "wait_seconds": WAKE,
         },
         ("machine", "path"),
     ),  # fmt: skip
     Tool(
         "write_file",
-        "Write a file in a running machine, as the agent user. Use exec to make a file "
+        "Write a file in a machine, as the agent user. Use exec to make a file "
         "too big for one call, and set parents to make its directory too. Returns path "
         "and size. The file appears whole or not at all, and it replaces what was "
         "there, so the old content is gone. A symlink at path is replaced, not "
-        "followed. At most 1 MiB.",
-        write_file,
+        f"followed. At most 1 MiB. {WOKEN}",
+        waking(write_file),
         {
             "machine": MACHINE,
             "path": arg("string", "Absolute."),
@@ -685,6 +741,7 @@ TOOLS = (
             "base64": arg("boolean", "content is base64. Default false."),
             "parents": arg("boolean", "Make missing directories. Default false."),
             "mode": arg("string", "Octal, such as 0755. Default 0644."),
+            "wait_seconds": WAKE,
         },
         ("machine", "path", "content"),
     ),
@@ -734,6 +791,24 @@ TOOLS = (
         ("machine", "name"),
     ),
     Tool(
+        "fork_machine",
+        "Make 1 to 5 machines from a stopped machine's disk, named name-1 to name-N, "
+        "each with its template, size, and settings. Call stop_machine first: any "
+        "other state is refused with machine_not_stopped. Use save_snapshot to keep "
+        "the copy. Returns machines, each stopped, so call start_machine; an entry "
+        "that is an operation ran out of wait: call get_operation. copyOnWrite false "
+        "means each disk is a full copy, counted against limits.diskBudgetGiB, and "
+        "each machine counts against this token's machine limit.",
+        fork_machine,
+        {
+            "machine": MACHINE,
+            "name": arg("string", "1 to 61 of a-z, 0-9, -; each gets -1 to -N."),
+            "count": arg("integer", "How many. Default 1.", minimum=1, maximum=5),
+            "wait_seconds": WAIT,
+        },
+        ("machine", "name"),
+    ),
+    Tool(
         "list_snapshots",
         "List the snapshots on this host, to find one to make a machine from or to "
         "free disk. Use get_snapshot for one you can name. Returns snapshots; read "
@@ -761,6 +836,28 @@ TOOLS = (
             "confirm": arg("string", "Must equal the snapshot's id or name."),
         },
         ("snapshot", "confirm"),
+    ),
+    Tool(
+        "list_secrets",
+        "List the secrets the owner stored, to pick names for create_machine's "
+        "secrets. A machine gets a placeholder, never the value, and only with egress "
+        "mode allowlist. Returns secrets; read name and hosts, the hosts the proxy "
+        "sends it to. No tool sets a value: the person runs hostbox secrets set. It "
+        "only reads.",
+        lambda client, _: {"secrets": client.secrets()},
+    ),
+    Tool(
+        "delete_secret",
+        "Delete a stored secret for good, when no machine should use it again. Use "
+        "list_secrets to find the name. Pass the name again as confirm. Returns "
+        '{"deleted": true}. Machines that select it lose it at their next start, and '
+        "only the person can store it again, with hostbox secrets set.",
+        delete_secret,
+        {
+            "name": arg("string", "The secret's name, as list_secrets shows it."),
+            "confirm": arg("string", "Must equal name."),
+        },
+        ("name", "confirm"),
     ),
     Tool(
         "reap_now",
@@ -830,7 +927,7 @@ NEXT = {
         "Call {start_machine}, or {resume_machine} if the machine is suspended, then "
         "call {tool} again."
     ),
-    "machine_not_stopped": "Call {stop_machine}, then call {save_snapshot} again.",
+    "machine_not_stopped": "Call {stop_machine}, then call {tool} again.",
     "delete_confirmation_required": (
         "Call {tool} again with confirm equal to the id or the name."
     ),
@@ -859,7 +956,7 @@ BY_RETRYABLE = {
         "{resume_machine} for a suspended machine, then call {tool} again.",
         (
             "Call {get_operation} with the operationId and a wait_seconds, then call "
-            "{tool} again.",
+            "{tool} again; {list_operations} shows what else is under way.",
             "Wait, then call {tool} again: another operation is under way.",
         ),
     ),
@@ -905,6 +1002,10 @@ NO_TEMPLATE = (
     "installs a template.",
 )
 NO_LIST = TELL.format(said="what the message names is not here")
+NOT_STARTED = (
+    "That operation is not one this token started, so it cannot be read: call "
+    "{get_machine} to see what the machine is doing."
+)
 
 
 class Named(dict):
@@ -916,7 +1017,10 @@ def not_found(message: str) -> tuple[str, ...]:
     if message.startswith("template "):
         return NO_TEMPLATE
     named = next((t for said, t in LISTS if message.startswith(said)), "list_machines")
-    return f"Call {{{named}}} to find the right one, and call {{tool}} again.", NO_LIST
+    found = f"Call {{{named}}} to find the right one, and call {{tool}} again."
+    if named == "list_operations":
+        return found, NOT_STARTED, NO_LIST
+    return found, NO_LIST
 
 
 def next_step(tool: str, error: dict, tools: Collection[str]) -> str:
@@ -947,6 +1051,7 @@ SCOPED = (
     "stop_machine", "suspend_machine", "resume_machine", "exec", "start_job",
     "list_jobs", "job_status", "job_logs", "wait_job", "kill_job", "list_files",
     "read_file", "write_file", "hold_lease", "release_lease", "save_snapshot",
+    "get_operation",
 )  # fmt: skip
 PINNED_OUT = ("machine", "deleteAfterSeconds", "egress", "secrets")
 SCOPED_DESCRIPTIONS = {
@@ -978,6 +1083,12 @@ def session(every: dict[str, Tool]) -> dict[str, Tool]:
         made.add(answer["machineId"])
         return settled(client, answer, arguments)
 
+    def fork(client: Client, arguments: dict) -> dict:
+        def accepted(answer: dict) -> None:
+            made.update(op["machineId"] for op in answer["operations"])
+
+        return fork_machine(client, arguments, accepted)
+
     def own(client: Client, arguments: dict) -> dict:
         id = client.machine(arguments["machine"])["id"]
         if id not in made:
@@ -1000,6 +1111,7 @@ def session(every: dict[str, Tool]) -> dict[str, Tool]:
 
     return without(every, *ADMIN) | {
         "create_machine": replace(every["create_machine"], call=create),
+        "fork_machine": replace(every["fork_machine"], call=fork),
         "delete_machine": limited(
             "delete_machine", delete,
             "Only for a machine this session made; any other is permission_denied.",
@@ -1029,4 +1141,6 @@ def for_scope(scope: str, machine: str | None) -> dict[str, Tool]:
     if scope == "machine":
         return offered(machine)
     every = offered(admin=True)
-    return every if scope == "all" else without(every, "drain_host", "reap_now")
+    if scope == "all":
+        return every
+    return without(every, "drain_host", "reap_now", "list_secrets", "delete_secret")

@@ -1,11 +1,13 @@
+import argparse
 import json
 import re
 import stat
 
 import httpx
+import pytest
 
-from hostbox.cli.tokens import paste
-from hostbox.client.client import Client
+from hostbox.cli.tokens import create, paste
+from hostbox.client.client import Client, HostboxError
 
 VALUE = re.compile(r"hba_[A-Za-z0-9_-]{43}")
 
@@ -74,7 +76,7 @@ def test_rotate_owner_leaves_agent_tokens_working(hostbox):
 def test_a_code_made_before_rotate_owner_does_not_pair_after_it(hostbox):
     code = re.search(r"\w{4}-\w{4}", hostbox("pair").stdout)[0]
     assert hostbox("token", "rotate-owner").returncode == 0
-    sent = {"Host": "127.0.0.1:8817", "Content-Type": "application/json"}
+    sent = {"Host": hostbox.url[7:], "Content-Type": "application/json"}
     paired = httpx.post(f"{hostbox.url}/v1/pair", headers=sent, json={"code": code})
     assert paired.status_code == 401 and "hbo_" not in paired.text
 
@@ -132,3 +134,68 @@ def test_a_printed_entry_keeps_a_local_daemon_on_another_port(tmp_path, monkeypa
         assert Client.from_env().url == url
     usual = json.loads(paste("http://127.0.0.1:8817", "hba_x", "devbox"))
     assert usual["env"] == {"HOSTBOX_TOKEN": "hba_x"}
+
+
+def test_connect_saves_no_owner_token(hostbox):
+    assert hostbox("create", "--name", "m").returncode == 0
+    for flags in ((), ("--machine", "m", "--name", "pinned")):
+        joined = hostbox("connect", "local", *flags)
+        assert joined.returncode == 0, joined.stderr
+    hosts = hostbox.home / ".hostbox" / "hosts"
+    saved = "".join(p.read_text() for p in hosts.glob("*.toml"))
+    assert "hbo_" not in saved and len(VALUE.findall(saved)) == 2
+    rows = json.loads(hostbox("token", "ls", "--json").stdout)["tokens"]
+    assert sorted(r["scope"] for r in rows) == ["machine", "own"]
+    pinned = hostbox("ls", "--host", "pinned")
+    assert (pinned.returncode, "permission_denied" in pinned.stderr) == (3, True)
+    assert hostbox("get", "m", "--host", "pinned").returncode == 0
+    assert hostbox("ls", "--host", "local").returncode == 0
+
+
+def test_an_empty_machine_is_refused_before_any_token_is_made(hostbox):
+    for argv in (
+        ("connect", "local", "--machine", ""),
+        ("token", "create", "t", "--machine", " "),
+        ("mcp", "--machine", ""),
+    ):
+        refused = hostbox(*argv)
+        assert refused.returncode == 2, (argv, refused.stderr)
+        assert "--machine" in refused.stderr
+    assert not list((hostbox.home / ".hostbox").glob("hosts/*.toml"))
+    assert json.loads(hostbox("token", "ls", "--json").stdout)["tokens"] == []
+
+
+def test_a_scoped_connect_prints_a_scoped_mcp_entry(hostbox):
+    assert hostbox("create", "--name", "m").returncode == 0
+    joined = hostbox("connect", "local", "--machine", "m", "--name", "p", "--json")
+    entry = json.loads(joined.stdout)["mcp"]
+    assert entry["args"] == ["mcp", "--host", "p", "--machine", "m"]
+    plain = json.loads(hostbox("connect", "local", "--name", "q", "--json").stdout)
+    assert plain["mcp"]["args"] == ["mcp", "--host", "q"]
+
+
+class Minting:
+    url = "http://127.0.0.1:8817"
+
+    def __init__(self):
+        self.made = []
+
+    def create_token(self, body):
+        self.made.append(body)
+        x = {"scope": "own", "maxMachines": 4, "machineId": None, "expiresAt": None}
+        return x | {"name": body["name"], "token": f"hba_{'v' * 43}"}
+
+
+def test_a_malformed_config_never_loses_a_new_token(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOSTBOX_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("HOSTBOX_HOST", raising=False)
+    (tmp_path / "config.toml").write_text("[server\n")
+    flags = dict(name="t", expires="90d", machine=None, scope="own",
+                 max_machines=None, host=None)  # fmt: skip
+    client = Minting()
+    create(client, argparse.Namespace(json=True, **flags))
+    assert json.loads(capsys.readouterr().out)["token"] == f"hba_{'v' * 43}"
+    client = Minting()
+    with pytest.raises(HostboxError, match="allowed_hosts"):
+        create(client, argparse.Namespace(json=False, **flags))
+    assert client.made == []

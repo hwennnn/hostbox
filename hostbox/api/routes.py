@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import secrets
 from collections.abc import Awaitable
 from contextlib import suppress
@@ -19,16 +20,21 @@ from hostbox.api.auth import (
     owned_by,
     refuse_an_ended_caller,
     refuse_beyond_a_machine,
+    refuse_beyond_the_template,
+    refuse_naming_a_secret,
     refuse_past_limit,
     refuse_to_act,
     sees,
 )
+from hostbox.api.dashboard import dashboard, open_session
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
 from hostbox.api.files import get_files, put_file, read_content
 from hostbox.api.host import Host
 from hostbox.api.lookup import find, find_snapshot, ulid
 from hostbox.api.pair import make_code, pair
+from hostbox.api.ports import ask_access
+from hostbox.api.secrets import delete_secret, list_secrets, put_secret
 from hostbox.api.tokens import create_token, list_tokens, revoke_token
 from hostbox.api.watch import (
     get_metrics,
@@ -176,10 +182,37 @@ def chosen(templates: tuple[t.Template, ...], ref: str) -> t.Template:
     return found[-1]
 
 
-def refuse_reserved(body: wire.Settings) -> None:
-    for name, value in body.reserved().items():
-        if value:
-            raise ApiError(Http.FEATURE_DISABLED, f"{name} is reserved for later")
+def refuse_secrets_off_the_allowlist(secrets, mode: str | None) -> None:
+    if secrets and mode != t.EgressMode.ALLOWLIST:
+        raise ApiError(
+            Http.BAD_REQUEST, "secrets: a secret needs egress.mode allowlist"
+        )
+
+
+def refuse_secrets_for_now(secrets, runtime) -> None:
+    if secrets and runtime.kind != "docker":
+        said = f"secrets: delivering a secret on {runtime.kind} comes later; send []"
+        raise ApiError(Http.FEATURE_DISABLED, said)
+
+
+def egress_update(tx, machine: t.Machine, changed: t.Machine, now: datetime, caps):
+    """A running machine's new hosts go to its proxy. Its mode cannot change: a
+    guest's network is fixed when it starts."""
+    if active := tx.active_operation(machine.id):
+        said = f"machine is {machine.state}; wait for its operation, then send egress"
+        raise ApiError(Http.OPERATION_CONFLICT, said, True, active.id)
+    if machine.state is S.STOPPED:
+        return None
+    if changed.egress_mode is not machine.egress_mode:
+        said = f"machine is {machine.state}; stop it to change egress.mode"
+        raise ApiError(Http.OPERATION_CONFLICT, said)
+    if machine.state is not S.RUNNING or machine.egress_mode is t.EgressMode.NONE:
+        return None
+    _, operation = lifecycle.request(
+        machine, Kind.UPDATE_EGRESS, caps, now=now,
+        operation_id=t.OperationId(f"op_{ulid()}"),
+    )  # fmt: skip
+    return replace(operation, token_id=caller_id())
 
 
 def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
@@ -195,11 +228,21 @@ def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
             raise ApiError(Http.SPEC_NOT_ALLOWED, message)
 
 
-def refuse_full_disk(state) -> None:
+def refuse_full_disk(state, tx, adding_gib: int) -> None:
     used, budget = state.reconciler.disk_use_bytes, state.host.disk_budget_gib
     if used > budget * 2**30:
         taken = f"disks and snapshots take {used / 2**30:.1f} GiB of {budget} GiB"
         raise ApiError(Http.QUOTA_EXCEEDED, f"the disk budget is spent: {taken}")
+    if not state.runtime.capabilities().disk_limit:
+        return
+    held = sum(m.disk_gib for m in tx.machines() if m.state is not S.DELETED)
+    held += sum(s.disk_gib for s in tx.snapshots())
+    if held + adding_gib > budget:
+        raise ApiError(Http.QUOTA_EXCEEDED, (
+            f"the disk budget is spent: disks and snapshots hold {held} GiB of "
+            f"{budget} GiB, and this needs {adding_gib} GiB more; delete a machine "
+            "or a snapshot, or ask for a smaller disk"
+        ))  # fmt: skip
 
 
 def busy(snapshot: t.Snapshot, blocking: t.Operation | None) -> ApiError:
@@ -248,6 +291,7 @@ def applied(machine: t.Machine, body: wire.Settings, now: datetime) -> t.Machine
         name=body.name, priority=body.priority, idle_action=body.idleAction,
         idle_after_seconds=body.idleAfterSeconds, max_run_minutes=body.maxRunMinutes,
         metadata=body.metadata,
+        secrets=None if body.secrets is None else tuple(body.secrets),
     )  # fmt: skip
     row = replace(machine, **{k: v for k, v in given.items() if v is not None})
     seconds = body.deleteAfterSeconds
@@ -256,7 +300,21 @@ def applied(machine: t.Machine, body: wire.Settings, now: datetime) -> t.Machine
     return replace(row, delete_at=now + timedelta(seconds=seconds) if seconds else None)
 
 
+MAX_HOSTS = 64
+
+
+def egress_hosts(template: t.Template, egress: wire.Egress) -> tuple[str, ...]:
+    if egress.mode == "none":
+        return tuple(egress.hosts)
+    hosts = tuple(dict.fromkeys((*template.egress_hosts, *egress.hosts)))
+    if len(hosts) > MAX_HOSTS:
+        said = f"egress: the template's hosts and the hosts sent come to {len(hosts)}"
+        raise ApiError(Http.BAD_REQUEST, f"{said}, more than {MAX_HOSTS}")
+    return hosts
+
+
 def draft(template: t.Template, body: wire.Create, now: datetime) -> t.Machine:
+    egress = body.egress or wire.Egress()
     return applied(t.Machine(**dict.fromkeys(f.name for f in fields(t.Machine)) | dict(
         id=f"m_{ulid()}", name=f"m-{secrets.token_hex(4)}",
         state=t.MachineState.CREATING, desired_state=t.DesiredState(body.desiredState),
@@ -265,7 +323,9 @@ def draft(template: t.Template, body: wire.Create, now: datetime) -> t.Machine:
         mem_mib=body.memMiB or max(512, template.min_mem_mib),
         disk_gib=body.persistentDiskGiB, priority=t.Priority.BATCH,
         idle_action=t.IdleAction.STOP, idle_after_seconds=1800, max_run_minutes=480,
-        egress_mode=t.EgressMode.NONE, egress_hosts=(), secrets=(), metadata={},
+        egress_mode=t.EgressMode(egress.mode),
+        egress_hosts=egress_hosts(template, egress),
+        secrets=(), metadata={},
         env=body.env, last_activity_at=now, created_at=now, updated_at=now,
     )), body, now)  # fmt: skip
 
@@ -273,22 +333,26 @@ def draft(template: t.Template, body: wire.Create, now: datetime) -> t.Machine:
 async def create_machine(request: Request) -> Response:
     raw = await request.body()
     body = wire.Create.parse(raw)
-    refuse_reserved(body)
+    refuse_naming_a_secret(body)
+    refuse_secrets_off_the_allowlist(body.secrets, body.egress and body.egress.mode)
     state = request.app.state
+    refuse_secrets_for_now(body.secrets, state.runtime)
     overhead = state.runtime.capabilities().overhead_mib
     templates = await refresh_templates(state)
 
     def read(tx, now: datetime) -> t.Machine:
         refuse_past_limit(tx)
         source = source_of(tx, body.snapshotId)
+        template = chosen(templates, template_ref(source, body))
+        refuse_beyond_the_template(body, template)
         machine = replace(
-            draft(chosen(templates, template_ref(source, body)), body, now),
+            draft(template, body, now),
             disk_gib=disk_size(source, body),
             snapshot_id=source and source.id,
             token_id=caller_id(),
         )
         refuse_oversize(machine, state.host, overhead)
-        refuse_full_disk(state)
+        refuse_full_disk(state, tx, machine.disk_gib)
         return machine
 
     return act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
@@ -340,8 +404,9 @@ async def patch_machine(request: Request, id: str) -> Response:
     raw = await request.body()
     body = wire.Patch.parse(raw)
     refuse_beyond_a_machine(body)
-    refuse_reserved(body)
+    refuse_naming_a_secret(body)
     state = request.app.state
+    templates = await refresh_templates(state) if body.egress else ()
 
     def answer(tx, now: datetime) -> tuple[t.MachineId, int, dict[str, object]]:
         machine = find(tx, id)
@@ -353,7 +418,22 @@ async def patch_machine(request: Request, id: str) -> Response:
             code = Http.UNSUPPORTED_ON_RUNTIME
             raise ApiError(code, HINTS[code], capability="suspend")
         changed = replace(applied(machine, body, now), updated_at=now)
-        return machine.id, 200, wire.machine(state, tx, tx.write_machine(changed))
+        if body.egress:
+            ref = f"{machine.template_id}@{machine.template_version}"
+            template = chosen(templates, ref)
+            refuse_beyond_the_template(body, template)
+            hosts = egress_hosts(template, body.egress)
+            mode = t.EgressMode(body.egress.mode)
+            changed = replace(changed, egress_mode=mode, egress_hosts=hosts)
+        mode = body.egress.mode if body.egress else machine.egress_mode
+        refuse_secrets_off_the_allowlist(changed.secrets, mode)
+        refuse_secrets_for_now(body.secrets, state.runtime)
+        caps = state.runtime.capabilities()
+        operation = body.egress and egress_update(tx, machine, changed, now, caps)
+        if not operation:
+            return machine.id, 200, wire.machine(state, tx, tx.write_machine(changed))
+        tx.submit(machine, changed, operation)
+        return machine.id, 200, wire.machine(state, tx, tx.machine(machine.id))
 
     return keyed(request, raw, answer)
 
@@ -382,18 +462,74 @@ async def save_snapshot(request: Request, id: str) -> Response:
     state = request.app.state
 
     def read(tx, _: datetime) -> t.Machine:
-        refuse_full_disk(state)
-        return find(tx, id)
+        machine = find(tx, id)
+        refuse_full_disk(state, tx, machine.disk_gib)
+        return machine
 
     def accepted(tx, row: t.Machine, operation: t.Operation) -> None:
-        tx.insert_snapshot(t.Snapshot(
-            id=lifecycle.snapshot_of(operation), name=name, machine_id=row.id,
-            template_id=row.template_id, template_version=row.template_version,
-            disk_gib=row.disk_gib, size_bytes=0, state=t.SnapshotState.SAVING,
-            created_at=operation.created_at, token_id=caller_id(),
-        ))  # fmt: skip
+        tx.insert_snapshot(saving_row(row, operation, name))
 
     return act(request, raw, Kind.SNAPSHOT, read, accepted=accepted)
+
+
+def saving_row(row: t.Machine, operation: t.Operation, name: str) -> t.Snapshot:
+    return t.Snapshot(
+        id=lifecycle.snapshot_of(operation), name=name, machine_id=row.id,
+        template_id=row.template_id, template_version=row.template_version,
+        disk_gib=row.disk_gib, size_bytes=0, state=t.SnapshotState.SAVING,
+        created_at=operation.created_at, token_id=caller_id(),
+    )  # fmt: skip
+
+
+def child(parent: t.Machine, name: str, source: t.SnapshotId, now) -> t.Machine:
+    return replace(
+        parent, id=f"m_{ulid()}", name=name, state=S.CREATING,
+        desired_state=t.DesiredState.STOPPED, revision=0, delete_at=None,
+        snapshot_id=source, instance_id=None, last_activity_at=now,
+        auto_stopped_at=None, run_started_at=None, ready_at=None,
+        last_error_code=None, last_error_message=None, last_error_at=None,
+        created_at=now, updated_at=now, token_id=caller_id(),
+    )  # fmt: skip
+
+
+async def fork_machine(request: Request, id: str) -> Response:
+    """The snapshot is named by its id, which no caller's name can be, and that
+    marks it as one nobody keeps."""
+    raw = await request.body()
+    body = wire.Fork.parse(raw)
+    state = request.app.state
+    caps = state.runtime.capabilities()
+
+    def answer(tx, now: datetime) -> tuple[t.MachineId, int, dict[str, object]]:
+        refuse_past_limit(tx, body.count)
+        parent = find(tx, id)
+        outcome = lifecycle.request(
+            parent, Kind.SNAPSHOT, caps, now=now,
+            operation_id=t.OperationId(f"op_{ulid()}"),
+        )  # fmt: skip
+        if isinstance(outcome, Http):
+            active = tx.active_operation(parent.id)
+            raise refusal(outcome, Kind.SNAPSHOT, parent, active)
+        refuse_full_disk(state, tx, parent.disk_gib * (body.count + 1))
+        row, operation = outcome
+        operation = replace(operation, token_id=caller_id())
+        source = lifecycle.snapshot_of(operation)
+        tx.submit(parent, row, operation)
+        tx.insert_snapshot(saving_row(row, operation, source))
+        creates = []
+        for n in range(1, body.count + 1):
+            made, create = lifecycle.request(
+                child(parent, f"{body.name}-{n}", source, now), Kind.CREATE, caps,
+                now=now, operation_id=t.OperationId(f"op_{ulid()}"),
+            )  # fmt: skip
+            create = replace(create, token_id=caller_id())
+            tx.insert_machine(made)
+            tx.insert_operation(create)
+            creates.append(wire.operation(state, tx, create))
+        said = {"operations": creates, "copyOnWrite": caps.copy_on_write}
+        return parent.id, 202, said
+
+    return keyed(request, raw, answer)
 
 
 async def list_snapshots(request: Request) -> Response:
@@ -470,7 +606,8 @@ async def listing(pending: Awaitable[dict[str, object]]) -> dict[str, object]:
     try:
         return await pending
     except RuntimeUnavailable as why:
-        said = f"cannot list the runtime: {why.reason}"
+        logging.warning("reap: cannot list the runtime: %s", why.reason)
+        said = "cannot list the runtime; hostboxd's log says why"
         raise ApiError(Http.HOST_UNAVAILABLE, said, True) from why
 
 
@@ -522,6 +659,8 @@ ROUTES = (
     ("GET", "/healthz", healthz),
     ("POST", "/v1/admin/pair", make_code),
     ("POST", "/v1/pair", pair),
+    ("POST", "/v1/session", open_session),
+    ("GET", "/", dashboard),
     ("POST", "/v1/admin/tokens", create_token),
     ("GET", "/v1/admin/tokens", list_tokens),
     ("DELETE", "/v1/admin/tokens/{id}", revoke_token),
@@ -545,14 +684,19 @@ ROUTES = (
     ("POST", "/v1/machines/{id}/stop", lifecycle_route(Kind.STOP, wire.Stop)),
     ("POST", "/v1/machines/{id}/suspend", lifecycle_route(Kind.SUSPEND)),
     ("POST", "/v1/machines/{id}/resume", lifecycle_route(Kind.RESUME)),
+    ("POST", "/v1/machines/{id}/fork", fork_machine),
     ("PUT", "/v1/machines/{id}/activity-leases/{leaseId}", hold_lease),
     ("DELETE", "/v1/machines/{id}/activity-leases/{leaseId}", release_lease),
     ("POST", "/v1/machines/{id}/exec", exec_machine),
     ("GET", "/v1/machines/{id}/files", get_files),
     ("PUT", "/v1/machines/{id}/files", put_file),
     ("GET", "/v1/machines/{id}/files/content", read_content),
+    ("POST", "/v1/machines/{id}/access", ask_access),
     ("POST", "/v1/machines/{id}/snapshots", save_snapshot),
     ("GET", "/v1/snapshots", list_snapshots),
     ("GET", "/v1/snapshots/{id}", get_snapshot),
     ("DELETE", "/v1/snapshots/{id}", delete_snapshot),
+    ("PUT", "/v1/secrets/{name}", put_secret),
+    ("GET", "/v1/secrets", list_secrets),
+    ("DELETE", "/v1/secrets/{name}", delete_secret),
 )

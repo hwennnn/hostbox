@@ -62,7 +62,7 @@ def test_the_kernel_has_no_serial_console():
 
 def test_jailer_args_put_the_vm_in_its_own_uid_netns_and_cgroup():
     argv = jailer_args(
-        "/bin/jailer", "/bin/firecracker", "/var/lib/jail", 200001, 256, 2
+        "/bin/jailer", "/bin/firecracker", "/var/lib/jail", 200001, 256, 2, 2**30
     )
     assert argv == [
         "/bin/jailer",
@@ -78,6 +78,8 @@ def test_jailer_args_put_the_vm_in_its_own_uid_netns_and_cgroup():
         "--cgroup", "cpu.max=200000 100000",
         "--cgroup", "cpu.weight=100",
         "--resource-limit", "no-file=1024",
+        "--resource-limit", f"fsize={2**30}",
+        "--new-pid-ns",
         "--netns", "/var/run/netns/hostbox-200001",
         "--daemonize",
         "--",

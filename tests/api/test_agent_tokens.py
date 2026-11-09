@@ -53,7 +53,7 @@ def test_every_route_has_the_scope_rule_the_spec_gives_it(route):
     assert bool(RULES[route]) == (route not in NO_TOOL)
     tools = tool_rows(PAGE)
     pinned = {r for name in SCOPED for r in tools[name].routes}
-    wanted = route in pinned | {"GET /v1/operations/{id}"}
+    wanted = route in pinned | {"GET /v1/operations/{id}", "GET /v1/snapshots/{id}"}
     assert (t.TokenScope.MACHINE in RULES[route]) == wanted
 
 
@@ -75,7 +75,9 @@ def test_a_revoked_token_is_refused_on_the_very_next_request(fake):
         assert said(ended._http.get("/v1/host")) == (401, "invalid_key")
 
 
-@pytest.mark.parametrize("route", sorted(NO_TOOL - {"GET /healthz", "POST /v1/pair"}))
+@pytest.mark.parametrize(
+    "route", sorted(NO_TOOL - {"GET /healthz", "POST /v1/pair", "POST /v1/session"})
+)
 def test_a_route_with_no_tool_is_refused_even_at_scope_all(fake, route):
     client = mint(fake, "a", t.TokenScope.ALL)
     assert said(ask(client, *route.split())) == DENIED
@@ -115,6 +117,17 @@ def test_a_machine_token_works_on_its_machine_and_no_further(fake):
     for late in (60, 0, None):
         body = {"deleteAfterSeconds": late, "name": "x"}
         assert said(ask(client, "PATCH", f"/v1/machines/{id}", body)) == DENIED, late
+
+
+def test_an_own_token_adds_no_egress_host_beyond_the_template(fake):
+    client = mint(fake, "a")
+    hosts = {"egress": {"mode": "allowlist", "hosts": ["example.com"]}}
+    assert said(ask(client, "POST", "/v1/machines", hosts)) == DENIED
+    none = {"egress": {"mode": "allowlist"}}
+    made = ask(client, "POST", "/v1/machines", none)
+    assert made.status_code == 202
+    path = f"/v1/machines/{made.json()['machineId']}"
+    assert said(ask(client, "PATCH", path, hosts)) == DENIED
 
 
 def test_a_machine_token_cannot_change_egress_or_secrets(fake):

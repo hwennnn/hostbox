@@ -37,9 +37,16 @@ func becomeInit() {
 	if err := loopbackUp(); err != nil {
 		fmt.Fprintln(os.Stderr, "hostbox-agent: lo", err)
 	}
+	held, err := vsockListener()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: listen", err)
+	}
 	for {
 		server := exec.Command("/proc/self/exe", serverArgs(os.Args[1:])...)
 		server.Stdin, server.Stdout, server.Stderr = os.Stdin, os.Stderr, os.Stderr
+		if held != nil {
+			server.ExtraFiles = []*os.File{held}
+		}
 		err := server.Start()
 		for err == nil {
 			var pid int
@@ -103,7 +110,9 @@ func loopbackUp() error {
 	return nil
 }
 
-func listenVsock(loopback bool) (func() (io.ReadWriteCloser, error), error) {
+// vsockListener is made by process 1 and handed to each server it starts, so a
+// connection made while a server restarts waits in the backlog instead of failing.
+func vsockListener() (*os.File, error) {
 	socket, err := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -111,13 +120,43 @@ func listenVsock(loopback bool) (func() (io.ReadWriteCloser, error), error) {
 	sockaddrVM := [16]byte{afVsock, 0, 0, 0, 52, 0, 0, 0, 0xff, 0xff, 0xff, 0xff}
 	pointer := uintptr(unsafe.Pointer(&sockaddrVM))
 	if _, _, errno := syscall.Syscall(syscall.SYS_BIND, uintptr(socket), pointer, 16); errno != 0 {
+		syscall.Close(socket)
 		return nil, errno
+	}
+	if err := syscall.Listen(socket, syscall.SOMAXCONN); err != nil {
+		syscall.Close(socket)
+		return nil, err
+	}
+	return os.NewFile(uintptr(socket), "vsock"), nil
+}
+
+// heldListener is the listener process 1 passed as fd 3, made close-on-exec so no
+// command inherits it.
+func heldListener() *os.File {
+	var name [16]byte
+	size := uint32(len(name))
+	_, _, errno := syscall.Syscall(syscall.SYS_GETSOCKNAME, 3,
+		uintptr(unsafe.Pointer(&name)), uintptr(unsafe.Pointer(&size)))
+	if errno != 0 || binary.NativeEndian.Uint16(name[:2]) != afVsock {
+		return nil
+	}
+	syscall.CloseOnExec(3)
+	return os.NewFile(3, "vsock")
+}
+
+func listenVsock(loopback bool) (func() (io.ReadWriteCloser, error), error) {
+	listener := heldListener()
+	if listener == nil {
+		var err error
+		if listener, err = vsockListener(); err != nil {
+			return nil, err
+		}
 	}
 	flags := uintptr(syscall.SOCK_CLOEXEC | syscall.SOCK_NONBLOCK)
 	return func() (io.ReadWriteCloser, error) {
 		var peer [16]byte
 		size := uint32(len(peer))
-		conn, _, errno := syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(socket),
+		conn, _, errno := syscall.Syscall6(syscall.SYS_ACCEPT4, listener.Fd(),
 			uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&size)), flags, 0, 0)
 		if errno != 0 {
 			return nil, errno
@@ -128,7 +167,7 @@ func listenVsock(loopback bool) (func() (io.ReadWriteCloser, error), error) {
 			return nil, errors.New("peer is not the host")
 		}
 		return file, nil
-	}, syscall.Listen(socket, syscall.SOMAXCONN)
+	}, nil
 }
 
 func dialAs(network, address string, uid uint32) (conn net.Conn, err error) {

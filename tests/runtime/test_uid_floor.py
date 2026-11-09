@@ -44,4 +44,4 @@ def test_a_microvm_past_the_reservation_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(uid_claims, "microvm_uids", lambda: iter(()))
     runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
     with pytest.raises(base.RuntimeUnavailable, match="no guest uid"):
-        runtime._claim_uid()
+        runtime._claim_uid("m-a")

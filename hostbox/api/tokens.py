@@ -23,28 +23,36 @@ def shown(tx, token: t.Token) -> dict[str, object]:
     return wire.token(token, tx.count_machines_of(token.id))
 
 
-async def create_token(request: Request) -> Response:
-    body, now = wire.NewToken.parse(await request.body()), datetime.now(UTC)
+def mint(tx, body: wire.NewToken, now: datetime) -> tuple[t.Token, str]:
     value = f"hba_{secrets.token_urlsafe(32)}"
     days, machine = body.expiresInDays, body.machineId
+    held = tx.token_by_ref(body.name)
+    if held and tx.token_live(held.id, now):
+        raise ApiError(Http.NAME_TAKEN, f"a live token is named {body.name}")
+    token = t.Token(
+        id=t.TokenId(f"tok_{ulid()}"), name=body.name, scope=body.scope,
+        machine_id=machine and find(tx, machine).id, max_machines=body.maxMachines,
+        sha256=hashlib.sha256(value.encode()).hexdigest(), created=now,
+        expires=days and now + timedelta(days=days), last_used=None, revoked=None,
+    )  # fmt: skip
+    tx.insert_token(token)
+    return token, value
+
+
+async def create_token(request: Request) -> Response:
+    body, now = wire.NewToken.parse(await request.body()), datetime.now(UTC)
     with request.app.state.store.transaction() as tx:
-        held = tx.token_by_ref(body.name)
-        if held and tx.token_live(held.id, now):
-            raise ApiError(Http.NAME_TAKEN, f"a live token is named {body.name}")
-        token = t.Token(
-            id=t.TokenId(f"tok_{ulid()}"), name=body.name, scope=body.scope,
-            machine_id=machine and find(tx, machine).id, max_machines=body.maxMachines,
-            sha256=hashlib.sha256(value.encode()).hexdigest(), created=now,
-            expires=days and now + timedelta(days=days), last_used=None, revoked=None,
-        )  # fmt: skip
-        tx.insert_token(token)
+        token, value = mint(tx, body, now)
         return JSONResponse(shown(tx, token) | {"token": value}, 201)
 
 
+def listed(tx, now: datetime) -> list[dict[str, object]]:
+    return [shown(tx, x) for x in tx.tokens(now - LISTED_AFTER_REVOKE)]
+
+
 async def list_tokens(request: Request) -> Response:
-    since = datetime.now(UTC) - LISTED_AFTER_REVOKE
     with request.app.state.store.transaction() as tx:
-        return JSONResponse({"tokens": [shown(tx, x) for x in tx.tokens(since)]})
+        return JSONResponse({"tokens": listed(tx, datetime.now(UTC))})
 
 
 async def revoke_token(request: Request, id: str) -> Response:

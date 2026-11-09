@@ -44,7 +44,7 @@ def test_a_ready_host_has_nothing_to_say():
     found = report(READY)
     assert {f.verdict for f in found.findings} == {Verdict.OK}
     assert found.ready
-    assert found.pool.max_instances == 23
+    assert found.pool.max_instances == 22
 
 
 @pytest.mark.parametrize(
@@ -184,8 +184,8 @@ def test_a_busy_install_is_not_stopped_by_what_its_machines_use():
 
 
 def test_the_disk_check_stops_where_the_self_test_would_fail():
-    assert row(replace(READY, disk_free_gib=14), "Disk").verdict is Verdict.STOP
-    enough = report(replace(READY, disk_free_gib=15))
+    assert row(replace(READY, disk_free_gib=17), "Disk").verdict is Verdict.STOP
+    enough = report(replace(READY, disk_free_gib=18))
     assert enough.ready and enough.pool.disk_budget_gib == 5
     assert enough.pool.max_instances == 1
 

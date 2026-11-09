@@ -4,6 +4,7 @@ import pickle
 import posixpath
 import shlex
 import signal
+import socket
 from base64 import b64encode
 from collections.abc import AsyncIterator, Callable, Iterable
 from copy import deepcopy
@@ -14,6 +15,7 @@ from typing import Literal
 
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
+from hostbox.egress.proxy import Proxy
 from hostbox.runtime import base, guest_files
 
 COUNTER = 'i=0; while :; do i=$((i+1)); echo "$$ $i" >> /data/count; sleep 0.05; done'
@@ -25,11 +27,20 @@ INTERLEAVED = "echo one; sleep 0.2; echo two >&2; sleep 0.2; echo three"
 SPLIT_CHARACTER = r"printf '\xc3'; sleep 0.2; printf '\xa9'"
 JUST_OVER_THE_HOLD = f"head -c {2**20 + 2**16} /dev/zero"
 FLOOD = "yes"
-WRITES_THEN_HANGS = f"{JUST_OVER_THE_HOLD}; sleep 30"
+WEB = "python3 -m http.server 8000"
+LISTING = b"HTTP/1.0 200 OK\r\n\r\n<title>Directory listing for /</title>\n"
+WRITES_THEN_EXITS = f"{JUST_OVER_THE_HOLD}; touch /data/written"
+WRITES_THEN_HANGS = f"{WRITES_THEN_EXITS}; sleep 30"
 SCRIPTED = {
     JUST_OVER_THE_HOLD: (("stdout", bytes(2**20)), ("stdout", bytes(2**16))),
     INTERLEAVED: (("stdout", b"one\n"), ("stderr", b"two\n"), ("stdout", b"three\n")),
     SPLIT_CHARACTER: (("stdout", b"\xc3"), ("stdout", b"\xa9")),
+}
+SCRIPTED[WRITES_THEN_EXITS] = SCRIPTED[JUST_OVER_THE_HOLD]
+MARKS = {
+    TRAP_TERM: "/data/armed",
+    WRITES_THEN_EXITS: "/data/written",
+    WRITES_THEN_HANGS: "/data/written",
 }
 DANGLING = ("|", "||", "&&", ">", "<")
 DIRECTORIES = ("/", "/data", "/data/home", "/tmp", "/usr")
@@ -92,6 +103,23 @@ def _finished(code: int, stdout=b"", stderr=b"", oom_killed=False) -> _Process:
     process = _Process(stdout, stderr)
     process.end(base.ExitStatus(code, 9 if oom_killed else None, False, oom_killed))
     return process
+
+
+class _Web(asyncio.Protocol):
+    """A page while WEB runs, and a closed connection when nothing listens."""
+
+    def __init__(self, listening: bool) -> None:
+        self.listening = listening
+
+    def connection_made(self, transport) -> None:
+        self.transport = transport
+        if not self.listening:
+            transport.close()
+
+    def data_received(self, data: bytes) -> None:
+        if data.endswith(b"\r\n\r\n"):
+            self.transport.write(LISTING)
+            self.transport.close()
 
 
 def _is_mib(size: str) -> bool:
@@ -198,6 +226,7 @@ class FakeRuntime:
         self._state = state_dir and state_dir / "host.pickle"
         self._host = host or self._load()
         self.templates = list(templates)
+        self.proxy = Proxy()
 
     def _load(self) -> FakeHost:
         if self._state and self._state.exists():
@@ -312,7 +341,15 @@ class FakeRuntime:
             self.faults.reach("removal")
             instance.status = replace(instance.status, phase="ready")
             self._tick(instance)
+        self._send_policy()
         return instance.status
+
+    async def update_egress(self, instance_id: str, network: base.NetworkSpec) -> None:
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is None or instance.status.phase != "ready":
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        instance.spec = replace(instance.spec, network=network)
+        self._send_policy()
 
     async def destroy_instance(self, instance_id: str, grace_seconds: int = 0) -> None:
         instance = self._mine(self._host.instances).get(instance_id)
@@ -323,6 +360,20 @@ class FakeRuntime:
             self._write(instance, "/data/term", b"")
         instance.end_processes()
         del self._host.instances[instance_id]
+        self._send_policy()
+
+    def _send_policy(self) -> None:
+        """A machine with hosts reaches the proxy from the pair ("proxy", its id)."""
+        self.proxy.set_policy([
+            {"local": "proxy", "peer": i.spec.machine_id,
+             "machine": i.spec.machine_id, "hosts": list(i.spec.network.hosts)}
+            for i in self._mine(self._host.instances).values()
+            if isinstance(i.spec.network, base.ProxyOnly)
+        ])  # fmt: skip
+
+    async def egress_counts(self) -> dict[tuple[str, str], int]:
+        self._send_policy()
+        return {(c["machine"], c["result"]): c["count"] for c in self.proxy.counts()}
 
     async def list_instances(self) -> list[base.InstanceStatus]:
         return [i.status for i in self._mine(self._host.instances).values()]
@@ -351,9 +402,21 @@ class FakeRuntime:
     async def exec(self, instance_id: str, spec: base.ExecSpec) -> _Process:
         instance = self._mine(self._host.instances).get(instance_id)
         if instance is None or instance.status.phase != "ready":
-            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+            raise base.NotSent(f"{instance_id} is not running")
         self._tick(instance)
         return self._run(instance, spec)
+
+    async def open_stream(
+        self, instance_id: str, target: base.StreamTarget
+    ) -> base.ByteStream:
+        instance = self._mine(self._host.instances).get(instance_id)
+        if instance is None or instance.status.phase != "ready":
+            raise base.RuntimeUnavailable(f"{instance_id} is not running")
+        listening = WEB in instance.memory.running.values()
+        ours, theirs = socket.socketpair()
+        web = _Web(listening and target == base.TcpPort(8000))
+        await asyncio.get_running_loop().connect_accepted_socket(lambda: web, theirs)
+        return await asyncio.open_connection(sock=ours)
 
     async def stats(self, instance_id: str) -> base.Stats:
         instance = self._mine(self._host.instances).get(instance_id)
@@ -408,12 +471,12 @@ class FakeRuntime:
     def _run_line(
         self, instance: _Instance, spec: base.ExecSpec, line: str
     ) -> _Process:
+        if line in MARKS:
+            self._write(instance, MARKS[line], b"")
         if line in SCRIPTED:
             return replace(_finished(0), parts=SCRIPTED[line])
-        if line in (COUNTER, TRAP_TERM, FLOOD, WRITES_THEN_HANGS):
+        if line in (COUNTER, TRAP_TERM, FLOOD, WRITES_THEN_HANGS, WEB):
             memory = instance.memory
-            if line == TRAP_TERM:
-                self._write(instance, "/data/armed", b"")
             pid = max(memory.counts, default=1) + 1
             memory.counts[pid] = 0
             memory.running[pid] = line

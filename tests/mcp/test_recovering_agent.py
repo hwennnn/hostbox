@@ -1,5 +1,6 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from time import monotonic, sleep
 
 import pytest
@@ -21,7 +22,9 @@ from hostbox.store.store import Store
 __all__ = ["rig"]
 BIG = 2**20 + 1
 TEXT = ("".join(map(chr, range(97, 123))) * BIG)[:BIG]
-ATTEMPTS, PAUSE_SECONDS = 8, 2
+ATTEMPTS, PAUSE_SECONDS, DEPTH = 8, 2, 3
+CHOICE = re.compile(r"(\w+), or (\w+) if the machine is (\w+)")
+WHEN = re.compile(r"(\w+) for an? (\w+) machine")
 
 
 class Follower:
@@ -29,6 +32,7 @@ class Follower:
 
     def __init__(self, agent):
         self.agent, self.seen, self.offered = agent, [], agent.tools()
+        self.depth = 0
         names = "|".join(sorted((t.name for t in TOOLS), key=len, reverse=True))
         self.named = re.compile(rf"(?<!or )\b({names})\b")
 
@@ -37,18 +41,23 @@ class Follower:
         return self.recover(tool, arguments, value) if failed else value
 
     def recover(self, tool, arguments, refusal):
-        for _ in range(ATTEMPTS):
-            self.seen.append(refusal["code"])
-            outcome = self.follow(tool, arguments, refusal)
-            if outcome is None:
-                return None
-            failed, refusal = outcome
-            if not failed:
-                return refusal
+        assert self.depth < DEPTH, f"recovering {tool} is refused too deep: {refusal}"
+        self.depth += 1
+        try:
+            for _ in range(ATTEMPTS):
+                self.seen.append(refusal["code"])
+                outcome = self.follow(tool, arguments, refusal)
+                if outcome is None:
+                    return None
+                failed, refusal = outcome
+                if not failed:
+                    return refusal
+        finally:
+            self.depth -= 1
         raise AssertionError(f"{tool} never recovered: {refusal}")
 
     def follow(self, tool, arguments, refusal):
-        step, answer = refusal["next"], None
+        step, answer = self.choose(refusal["next"], arguments), None
         self.fix(step, arguments, refusal["message"])
         if step.startswith(("Wait", "Let a call")):
             sleep(refusal["retryAfterSeconds"] or PAUSE_SECONDS)
@@ -56,11 +65,23 @@ class Follower:
             assert named in self.offered, f"{step} names a tool this scope lacks"
             if named == tool and f"{tool} again" in step:
                 return self.agent.call(tool, **arguments)
-            if named != tool and self.wanted(named, step, arguments):
+            if named != tool:
                 for given in self.inputs(named, refusal, arguments):
-                    answer = self.agent.tool(named, **given)
+                    if (answer := self.call(named, **given)) is None:
+                        return None
                 self.learn(named, answer, arguments)
         return None if answer is None else (False, answer)
+
+    def choose(self, step, arguments):
+        """Keep, of each tool the step names for a state, only those for this one."""
+        if not CHOICE.search(step) and not WHEN.search(step):
+            return step
+        given = {k: v for k, v in arguments.items() if k == "machine"}
+        found = self.call("get_machine", **given)
+        assert found is not None, f"no state to choose by in {step}"
+        state = found["state"]
+        step = CHOICE.sub(lambda m: m[2] if m[3] == state else m[1], step)
+        return WHEN.sub(lambda m: m[1] if m[2] == state else "", step)
 
     def fix(self, step, arguments, message):
         if "Fix the argument the message names" in step:
@@ -77,13 +98,6 @@ class Follower:
             arguments["name"] += "-2"
         if "without failFast" in step:
             arguments.pop("failFast")
-
-    def wanted(self, named, step, arguments):
-        state = re.search(rf"{named} for an? (\w+) machine", step)
-        if state is None:
-            return True
-        found = self.agent.tool("get_machine", machine=arguments["machine"])
-        return found["state"] == state.group(1)
 
     def inputs(self, named, refusal, arguments):
         if named == "get_operation":
@@ -113,6 +127,35 @@ class Follower:
             arguments["path"] = files[0]["path"]
 
 
+class Scripted:
+    """An agent whose answers are written in advance, tool by tool."""
+
+    def __init__(self, answers):
+        self.answers = answers
+
+    def tools(self):
+        schema = {"inputSchema": {"properties": {"machine": {}}}}
+        return {name: schema for name in self.answers}
+
+    def call(self, tool, /, **arguments):
+        return self.answers[tool].pop(0)
+
+
+def test_a_state_lookup_that_is_refused_is_recovered_by_following_next():
+    unavailable = {
+        "code": "host_unavailable",
+        "message": "hostboxd is restarting",
+        "next": "Wait, then call get_machine again.",
+        "retryAfterSeconds": 0.01,
+    }
+    lookups = [(True, unavailable), (False, {"state": "suspended"})]
+    agent = Scripted({"get_machine": lookups})
+    step = "start_machine, or resume_machine if the machine is suspended"
+    follower = Follower(agent)
+    assert follower.choose(step, {"machine": "m"}) == "resume_machine"
+    assert follower.seen == ["host_unavailable"]
+
+
 class Local(Agent):
     """An Agent whose calls go through hostbox mcp's Server in this process."""
 
@@ -132,9 +175,9 @@ def limited(tmp_path):
         templates=(FAKE_TEMPLATE,),
     )  # fmt: skip
     budget = Budget(max_instances=1, mem_budget_mib=4096, vcpu_budget=4)
-    app = create_app(store, runtime, Host(budget=budget, max_queue=1), "hbo_t")
-    server = Listening(app)
-    yield server, app
+    host = Host(budget=budget, max_queue=1)
+    server = Listening(partial(create_app, store, runtime, host, "hbo_t"))
+    yield server, server.app
     server.stop()
     store.close()
 
@@ -177,7 +220,7 @@ def test_a_scripted_agent_recovers_from_each_refusal_by_following_next(follower)
     assert gone == {"deleted": True}
     assert follower.seen == [
         "unknown_field", "name_taken", "spec_not_allowed", "bad_request", "not_found",
-        "machine_not_running", "missing_parent", "not_a_file", "too_large",
+        "missing_parent", "not_a_file", "too_large",
         "machine_not_stopped", "delete_confirmation_required",
     ]  # fmt: skip
 
@@ -222,6 +265,9 @@ def test_a_scripted_agent_gets_past_each_limit_by_following_next(limited):
     assert follower.recover("create_machine", sized, refusal)["state"] == "running"
     secret = {"name": "s", "secrets": ["k"], "desiredState": "stopped"}
     assert follower.call("create_machine", **secret)["state"] == "stopped"
+    labelled = {"machine": "s", "egress": {"mode": "allowlist"}, "secrets": ["k"]}
+    labelled["metadata"] = {"k": "v"}
+    assert follower.call("update_machine", **labelled)["metadata"] == {"k": "v"}
     follower.scratch = "/data/home/fill"
     follower.call("exec", machine="a", cmd=f"fallocate -l 1024M {follower.scratch}")
     note = {"machine": "a", "path": "/data/home/n", "content": "x"}
@@ -242,8 +288,8 @@ def test_a_scripted_agent_gets_past_each_limit_by_following_next(limited):
     queued["name"] = "r"
     assert follower.recover("create_machine", queued, refusal)["state"] == "queued"
     assert follower.seen == [
-        "host_unavailable", "feature_disabled", "no_space", "concurrency_limit",
-        "quota_exceeded",
+        "host_unavailable", "bad_request", "feature_disabled", "no_space",
+        "concurrency_limit", "quota_exceeded",
     ]  # fmt: skip
     body = {"name": "own", "scope": "own", "maxMachines": 1}
     token = Client(server.url, "hbo_t").create_token(body)["token"]
@@ -251,3 +297,21 @@ def test_a_scripted_agent_gets_past_each_limit_by_following_next(limited):
     own.finished = own.call("create_machine", name="o1", desiredState="stopped")["name"]
     assert own.call("create_machine", name="o2", desiredState="stopped")["name"] == "o2"
     assert own.seen == ["quota_exceeded"]
+
+
+def test_a_scripted_agent_wakes_a_suspended_machine_by_following_next(hostbox):
+    follower = Follower(agent := Agent(hostbox.env()))
+    agent.tool("create_machine", name="z")
+    agent.tool("suspend_machine", machine="z")
+    assert follower.call("exec", machine="z", cmd="true")["exitCode"] == 0
+    agent.tool("suspend_machine", machine="z")
+    held = follower.call("hold_lease", machine="z", lease="work")
+    assert held["leaseId"] == "work"
+    assert agent.tool("get_machine", machine="z")["state"] == "running"
+    agent.tool("suspend_machine", machine="z")
+    assert follower.call("save_snapshot", machine="z", name="kept")["name"] == "kept"
+    assert agent.tool("get_machine", machine="z")["state"] == "stopped"
+    assert follower.seen == [
+        "machine_not_running", "machine_not_stopped", "operation_conflict",
+    ]  # fmt: skip
+    assert agent.close() == 0

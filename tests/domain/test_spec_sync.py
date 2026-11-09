@@ -27,6 +27,7 @@ RECORDS = {
     "slots": types.Slot,
     "snapshots": types.Snapshot,
     "tokens": types.Token,
+    "secrets": types.Secret,
     "idempotency": types.Idempotency,
     "leases": types.Lease,
     "execs": types.Exec,
@@ -90,7 +91,8 @@ def test_states_match_model_and_domain_md():
     assert types.RESTING_STATES == resting == model_set("Stable") - {"absent"}
     assert types.TRANSITIONAL_STATES == transitional == model_set("Transitional")
     assert set(types.MachineState) == resting | transitional == set(ticked(api_states))
-    assert set(types.OperationType) - {"snapshot"} == model_set("Ops") - {"none"}
+    held_still = {"snapshot", "update_egress"}
+    assert set(types.OperationType) - held_still == model_set("Ops") - {"none"}
 
 
 @pytest.mark.parametrize(
@@ -117,10 +119,10 @@ def test_records_match_domain_md():
     }
 
 
-def test_runtime_protocol_has_the_specs_19_methods():
+def test_runtime_protocol_has_the_specs_21_methods():
     block = re.search(r"class Runtime\(Protocol\):.*?```", RUNTIME, re.DOTALL).group()
     methods = re.findall(r"def (\w+)\(", block)
-    assert len(methods) == 19
+    assert len(methods) == 21
     members = inspect.getmembers(base.Runtime, inspect.isfunction)
     assert set(methods) == {name for name, _ in members if not name.startswith("_")}
 
