@@ -288,7 +288,7 @@ def test_a_scripted_agent_gets_past_each_limit_by_following_next(limited):
     queued["name"] = "r"
     assert follower.recover("create_machine", queued, refusal)["state"] == "queued"
     assert follower.seen == [
-        "host_unavailable", "bad_request", "feature_disabled", "no_space",
+        "host_unavailable", "bad_request", "no_space",
         "concurrency_limit", "quota_exceeded",
     ]  # fmt: skip
     body = {"name": "own", "scope": "own", "maxMachines": 1}

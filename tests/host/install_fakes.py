@@ -49,6 +49,8 @@ class Machine:
             os.truncate(argv[-1], int(argv[2][:-1]) * 2**30)
         elif said == "systemctl enable --now hostbox-pool.service":
             mount(self.root)
+        elif argv[:2] == ("mount", "-o"):
+            mount(self.root, argv[2].removeprefix("remount,") == "nodev")
         elif argv[0] == "usermod":
             self.add_subordinate(argv)
         elif said.startswith("docker load"):
@@ -78,15 +80,20 @@ class Machine:
         return [call for call in self.calls if not reads(call)]
 
 
-def mount(root):
+def mount(root, nodev=None):
     """The pool's unit mounts the pool, and what is inside it shows at the folder."""
     data, inside = root / "var/lib/hostbox", root / "inside-the-pool"
     if inside.is_dir():
         data.rmdir()
         inside.rename(data)
+    if nodev is None:
+        unit = root / "etc/systemd/system/hostbox-pool.service"
+        nodev = "nodev" in unit.read_text() if unit.exists() else False
+    options = "rw,nosuid,nodev" if nodev else "rw,nosuid"
     info = root / "proc/self/mountinfo"
     info.parent.mkdir(parents=True, exist_ok=True)
-    info.write_text("36 25 7:0 / /var/lib/hostbox rw - xfs /dev/loop0 rw,prjquota\n")
+    line = f"36 25 7:0 / /var/lib/hostbox {options} - xfs /dev/loop0 rw,prjquota\n"
+    info.write_text(line)
 
 
 def unmount(root):
@@ -148,3 +155,21 @@ def spoil_opt(root, kind):
     elif kind == "empty folder":
         opt.mkdir()
     return opt
+
+
+
+
+def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs"):
+    """A release that carries Firecracker: the two binaries, a kernel, and a rootfs."""
+    release_at(folder, version)
+    (folder / "bin").mkdir()
+    files = {
+        "firecracker": "bin/firecracker", "jailer": "bin/jailer",
+        "kernel": "templates/vmlinux-6.1.188", "rootfs": "templates/base.ext4",
+    }  # fmt: skip
+    for name, file in files.items():
+        (folder / file).write_bytes(rootfs if name == "rootfs" else name.encode())
+    vm = {name: {"file": f, "sha256": sha256(folder / f)} for name, f in files.items()}
+    manifest = json.loads((folder / "manifest.json").read_text()) | {"vm": vm}
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    return Release.at(folder)

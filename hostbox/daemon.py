@@ -110,11 +110,14 @@ def started_runtime(
         return FakeRuntime(capabilities, install_id, None, templates, state_dir), {}
     if kind == "firecracker":
         try:
-            runtime = FirecrackerRuntime(install_id, dirs().data, allowed=allowed)
+            runtime = FirecrackerRuntime(
+                install_id, dirs().data, allowed=allowed, grant=grant,
+                authority=dirs().data / "egress-authority.json",
+            )  # fmt: skip
         except RuntimeUnavailable as why:
             raise CannotStart(f"cannot run Firecracker: {why.reason}") from why
         virt = command(("systemd-detect-virt", "--vm")).strip()
-        version = command(("firecracker", "--version")).split("\n")[0]
+        version = command((str(runtime.firecracker), "--version")).split("\n")[0]
         wall = isolation(VirtualMachine(), nested=virt not in ("", "none"))
         return runtime, {"runtime_version": version, **wall}
     pool = DiskPool(Path(config["disk_pool"])) if "disk_pool" in config else None

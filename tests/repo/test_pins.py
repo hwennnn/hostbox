@@ -72,6 +72,9 @@ def test_firecracker_has_a_checked_in_sha256():
     assert ". templates/firecracker/pin" in check
     assert '"$FIRECRACKER_SHA256_x86_64  ' in check
     assert ".sha256.txt" not in check
+    script = RELEASE.read_text()
+    assert '"FIRECRACKER_SHA256_$(uname -m)" firecracker)' in script
+    assert 'sed -n "s/^$1=//p" "templates/$2/pin"' in script
 
 
 def test_the_release_build_requires_hashes():

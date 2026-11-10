@@ -3,14 +3,17 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
-from test_runtime_contract import contract, sh, spec
+from test_runtime_contract import appears, contract, guest, sh, spec
 
 from hostbox.runtime import base
+from hostbox.runtime import microvm_net as net
 
 pytestmark = pytest.mark.kvm
 LISTED, OTHER = "example.com", "example.org"
@@ -28,21 +31,65 @@ def through(target):
 print(json.dumps({t: through(t) for t in TARGETS}))
 """
 OPENED = "HTTP/1.1 200 Connection established TLS"
-DOCKER_FORWARD = """
-if iptables -nL DOCKER-USER >/dev/null 2>&1; then
-    iptables {verb} DOCKER-USER -i hostbox-p+ -j ACCEPT
-    iptables {verb} DOCKER-USER -o hostbox-p+ -j ACCEPT
-fi
+OUTSIDERS = """
+echo 1 > /proc/sys/net/ipv4/ip_forward
+for n in 0 1; do
+    ip netns add fwprobe$n
+    ip link add fwprobe$n type veth peer name eth0 netns fwprobe$n
+    ip addr add 10.203.0.$((n * 4 + 1))/30 dev fwprobe$n
+    ip link set fwprobe$n up
+    ip -n fwprobe$n addr add 10.203.0.$((n * 4 + 2))/30 dev eth0
+    ip -n fwprobe$n link set eth0 up
+    ip -n fwprobe$n route add default via 10.203.0.$((n * 4 + 1))
+done
 """
+KNOCK = "import socket; socket.create_connection(('10.203.0.6', 8000), timeout=3)"
+LISTEN = "import signal, socket; s = socket.create_server(('10.203.0.6', 8000))\n"
+LISTEN += "signal.pause()"
+
+
+def knocked(seconds):
+    """Whether a namespace that is not hostbox's reaches another through the host."""
+    argv = ["ip", "netns", "exec", "fwprobe0", sys.executable, "-c", KNOCK]
+    deadline = time.monotonic() + seconds
+    while subprocess.run(argv, capture_output=True).returncode:
+        if time.monotonic() > deadline:
+            return False
+    return True
 
 
 @pytest.fixture
-def forwarded():
-    """Docker's forward policy would drop the proxy's route out on a host that runs
-    both, so the test opens it while it runs."""
-    subprocess.run(["sh", "-ec", DOCKER_FORWARD.format(verb="-I")], check=True)
-    yield
-    subprocess.run(["sh", "-ec", DOCKER_FORWARD.format(verb="-D")], check=True)
+def forward_dropped():
+    """The host's FORWARD policy drops, as Docker sets it, and two namespaces that
+    are not hostbox's are wired to route through the host: they reach each other
+    until the drop is set, and the test checks they no longer do."""
+    said = subprocess.run(["iptables", "-S", "FORWARD"], capture_output=True,
+                          text=True, check=True).stdout.splitlines()  # fmt: skip
+    policy = next(line.split()[2] for line in said if line.startswith("-P "))
+    subprocess.run(["sh", "-c", GONE], check=True)
+    server = None
+    try:
+        subprocess.run(["sh", "-ec", OUTSIDERS], check=True)
+        argv = ["ip", "netns", "exec", "fwprobe1", sys.executable, "-c", LISTEN]
+        server = subprocess.Popen(argv)
+        subprocess.run(["iptables", "-P", "FORWARD", "ACCEPT"], check=True)
+        assert knocked(10)
+        subprocess.run(["iptables", "-P", "FORWARD", "DROP"], check=True)
+        yield
+    finally:
+        subprocess.run(["iptables", "-P", "FORWARD", policy], check=True)
+        if server:
+            server.kill()
+            server.wait()
+        subprocess.run(["sh", "-c", GONE], check=True)
+
+
+GONE = """for n in 0 1; do
+    ip netns del fwprobe$n 2>/dev/null
+    for _ in $(seq 50); do
+        ip link show fwprobe$n >/dev/null 2>&1 || break; sleep 0.1
+    done
+done"""  # the kernel removes a deleted namespace's veth a moment later
 
 
 async def through(runtime, *targets):
@@ -64,6 +111,19 @@ def held(pid, namespace):
     }  # fmt: skip
 
 
+def forward_rules_in(install_id):
+    """hostbox's forward rules as the host's iptables lists them."""
+    link = net.out_link(install_id)
+    said = subprocess.run(["iptables", "-S"], capture_output=True, text=True)
+    return [line for line in said.stdout.splitlines() if link in line]
+
+
+def lose_forward_rules(install_id):
+    chain = net.forward_chain()
+    for rule in net.forward_rules(install_id, chain):
+        subprocess.run(["iptables", "-D", *rule], check=True)
+
+
 async def opened_after_restart(runtime, before):
     """A new proxy that has taken its policy is listening."""
     deadline = time.monotonic() + 30
@@ -75,7 +135,7 @@ async def opened_after_restart(runtime, before):
 
 @contract
 async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace(
-    firecracker_runtimes, forwarded
+    firecracker_runtimes, forward_dropped
 ):
     runtime = firecracker_runtimes()
     hosts = {"m-a": [LISTED]}
@@ -88,6 +148,7 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     assert set(found.values()) == {"HTTP/1.1 403 Forbidden"}, found
     counted = await runtime.egress_counts()
     assert counted == {("m-a", "allowed"): 1, ("m-a", "refused"): 3}
+    assert not knocked(0)
     namespace = f"hostbox-egress-{runtime.install_id}"
     assert held(runtime.proxy.pid, namespace) == {
         "uid": ["65534"] * 4, "gid": ["65534"] * 4, "groups": "", "caps": 0,
@@ -103,7 +164,96 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     before = runtime.proxy.pid
     os.kill(before, signal.SIGKILL)
     await opened_after_restart(runtime, before)
-    await runtime.destroy_instance("i-a")
-    assert runtime.proxy is None and not Path(f"/proc/{before}").exists()
+
+    rules = forward_rules_in(runtime.install_id)
+    assert len(rules) == 2
+    lose_forward_rules(runtime.install_id)
+    hosts["m-b"] = [OTHER]
+    await runtime.ensure_disk("m-b", 1, None)
+    joined = replace(spec(runtime, "i-b", "m-b"), network=base.ProxyOnly((OTHER,)))
+    await runtime.ensure_instance(joined)
+    assert (await through(runtime, OTHER))[OTHER].startswith(OPENED)
+    assert forward_rules_in(runtime.install_id) == rules
+
+    lose_forward_rules(runtime.install_id)
+    with runtime.wiring:
+        runtime.proxy = None
+    restarted = firecracker_runtimes()
+    restarted.allowed = lambda: dict(hosts)
+    await restarted.list_instances()
+    assert (await through(restarted, OTHER))[OTHER].startswith(OPENED)
+    assert forward_rules_in(runtime.install_id) == rules
+    await restarted.destroy_instance("i-b")
+    await restarted.destroy_instance("i-a")
+    assert restarted.proxy is None and not Path(f"/proc/{before}").exists()
     tables = subprocess.run(["nft", "list", "tables"], capture_output=True, text=True)
     assert namespace not in tables.stdout
+    rules = subprocess.run(["iptables", "-S"], capture_output=True, text=True)
+    assert net.out_link(runtime.install_id) not in rules.stdout
+
+
+PEEK = r"""
+import os, socket, sys
+proc, control = f"/proc/{sys.argv[1]}", sys.argv[2]
+for job in (lambda: open(f"{proc}/mem", "rb"), lambda: os.listdir(f"{proc}/fd"),
+            lambda: socket.socket(socket.AF_UNIX).connect(control)):  # fmt: skip
+    try:
+        job()
+        print("read")
+    except OSError as why:
+        print(type(why).__name__)
+"""
+WAITER = """touch /data/waiting; until [ -e /data/go ]; do sleep 0.1; done
+curl -so /dev/null -H "Authorization: $KEY" https://example.com/; touch /data/done"""
+
+
+def holding(value, *folders):
+    """The files under the folders, short of a disk, that hold value."""
+    paths = [p for f in folders for p in Path(f).rglob("*") if p.is_file()]
+    small = [p for p in paths if not p.is_symlink() and p.stat().st_size < 2**24]
+    return [str(p) for p in small if value.encode() in p.read_bytes()]
+
+
+@contract
+async def test_a_secret_reaches_its_proxy_alone_and_goes_with_its_machine(
+    firecracker_runtimes, forward_dropped
+):
+    runtime = firecracker_runtimes()
+    real = f"not-a-credential-{uuid4().hex}"
+    given = {"hosts": [LISTED], "header": "authorization", "value": f"Bearer {real}"}
+    runtime.grant = lambda name: given if name == "KEY" else None
+    runtime.authority = runtime.installs / runtime.install_id / "authority.json"
+    runtime.allowed = lambda: {"m-a": [LISTED], "m-b": [LISTED]}
+    for machine in ("m-a", "m-b"):
+        await runtime.ensure_disk(machine, 1, None)
+    chosen = replace(spec(runtime), network=base.ProxyOnly((LISTED,), ("KEY",)))
+    await runtime.ensure_instance(chosen)
+    other = spec(runtime, "i-b", "m-b")
+    await runtime.ensure_instance(replace(other, network=base.ProxyOnly((LISTED,))))
+    status, out, _ = await sh(runtime, "env; cat /run/hostbox/certs.pem")
+    placeholder = runtime._read("i-a").env["KEY"]
+    assert status.exit_code == 0 and f"KEY={placeholder}" in out.decode()
+    assert runtime.ca["cert"] in out.decode() and real not in out.decode()
+    assert real in json.dumps(runtime.sent[1])
+    proxy = runtime.proxy.pid
+    assert Path(f"/proc/{proxy}/mem").stat().st_uid == 0
+    for uid in (net.PROXY_UID, runtime._read("i-a").uid):
+        argv = ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups",
+                net.PYTHON, "-I", "-c", PEEK, str(proxy), str(runtime.control)]
+        peeked = subprocess.run(argv, capture_output=True, text=True, check=True)
+        assert set(peeked.stdout.split()) == {"PermissionError"}, uid
+    assert holding(real, runtime.root, "/run/hostbox") == []
+    assert runtime.authority.stat().st_mode & 0o777 == 0o600
+    await runtime.exec("i-a", guest(WAITER))
+    await appears(runtime, "/data/waiting")
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await runtime.ensure_instance(replace(chosen, restore=True))
+    await sh(runtime, "touch /data/go")
+    await appears(runtime, "/data/done")
+    assert await runtime.egress_counts() == {("m-a", "substituted"): 1}
+    await runtime.destroy_instance("i-a")
+    assert real not in json.dumps(runtime.sent) and runtime.proxy.pid == proxy
+    await runtime.destroy_instance("i-b")
+    assert runtime.sent is None and not Path(f"/proc/{proxy}").exists()
+

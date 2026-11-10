@@ -10,6 +10,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from hostbox.host import boot
 from hostbox.host.box import Box, Failed, fits, read
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, report
 from hostbox.host.disk import (
@@ -57,6 +58,7 @@ from hostbox.host.plan import (
     Pool,
     Refused,
     SharedKernel,
+    VirtualMachine,
     isolation,
     pick_runtime,
     pool_line,
@@ -66,6 +68,7 @@ from hostbox.host.probe import PORT, HostFacts
 from hostbox.host.release import (
     Release,
     add_template,
+    add_vm,
     check_unfinished,
     numbers,
     point_link,
@@ -81,10 +84,12 @@ INSTALL_LABEL = "hostbox.install"
 PID_FILE = "/run/hostbox/hostboxd.pid"
 UNITS = (SERVICE, SLICE)
 FINISH = "Run the upgrade again to finish, or hostbox host upgrade --rollback"
-NOT_YET = (
-    "this version of hostbox installs Docker only",
-    "wait for a release that installs Firecracker",
+NO_VM = ("this release carries no Firecracker", "install from a release that does")
+KEPT = (
+    "this host was installed on Docker, and an upgrade keeps its machines there",
+    "delete its machines",
 )
+Wall = VirtualMachine | SharedKernel
 EXPOSE_LATER = 'to reach it inside your tailnet later, run "sudo hostbox host expose"'
 PAIR_LATER = 'run "sudo hostbox pair" on the host for a code'
 
@@ -137,19 +142,62 @@ def preflight(found: Report, existing: bool, force: bool) -> None:
         raise Refused("; ".join(stops))
 
 
-def wall_for(facts: HostFacts, options: Options) -> SharedKernel:
+def wall_for(facts: HostFacts, options: Options, release: Release) -> Wall:
+    wanted = options.runtime, options.require_vm
+    if options.runtime == "docker" or facts.kvm_failed:
+        return pick_runtime(facts.kvm_failed, False, facts.virt, *wanted)
+    if not release.vm:
+        if options.require_vm or options.runtime == "firecracker":
+            raise Refused(f"{NO_VM[0]}, so a virtual machine cannot be required")
+        return SharedKernel(*NO_VM)
+    why = boot.failure(release)
+    if why:
+        print(f"The test microVM failed: {why}.")
+    return pick_runtime(None, why is None, facts.virt, *wanted)
+
+
+def kept_wall(box: Box, facts: HostFacts, release: Release, options: Options) -> Wall:
+    """An upgrade, a resize, and a rerun with machines keep the host's runtime."""
+    if saved_config(box).get("runtime") == "firecracker":
+        if not release.vm or options.runtime == "docker":
+            why = NO_VM[0] if not release.vm else "an upgrade keeps its machines there"
+            raise Refused(f"this host runs Firecracker, and {why}")
+        return VirtualMachine()
     if options.require_vm or options.runtime == "firecracker":
-        raise Refused(f"{NOT_YET[0]}, so a virtual machine cannot be required")
-    if options.runtime == "docker":
-        return pick_runtime(None, False, facts.virt, "docker")
-    if facts.kvm_failed:
-        return pick_runtime(facts.kvm_failed, False, facts.virt)
-    return SharedKernel(*NOT_YET)
+        raise Refused("an upgrade keeps this host on Docker, its runtime")
+    if options.runtime == "docker" or facts.kvm_failed or not release.vm:
+        return wall_for(facts, options, release)
+    return SharedKernel(*KEPT)
 
 
-def packages(box: Box, facts: HostFacts) -> None:
+def rerun_wall(box: Box, facts: HostFacts, options: Options, release: Release) -> Wall:
+    """A rerun keeps Firecracker unless the owner asks for Docker, and any runtime while
+    a machine would be left on it. Only a Docker host with no machines picks again."""
+    runtime = saved_config(box).get("runtime")
+    sql = "SELECT state FROM machines WHERE state <> 'deleted' LIMIT 1"
+    machines = runtime and database_id(box.at(DATABASE), sql)
+    if runtime == "firecracker" and (machines or options.runtime != "docker"):
+        wall = kept_wall(box, facts, release, options)
+        if why := boot.failure(release):
+            stays = "this host runs Firecracker, and the test microVM failed"
+            raise Refused(f"{stays}: {why}")
+        return wall
+    if machines:
+        return kept_wall(box, facts, release, options)
+    return wall_for(facts, options, release)
+
+
+def add_base(box: Box, home: Path, release: Release, wall: Wall) -> None:
+    if isinstance(wall, VirtualMachine):
+        add_vm(box, home, release)
+    else:
+        add_template(box, home, release, "base")
+
+
+def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
     wanted, amazon = [], facts.distribution.startswith("amzn")
-    engine = bool(facts.docker_version) or box.asks("docker", "--version")
+    vm = isinstance(wall, VirtualMachine)
+    engine = vm or bool(facts.docker_version) or box.asks("docker", "--version")
     if not engine:
         wanted.append("docker" if amazon else "docker.io")
     if not box.asks("nft", "--version"):
@@ -161,7 +209,7 @@ def packages(box: Box, facts: HostFacts) -> None:
     elif wanted:
         box.run(("apt-get", "update"))
         box.run(("apt-get", "install", "-y", *wanted))
-    if not facts.docker_version:
+    if not facts.docker_version and not vm:
         box.run(("systemctl", "enable", "--now", "docker"))
 
 
@@ -191,7 +239,7 @@ def owner_token(box: Box) -> None:
 
 
 def rendered(
-    pool: Pool, wall: SharedKernel, facts: HostFacts, names: Sequence[str]
+    pool: Pool, wall: Wall, facts: HostFacts, names: Sequence[str]
 ) -> dict[str, str]:
     files = render_units(pool, wall, facts.quota_mount)
     table = said(wall, facts)
@@ -206,7 +254,7 @@ def rendered(
     return files | {CONFIG: files[CONFIG] + "\n".join(extra) + "\n"}
 
 
-def said(wall: SharedKernel, facts: HostFacts) -> dict[str, object]:
+def said(wall: Wall, facts: HostFacts) -> dict[str, object]:
     return isolation(wall, facts.virt != "none", disk_limit=facts.quota_mount)
 
 
@@ -241,7 +289,7 @@ def owe(box: Box, paths: Sequence[str]) -> list[str]:
 
 
 def lay_down(box: Box, files: dict[str, str]) -> list[str]:
-    files = pool_unit(box) | files
+    files = pool_unit(box, 'runtime = "firecracker"' in files.get(CONFIG, "")) | files
     stale = [path for path, text in files.items() if not fits(box.at(path), text)]
     changed = owe(box, stale) if stale else unapplied(box)
     for path in stale:
@@ -283,7 +331,6 @@ def install(
     check_host(box, options.adopt)
     found, old = report(pool_room(box, facts)), installed_version(box)
     preflight(found, installed_here(box) or owned_pool(box), options.force)
-    wall = wall_for(facts, options)
     check_unfinished(box, release)
     if old and numbers(old) > numbers(release.version):
         raise Refused(
@@ -292,10 +339,11 @@ def install(
         )
     if old and (unfinished(box) or numbers(old) < numbers(release.version)):
         return upgrade(box, release, facts, options=options)
+    wall = rerun_wall(box, facts, options, release)
     config = saved_config(box)
     pool = pool_for(config, found, options.resize)
-    packages(box, facts)
-    facts = make_pool(box, facts, pool)
+    packages(box, facts, wall)
+    facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
     add_user(box)
     home = unpack(box, release)
     point_link(box, release.version)
@@ -309,7 +357,7 @@ def install(
         box.expose(box.at(CONFIG))
         names = allowed_hosts(saved_config(box))
         changed = owed if names else changed
-    add_template(box, home, release, "base")
+    add_base(box, home, release, wall)
     apply(box, changed, pool)
     url = f"https://{names[0]}" if names else None
     return Done(install_id, said(wall, facts)["statement"], url, tuple(changed))
@@ -361,7 +409,7 @@ def upgrade_source(box: Box, release: Release) -> str:
 
 def check_upgrade(
     box: Box, release: Release, facts: HostFacts, options: Options
-) -> tuple[str, SharedKernel]:
+) -> tuple[str, Wall]:
     check_host(box, options.adopt)
     check_unfinished(box, release)
     old = upgrade_source(box, release)
@@ -372,7 +420,7 @@ def check_upgrade(
                 f"hostbox host install --from the {old} release, then upgrade"
             )
     preflight(report(facts), True, True)
-    return old, wall_for(facts, options)
+    return old, kept_wall(box, facts, release, options)
 
 
 def named_templates(database: Path) -> set[tuple[str, str]]:
@@ -404,10 +452,10 @@ def upgrade(
 ) -> Done:
     options = options or Options()
     old, wall = check_upgrade(box, release, facts, options)
-    facts = mount_pool(box, facts)
+    facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
     resuming = unfinished(box) is not None
     home = unpack(box, release)
-    add_template(box, home, release, "base")
+    add_base(box, home, release, wall)
     reserve(box)
     stop_hostboxd(box)
     database = box.at(DATABASE)
@@ -504,7 +552,8 @@ def uninstall(
         raise Refused("hostbox is not installed here, so nothing is changed")
     config, service = saved_config(box), box.at(SERVICE).exists()
     stop_machines()
-    if install_id:
+    docker = box.asks("docker", "version")
+    if install_id and docker:
         stop_containers(box, label)
     if service:
         box.asks("systemctl", "stop", "hostboxd")
@@ -528,8 +577,10 @@ def uninstall(
     remove_homes(box)
     if box.at(OPT).exists():
         box.at(OPT).rmdir()
+    if purge and not docker and config.get("runtime") == "docker":
+        print("Docker does not answer, so no container, volume, or image is removed.")
     if purge:
-        purge_data(box, label)
+        purge_data(box, label, docker)
         return []
     return [str(box.at(path)) for path in (DATA, CONFIG_DIR) if box.at(path).exists()]
 
@@ -556,18 +607,18 @@ def stop_containers(box: Box, label: str) -> None:
         box.run(("docker", "stop", *running))
 
 
-def purge_data(box: Box, label: str) -> None:
+def purge_data(box: Box, label: str, docker: bool) -> None:
     listing = (
         (("ps", "-aq"), ("rm", "-f")),
         (("volume", "ls", "-q"), ("volume", "rm")),
         (("network", "ls", "-q"), ("network", "rm")),
         (("image", "ls", "-q"), ("rmi",)),
     )
-    for find, deleting in listing:
+    for find, deleting in listing if docker else ():
         found = box.run(("docker", *find, "--filter", label)).split()
         if found:
             box.run(("docker", *deleting, *found))
-    for marker in box.at(TEMPLATES).glob("*/[!.]*"):
+    for marker in box.at(TEMPLATES).glob("*/[!.]*") if docker else ():
         box.asks("docker", "rmi", marker.name)
     remove_pool(box)
     remove_tree(box, DATA)
@@ -606,7 +657,9 @@ def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) 
     fresh = pool_for(config, found, True)
     if not confirmed(old, fresh):
         return False
-    wall, facts = wall_for(facts, Options()), mount_pool(box, facts)
+    installed = Release.at(box.at(OPT) / str(installed_version(box)) / "release")
+    wall = kept_wall(box, facts, installed, Options())
+    facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
     changed = lay_down(box, rendered(fresh, wall, facts, allowed_hosts(config)))
     apply(box, changed, fresh)
     return True

@@ -39,6 +39,6 @@ markers = [
     "isolation: needs a Linux host with root and an engine; runs in the CI job isolation",
     "kvm: needs /dev/kvm; runs in the CI job kvm",
     "install: needs a new Linux machine with root; runs in the CI job install",
-    "load: needs Docker, k6, and minutes to hours; runs by hand through make load-<name>",
+    "load: needs Docker and minutes to hours; runs by hand through make load-<name>",
     "runs_on: the runtimes an isolation test covers, when it does not cover them all",
 ]

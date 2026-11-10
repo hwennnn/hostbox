@@ -13,6 +13,7 @@ import pytest
 from hostbox.cli import template
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime.base import RuntimeUnavailable
+from hostbox.runtime.firecracker import BOOT_ARGS
 
 ROOT = Path(__file__).parents[2]
 KERNEL = ROOT / "templates" / "kernel"
@@ -86,8 +87,13 @@ def test_kernel_config_has_no_module_loading_and_has_vsock():
     assert {"CONFIG_VSOCKETS=y", "CONFIG_VIRTIO_VSOCKETS=y"} <= set(config)
     assert "# CONFIG_BPFILTER is not set" in config
     assert "# CONFIG_VSOCKETS_LOOPBACK is not set" in config
-    args = (KERNEL / "boot-args").read_text().split()
+    args = BOOT_ARGS.read_text().split()
     assert {"clocksource=kvm-clock", f"init={AGENT_PATH}"} <= set(args)
+
+
+def test_the_export_image_builds_without_buildkit():
+    dockerfile = (ROOT / "templates/export/Dockerfile").read_text()
+    assert "--chmod" not in dockerfile and "--chown" not in dockerfile
 
 
 def first_arg(cmdline: str) -> str:
@@ -133,7 +139,7 @@ def test_exported_base_boots_and_answers_an_exec(tmp_path):
     template.build("base")
     rootfs, vsock = tmp_path / "base.ext4", tmp_path / "v.sock"
     template.export("base", Path(os.environ["HOSTBOX_AGENT"]), rootfs)
-    args = (KERNEL / "boot-args").read_text().strip()
+    args = BOOT_ARGS.read_text().strip()
     config = {
         "boot-source": {
             "kernel_image_path": os.environ["HOSTBOX_KERNEL"],

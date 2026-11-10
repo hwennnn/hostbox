@@ -134,11 +134,10 @@ def placed(network: dict) -> tuple[str, str]:
     return addresses(index_of(network["IPAM"]["Config"][0]["Subnet"]))[2:]
 
 
-def granted(labels: dict, grant) -> dict:
-    """A network's secrets as the proxy takes them. `grant` gives a secret's
-    hosts, header, and the header's value, or None for one that is gone."""
-    chosen = json.loads(labels.get(SECRETS, "{}")).items()
-    found = [{"placeholder": p} | g for name, p in chosen if (g := grant(name))]
+def granted(chosen: dict[str, str], grant) -> dict:
+    """A machine's secrets, by name and placeholder, as the proxy takes them. `grant`
+    gives a secret's hosts, header, and the header's value, or None for one gone."""
+    found = [{"placeholder": p} | g for name, p in chosen.items() if (g := grant(name))]
     return {"secrets": found} if found else {}
 
 
@@ -154,7 +153,7 @@ def policy(networks: list[dict], grant=lambda name: None, allowed=None) -> list[
     return [
         dict(zip(("local", "peer"), placed(network), strict=True))
         | {"machine": labels["hostbox.machine"], "hosts": hosts_of(labels, allowed)}
-        | granted(labels, grant)
+        | granted(json.loads(labels.get(SECRETS, "{}")), grant)
         for network in networks
         for labels in [network["Labels"]]
     ]

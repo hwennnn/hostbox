@@ -3,7 +3,7 @@ import json
 import shutil
 from dataclasses import dataclass
 from os.path import lexists
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hostbox.host.box import Box
 from hostbox.host.own import (
@@ -26,11 +26,13 @@ class Release:
     folder: Path
     version: str
     templates: dict[str, dict[str, str]]
+    vm: dict[str, dict[str, str]]
 
     @classmethod
     def at(cls, folder: Path) -> "Release":
         manifest = json.loads((folder / "manifest.json").read_text())
-        return cls(folder, manifest["version"], manifest["templates"])
+        found = manifest["version"], manifest["templates"], manifest.get("vm", {})
+        return cls(folder, *found)
 
 
 def sha256(path: Path) -> str:
@@ -112,3 +114,28 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
         return
     box.run(("docker", "load", "-i", str(source)))
     write(box, marker, f"{entry['sha256']}\n")
+
+
+def add_vm(box: Box, home: Path, release: Release) -> None:
+    """Firecracker and the jailer beside hostbox, and the kernel and the base rootfs
+    where the runtime looks for them."""
+    kernel = f"{TEMPLATES}/{PurePosixPath(release.vm['kernel']['file']).name}"
+    rootfs = f"{TEMPLATES}/base-{release.vm['rootfs']['sha256']}.ext4"
+    for place in (kernel, rootfs):
+        claim(box, place)
+    for name, target, mode in (
+        ("firecracker", home / "bin/firecracker", 0o755),
+        ("jailer", home / "bin/jailer", 0o755),
+        ("kernel", box.at(kernel), 0o644), ("rootfs", box.at(rootfs), 0o644),
+    ):
+        if target.is_file() and sha256(target) == release.vm[name]["sha256"]:
+            continue
+        target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        fresh = target.with_name(f".{target.name}.new")
+        shutil.copyfile(release.folder / release.vm[name]["file"], fresh)
+        if sha256(fresh) != release.vm[name]["sha256"]:
+            fresh.unlink()
+            file = release.vm[name]["file"]
+            raise Refused(f"{file} does not match the release manifest")
+        fresh.chmod(mode)
+        fresh.replace(target)

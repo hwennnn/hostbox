@@ -47,8 +47,7 @@ LAYERS = ("upper", "work", "lower")
 LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
 PROXY = "65534:65534"
-BUNDLE = "/run/hostbox/certs.pem"
-TRUST = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+BUNDLE, TRUST = base.BUNDLE, base.TRUST
 WRITE_BUNDLE = (
     "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done; "
     f"{{ cat /etc/ssl/certs/ca-certificates.crt 2>/dev/null; cat; }} > {BUNDLE}"

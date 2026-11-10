@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds out/release: a tarball with Python, uv, the wheels, and the base image,
 # SHA256SUMS, and an install.sh that pins it. Run it on the target's arch.
+# HOSTBOX_KERNEL and HOSTBOX_AGENT, naming the guest kernel and hostbox-agent, add
+# Firecracker: the pinned firecracker and jailer, the kernel, and base.ext4.
 # --clients adds the Mac client tarballs: uv, Python, and the wheels.
 set -eu
 
@@ -49,8 +51,34 @@ docker save hostbox-template-base:latest -o "$stage/templates/base.tar"
 image=$(docker image inspect --format '{{.Id}}' hostbox-template-base:latest)
 image=$(echo "${image#sha256:}" | cut -c1-12)
 sum=$(sha256sum "$stage/templates/base.tar" | cut -d' ' -f1)
-printf '{"version": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}}\n' \
-    "$version" "$image" "$sum" >"$stage/manifest.json"
+
+entry() {
+    printf '"%s": {"file": "%s", "sha256": "%s"}' "$1" "$2" "$(sha256sum "$stage/$2" | cut -d' ' -f1)"
+}
+vm=
+if [ -n "${HOSTBOX_KERNEL:-}" ] && [ -n "${HOSTBOX_AGENT:-}" ]; then
+    pin() { sed -n "s/^$1=//p" "templates/$2/pin"; }
+    fc_version=$(pin FIRECRACKER_VERSION firecracker)
+    fc_sha256=$(pin "FIRECRACKER_SHA256_$(uname -m)" firecracker)
+    kernel=vmlinux-$(pin KERNEL_VERSION kernel)
+    fc=firecracker-$fc_version-$(uname -m)
+    curl -fsSL --retry 3 -o "$out/download/$fc.tgz" \
+        "https://github.com/firecracker-microvm/firecracker/releases/download/$fc_version/$fc.tgz"
+    echo "$fc_sha256  $out/download/$fc.tgz" | sha256sum --check --quiet -
+    tar -xzf "$out/download/$fc.tgz" -C "$out/download"
+    unpacked=$out/download/release-$fc_version-$(uname -m)
+    mkdir -p "$stage/bin"
+    install -m 755 "$unpacked/$fc" "$stage/bin/firecracker"
+    install -m 755 "$unpacked/jailer-$fc_version-$(uname -m)" "$stage/bin/jailer"
+    install -m 644 "$HOSTBOX_KERNEL" "$stage/templates/$kernel"
+    "$uv" run --frozen hostbox template export base --agent "$HOSTBOX_AGENT" \
+        -o "$stage/templates/base.ext4"
+    vm=", \"vm\": {$(entry firecracker bin/firecracker), $(entry jailer bin/jailer), $(entry kernel "templates/$kernel"), $(entry rootfs templates/base.ext4)}"
+else
+    echo "release: no Firecracker; HOSTBOX_KERNEL and HOSTBOX_AGENT name the guest kernel and hostbox-agent" >&2
+fi
+printf '{"version": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}%s}\n' \
+    "$version" "$image" "$sum" "$vm" >"$stage/manifest.json"
 
 tar -czf "$out/$name.tar.gz" -C "$out" "$name"
 

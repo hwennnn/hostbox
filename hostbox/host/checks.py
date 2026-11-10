@@ -76,7 +76,7 @@ def _sized(f: HostFacts, disk_free_gib: int) -> Pool:
 
 def _kvm(f: HostFacts) -> tuple[Verdict, str]:
     if f.kvm_failed is None:
-        return Verdict.OK, "/dev/kvm answers 12; this version installs Docker only"
+        return Verdict.OK, "/dev/kvm answers 12; the installer boots a test microVM"
     if f.kvm_denied:
         return Verdict.WARN, f"could not check: uid {f.uid} cannot open /dev/kvm"
     wall = pick_runtime(f.kvm_failed, False, f.virt)

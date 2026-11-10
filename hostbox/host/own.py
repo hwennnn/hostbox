@@ -52,29 +52,29 @@ def foreign(*paths: Path) -> Refused:
     return Refused(f"hostbox did not make {names}; move it away first")
 
 
-def stored_id(place: str) -> str | None:
+def stored_id(place: str, sql: str) -> str | None:
     try:
         with closing(sqlite3.connect(place, uri=True)) as data:
-            found = data.execute("SELECT install_id FROM meta").fetchone()
+            found = data.execute(sql).fetchone()
     except sqlite3.DatabaseError:
         return None
     return found[0] if found else None
 
 
-def database_id(path: Path) -> str | None:
+def database_id(path: Path, sql: str = "SELECT install_id FROM meta") -> str | None:
     wal, shm = f"{path}-wal", f"{path}-shm"
     if any(map(islink, (path, wal, shm))):
         return None
     if isfile(wal) and isfile(shm):
         # Joins SQLite's locks and writes nothing, but only with both files there.
-        return stored_id(f"{path.as_uri()}?mode=ro&readonly_shm=1")
+        return stored_id(f"{path.as_uri()}?mode=ro&readonly_shm=1", sql)
     with TemporaryDirectory() as folder:
         copy = f"{folder}/{path.name}"
         # A connection starting now only moves frames out of the WAL, so copy it first.
         for part, twin in ((wal, f"{copy}-wal"), (str(path), copy)):
             if isfile(part):
                 shutil.copyfile(part, twin)
-        return stored_id(Path(copy).as_uri())
+        return stored_id(Path(copy).as_uri(), sql)
 
 
 def installed_version(box: Box) -> str | None:
@@ -222,6 +222,9 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (SAVED, saved),
     (TEMPLATES, folder),
     (f"{TEMPLATES}/*", folder),
+    (f"{TEMPLATES}/vmlinux-*", plain),
+    (f"{TEMPLATES}/base-*.ext4", plain),
+    (f"{TEMPLATES}/.*.new", plain),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
     *((str(temporary(PurePosixPath(path))), plain) for path in WRITTEN),
 )

@@ -2,6 +2,7 @@ import asyncio
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from hostbox.domain.types import Budget
+from hostbox.egress import proxy
 from hostbox.engine.converger import Converger
 from hostbox.engine.reconciler import Reconciler
 from hostbox.host.units import GUEST_INTERFACES
@@ -113,7 +115,7 @@ class Wires:
 
     def __init__(self):
         self.ran, self.members, self.failing = [], set(), set()
-        self.proxies, self.asked, self.left = [], [], []
+        self.proxies, self.asked, self.left, self.rules = [], [], [], []
 
     def start_proxy(self, install_id, control, given):
         self.proxies.append(Proxy())
@@ -124,10 +126,17 @@ class Wires:
         rows = [{"machine": "m-a", "result": "allowed", "count": 2}]
         return {"counts": rows} if "counts" in request else {"ok": True}
 
+    def holds(self, argv):
+        return argv[:2] == ["iptables", "-C"] and argv[2:] in self.rules
+
     def run(self, argv, given=None):
         self.ran.append(argv)
         if " ".join(argv) in self.failing:
             raise base.RuntimeUnavailable(f"{argv[0]}: busy")
+        if argv[:2] == ["iptables", "-I"]:
+            self.rules.insert(0, argv[2:])
+        elif argv[:2] == ["iptables", "-D"] and argv[2:] in self.rules:
+            self.rules.remove(argv[2:])
         if argv[:3] == ["ip", "netns", "delete"]:
             (fc.NETNS / argv[3]).unlink(missing_ok=True)
         elif argv[-3:-1] == ["link", "delete"]:
@@ -179,6 +188,8 @@ def wires(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "members", lambda _: set(wires.members))
     monkeypatch.setattr(net, "start_proxy", wires.start_proxy)
     monkeypatch.setattr(net, "ask", wires.ask)
+    monkeypatch.setattr(net, "holds", wires.holds)
+    monkeypatch.setattr(net, "forward_chain", lambda: None)
     monkeypatch.setattr(net, "netns_pids", lambda _: [p.pid for p in wires.left])
     monkeypatch.setattr(fc, "RESTART_SECONDS", 0)
     monkeypatch.setattr(fc, "_run", lambda *argv: wires.run(list(map(str, argv))))
@@ -480,6 +491,77 @@ def test_the_route_out_is_masqueraded_on_the_host():
     assert "type nat hook postrouting priority srcnat;" in table
 
 
+IPTABLES = """#!/bin/sh
+case "$*" in
+    "-n -L DOCKER-USER") exit {docker} ;;
+    "-S FORWARD") echo "-P FORWARD {policy}" ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("docker", "policy", "chain"),
+    [(0, "DROP", "DOCKER-USER"), (1, "DROP", "FORWARD"), (1, "ACCEPT", None)],
+)
+def test_the_route_out_is_let_through_only_where_iptables_would_drop_it(
+    tmp_path, monkeypatch, docker, policy, chain
+):
+    fake = tmp_path / "iptables"
+    fake.write_text(IPTABLES.format(docker=docker, policy=policy))
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert net.forward_chain() == chain
+    monkeypatch.setenv("PATH", str(tmp_path / "none"))
+    assert net.forward_chain() is None
+
+
+def docker_rules(install_id):
+    link = net.out_link(install_id)
+    return [
+        ["DOCKER-USER", "-i", link, "-j", "ACCEPT"],
+        ["DOCKER-USER", "-o", link, "-m", "conntrack", "--ctstate",
+         "ESTABLISHED,RELATED", "-j", "ACCEPT"],
+    ]  # fmt: skip
+
+
+def test_the_route_out_and_its_replies_alone_pass_dockers_forward_drop(
+    runtime, wires, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(net, "ready", lambda _: False)
+    monkeypatch.setattr(net, "host_addresses", lambda: [])
+    monkeypatch.setattr(net, "FORWARDING", tmp_path / "ip_forward")
+    monkeypatch.setattr(net, "forward_chain", lambda: "DOCKER-USER")
+    monkeypatch.setattr(net.shutil, "which", lambda _: "/usr/sbin/iptables")
+    runtime._join(SimpleNamespace(uid=200009, net=3))
+    assert sorted(wires.rules) == sorted(docker_rules("ours"))
+    host_link("ours", "hostbox:ours")
+    (fc.NETNS / "hostbox-egress-ours").touch()
+    runtime.ran.clear()
+    runtime._drop_proxy()
+    assert wires.rules == []
+    assert {step[1] for step in runtime.ran if step[0] == "iptables"} == {"-D"}
+    monkeypatch.setattr(net, "forward_chain", lambda: None)
+    runtime._join(SimpleNamespace(uid=200009, net=3))
+    assert wires.rules == []
+
+
+def test_a_join_or_a_restart_puts_back_one_copy_of_a_lost_forward_rule(
+    runtime, wires, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(net, "ready", lambda _: True)
+    monkeypatch.setattr(net, "forward_chain", lambda: "DOCKER-USER")
+    (fc.NETNS / "hostbox-egress-ours").touch()
+    wires.members.add(200009)
+    for _ in range(2):
+        runtime._join(SimpleNamespace(uid=200009, net=3))
+    assert sorted(wires.rules) == sorted(docker_rules("ours"))
+    wires.rules.clear()
+    restarted = stubbed("ours", tmp_path, wires)
+    restarted._mended()
+    restarted._mended()
+    assert sorted(wires.rules) == sorted(docker_rules("ours"))
+
+
 def test_a_proxied_start_runs_the_proxy_and_sends_it_the_policy(runtime):
     start(runtime, "i-a", "m-a", PROXIED.network)
     start(runtime, "i-b", "m-b", PROXIED.network)
@@ -527,6 +609,62 @@ def test_the_last_machine_to_leave_stops_the_proxy(runtime):
     assert proxy.poll() is not None and runtime.proxy is None
     assert ["nft", "delete", "table", "ip", "hostbox-egress-ours"] in runtime.ran
     assert asyncio.run(runtime.egress_counts()) == {}
+
+
+GRANTED = {"hosts": ["pypi.org"], "header": "authorization", "value": "Bearer real"}
+
+
+def test_a_secret_reaches_the_proxy_alone_and_leaves_with_its_machine(runtime):
+    runtime.grant = lambda name: GRANTED if name == "KEY" else None
+    runtime.authority = runtime.root / "egress-authority.json"
+    runtime.authority.write_text('{"cert": "C", "key": "K"}')
+    chosen = base.ProxyOnly(("pypi.org",), ("KEY", "GONE"))
+    start(runtime, "i-a", "m-a", chosen)
+    start(runtime, "i-b", "m-b", PROXIED.network)
+    env = runtime._read("i-a").env
+    assert re.fullmatch(r"hostboxsec_[0-9a-f]{32}", env["KEY"]) and "GONE" not in env
+    assert env["SSL_CERT_FILE"] == env["CURL_CA_BUNDLE"] == "/run/hostbox/certs.pem"
+    sent = runtime.wires.asked[-1]
+    assert sent["authority"] == {"cert": "C", "key": "K"}
+    assert policy(sent)[0]["secrets"] == [{"placeholder": env["KEY"]} | GRANTED]
+    assert "secrets" not in policy(sent)[1]
+    assert "real" not in runtime._record("i-a").read_text()
+    asyncio.run(runtime.destroy_instance("i-a"))
+    assert "real" not in json.dumps(runtime.wires.asked[-1])
+    start(runtime, "i-a", "m-a", chosen)
+    assert runtime._read("i-a").env["KEY"] != env["KEY"]
+    asyncio.run(runtime.destroy_instance("i-a"))
+    asyncio.run(runtime.destroy_instance("i-b"))
+    assert runtime.sent is None
+
+
+def test_a_restore_keeps_the_placeholders_its_memory_image_holds(runtime):
+    runtime.grant = lambda name: GRANTED
+    start(runtime, "i-a", "m-a", base.ProxyOnly(("pypi.org",), ("KEY", "GONE")))
+    old = runtime._read("i-a")
+    for name in ("state", "mem"):
+        (runtime._jail(old) / name).write_bytes(b"image")
+    runtime._keep_image(old)
+    assert (runtime.images / "m-a" / "secrets").stat().st_mode & 0o777 == 0o600
+    asyncio.run(runtime.destroy_instance("i-a"))
+    runtime._api = lambda *_: asyncio.sleep(0)
+    chosen = replace(PROXIED, network=base.ProxyOnly(("pypi.org",), ("KEY",)))
+    vm, key = asyncio.run(runtime._start(replace(chosen, restore=True))), old.env["KEY"]
+    assert vm.secrets == {"KEY": key} == {"KEY": vm.env["KEY"]}
+    entries = net.policy([vm], {}, runtime.grant)[0]["secrets"]
+    asked = f"GET / HTTP/1.1\r\nHost: pypi.org\r\nAuthorization: {key}\r\n\r\n"
+    secrets = [proxy.secret_entry(s) for s in entries]
+    head, swapped, *_ = proxy.rewritten(asked.encode(), "pypi.org", 443, secrets)
+    assert swapped and b"Bearer real" in head and key.encode() not in head
+    asyncio.run(runtime.remove_image("m-a"))
+    assert not (runtime.images / "m-a").exists()
+
+
+def test_the_proxy_keeps_its_files_and_memory_from_its_uid():
+    script = net.proxy_argv("ours", "/etc/resolv.conf", 7)[6]
+    assert "mount -t tmpfs -o nosuid,nodev,noexec,mode=0700,uid=65534" in script
+    assert script.index("tmpfs /tmp") < script.index("exec \"$@\"")
+    assert "prctl(PR_SET_DUMPABLE, 0" in net.LOADER
 
 
 def test_a_proxy_an_earlier_daemon_left_is_stopped_first(runtime):

@@ -141,7 +141,9 @@ def test_up_says_when_it_cannot_reach_docker(tmp_path):
 
 
 def test_firecracker_without_its_binaries_says_so(monkeypatch):
-    monkeypatch.setattr("hostbox.runtime.firecracker.shutil.which", lambda _: None)
+    monkeypatch.setattr(
+        "hostbox.runtime.firecracker.shutil.which", lambda _, path=None: None
+    )
     with pytest.raises(CannotStart, match="jailer and firecracker"):
         started_runtime("firecracker", {}, "ours")
 

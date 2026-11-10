@@ -8,13 +8,15 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from secrets import token_hex
 from stat import S_ISREG, S_ISSOCK
 from typing import Any, Literal
 from uuid import uuid4
@@ -23,12 +25,13 @@ import httpx
 
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
+from hostbox.egress import authority
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime import microvm_net as net
 from hostbox.runtime.held_output import HeldOutput
 
-BOOT_ARGS = Path(__file__).parents[2] / "templates" / "kernel" / "boot-args"
+BOOT_ARGS = Path(__file__).with_name("boot-args")
 SLICE = Path("/sys/fs/cgroup/hostbox.slice")
 NETNS = Path("/var/run/netns")
 VMM_MEM_MIB, PIDS_MAX, OVERHEAD_MIB, MIN_MEM_MIB = 64, 64, 12, 256
@@ -44,6 +47,10 @@ PHASES: dict[str, Literal["starting", "ready", "exited"]] = {
     "ready": "ready",
     "suspended": "starting",
 }
+WRITE_BUNDLE = (
+    "mkdir -p /run/hostbox && "
+    f"{{ cat /etc/ssl/certs/ca-certificates.crt 2>/dev/null; cat; }} > {base.BUNDLE}"
+)
 SETTLE = "while stat -c %u /proc/[0-9]* 2>&- | grep -qxE '100[02]'; do sleep 0.05; done"
 LOAD = {
     "snapshot_path": "state",
@@ -56,6 +63,12 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # O_PATH is Linux's, where a microVM runs. Elsewhere no socket opens, and none is there.
 NODE = getattr(os, "O_PATH", os.O_NONBLOCK) | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def found(name: str) -> str | None:
+    """hostbox's own folder first: the installer puts Firecracker beside it."""
+    path = os.environ.get("PATH", os.defpath)
+    return shutil.which(name, path=f"{Path(sys.executable).parent}{os.pathsep}{path}")
 
 
 def rate_limiter() -> dict[str, dict[str, int]]:
@@ -228,6 +241,7 @@ class _Vm:
     mem_mib: int
     net: int | None = None
     hosts: tuple[str, ...] = ()
+    secrets: dict[str, str] = field(default_factory=dict)
 
 
 class _Exec(HeldOutput):
@@ -271,17 +285,24 @@ class FirecrackerRuntime:
         jailer: str = "jailer",
         firecracker: str = "firecracker",
         allowed: Callable[[], dict[str, list[str]]] | None = None,
+        grant: Callable[[str], dict | None] = lambda name: None,
+        authority: Path | None = None,
     ) -> None:
         """`allowed` reads each machine's hosts as the store holds them. With none, a
-        running guest's hosts cannot change."""
+        running guest's hosts cannot change. `grant` reads a secret as the proxy
+        takes it, and `authority` is the file that keeps the install's authority."""
         self.install_id, self.root, self.allowed = install_id, root, allowed
+        self.grant, self.authority = grant, authority
+        self.ca: dict[str, str] | None = None
         self.proxy: subprocess.Popen | None = None
-        self.sent: tuple[int, list] | None = None
+        self.sent: tuple[int, dict] | None = None
         self.control = uid_claims.CLAIMS.parent / f"egress-{install_id}.sock"
         self.owner = str((root / "installs" / install_id).resolve())
-        self.jailer, self.firecracker = shutil.which(jailer), shutil.which(firecracker)
+        self.jailer, self.firecracker = found(jailer), found(firecracker)
         if self.jailer is None or self.firecracker is None:
-            raise base.RuntimeUnavailable("jailer and firecracker must be on PATH")
+            raise base.RuntimeUnavailable(
+                "jailer and firecracker must be beside hostbox or on PATH"
+            )
         self.boot_args = BOOT_ARGS.read_text().strip()
         self.installs, self.templates = root / "installs", root / "templates"
         self.jails = root / "jail"
@@ -575,26 +596,43 @@ class FirecrackerRuntime:
                 net.run([*load, "nft", "-f", "-"], net.TABLE.format(**net.TABLE_VALUES))
                 net.run(["nft", "-f", "-"], net.nat(self.install_id))
                 net.FORWARDING.write_text("1")
+            net.open_forward(self.install_id)
             for step in net.joined(self.install_id, vm.uid, vm.net):
                 net.run(step)
             self._mend()
 
     def _mend(self, leaving: int | None = None) -> None:
         """Under the wiring lock: while the proxy namespace holds a machine's end, the
-        proxy runs in it and holds the policy for every machine recorded but leaving."""
+        proxy runs in it and holds the policy for every machine recorded but leaving.
+        Starting the proxy puts back a forward rule lost while hostboxd was down."""
         if not (NETNS / net.proxy_netns(self.install_id)).exists():
             return
         if not net.members(self.install_id):
             return
         if self.proxy is None or self.proxy.poll() is not None:
+            net.open_forward(self.install_id)
             self._start_proxy()
         allowed = self.allowed() if self.allowed else {}
         vms = [vm for vm in self._vms() if vm.net is not None and vm.uid != leaving]
-        policy = net.policy(vms, allowed)
+        policy = {"policy": net.policy(vms, allowed, self.grant)}
+        if any("secrets" in entry for entry in policy["policy"]):
+            self._authority()
+            policy |= {"authority": self.ca} if self.ca else {}
         if self.sent != (self.proxy.pid, policy):
-            net.ask(self.control, {"policy": policy})
+            net.ask(self.control, policy)
             if self.proxy.poll() is None:
                 self.sent = (self.proxy.pid, policy)
+
+    def _authority(self) -> None:
+        """The install's authority, made once with the openssl the proxy signs with."""
+        if self.ca or self.authority is None:
+            return
+        if not self.authority.exists():
+            made = json.dumps(authority.authority()).encode()
+            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(self.authority, only, 0o600), "wb") as file:
+                file.write(made)
+        self.ca = json.loads(self.authority.read_text())
 
     def _mended(self) -> None:
         with self.wiring:
@@ -619,7 +657,7 @@ class FirecrackerRuntime:
     def _stop_proxy(self) -> None:
         """Stops this run's proxy and anything else in the namespace, such as a proxy
         an earlier run of hostboxd left."""
-        proxy, self.proxy = self.proxy, None
+        proxy, self.proxy, self.sent = self.proxy, None, None
         if proxy is not None:
             proxy.kill()
             proxy.wait()
@@ -676,6 +714,7 @@ class FirecrackerRuntime:
         if net.owns(self.install_id):
             nat = ["nft", "delete", "table", "ip", net.proxy_netns(self.install_id)]
             net.attempt(nat)
+            net.close_forward(self.install_id)
             net.attempt(["ip", "link", "delete", net.out_link(self.install_id)])
         if (NETNS / net.proxy_netns(self.install_id)).exists():
             net.run(["ip", "netns", "delete", net.proxy_netns(self.install_id)])
@@ -738,11 +777,17 @@ class FirecrackerRuntime:
             raise base.ImageMissing(machine)
         if any(vm.machine_id == machine for vm in self._vms()):
             raise base.DiskBusy(machine)
-        index, env, hosts = None, spec.env, ()
+        index, env, hosts, chosen = None, spec.env, (), {}
         if isinstance(spec.network, base.ProxyOnly):
             saved = self.images / machine / "net"
             index = int(saved.read_text()) if spec.restore else self._free_net()
-            env, hosts = env | net.proxy_env(index), spec.network.hosts
+            old = saved.with_name("secrets")
+            old = json.loads(old.read_text()) if spec.restore and old.exists() else {}
+            chosen = {s: old.get(s) or f"hostboxsec_{token_hex(16)}"
+                      for s in spec.network.secrets if self.grant(s)}  # fmt: skip
+            trust = dict.fromkeys(base.TRUST, base.BUNDLE) if chosen else {}
+            env = env | chosen | net.proxy_env(index) | trust
+            hosts = spec.network.hosts
         self._lock(machine)
         with self.claiming:
             try:
@@ -754,6 +799,7 @@ class FirecrackerRuntime:
             vm = _Vm(
                 spec.instance_id, machine, uid, spec.run, env,
                 datetime.now(UTC).isoformat(), phase, spec.mem_mib, index, hosts,
+                chosen,
             )  # fmt: skip
             try:
                 self._save(vm)
@@ -842,6 +888,8 @@ class FirecrackerRuntime:
                 connection = await self._connect(vm)
                 try:
                     await wire.stats(connection)
+                    if vm.secrets:
+                        await self._trust(vm)
                     return self._save(replace(vm, phase="ready"))
                 finally:
                     connection[1].close()
@@ -849,6 +897,16 @@ class FirecrackerRuntime:
                 raise base.RuntimeUnavailable(f"{vm.instance_id} did not answer")
             await asyncio.sleep(0.002)
         return vm
+
+    async def _trust(self, vm: _Vm) -> None:
+        """The guest's bundle in /run, which a memory image keeps and a boot empties."""
+        await asyncio.to_thread(self._authority)
+        if self.ca is None:
+            raise base.RuntimeUnavailable("the install has no certificate authority")
+        given = self.ca["cert"].encode()
+        spec = base.ExecSpec([*base.SHELL, WRITE_BUNDLE], "/", {}, given, "init", 30)
+        if (await (await self._exec(vm, spec)).wait()).exit_code:
+            raise base.RuntimeUnavailable(f"{vm.instance_id} took no bundle")
 
     @_declared
     async def ensure_instance(self, spec: base.InstanceSpec) -> base.InstanceStatus:
@@ -988,6 +1046,10 @@ class FirecrackerRuntime:
         (temporary / "run").write_text(vm.run)
         if vm.net is not None:
             (temporary / "net").write_text(str(vm.net))
+        if vm.secrets:
+            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(temporary / "secrets", only, 0o600), "w") as file:
+                file.write(json.dumps(vm.secrets))
         _sync(temporary)
         temporary.rename(self.images / vm.machine_id)
         _sync(self.images)

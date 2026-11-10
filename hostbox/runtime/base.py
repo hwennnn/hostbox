@@ -10,6 +10,8 @@ from hostbox.domain.types import Template
 
 EXEC_TOKEN = "HOSTBOX_EXEC"
 PROXY_SET = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+BUNDLE = "/run/hostbox/certs.pem"
+TRUST = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 PROXY_NAMES = {*PROXY_SET, "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
 KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0"
 while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do

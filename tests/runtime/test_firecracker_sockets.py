@@ -93,3 +93,23 @@ def test_a_socket_another_uid_owns_is_refused(jailed, name):
     assert "not the VMM's socket" in str(raised)
     assert reached == []
 
+
+
+@pytest.mark.parametrize("name", ["fc.sock", "v.sock"])
+def test_a_socket_replaced_after_the_check_receives_nothing(jailed, monkeypatch, name):
+    runtime, vm, root = jailed
+    socket = runtime._jail(vm) / name
+    replacement = root / "replacement.sock"
+    held_socket = fc._held_socket
+    swapped = []
+
+    def then_swap(jail, held_name, uid):
+        held = held_socket(jail, held_name, uid)
+        swapped.append(replacement.stat().st_ino)
+        replacement.rename(socket)
+        return held
+
+    monkeypatch.setattr(fc, "_held_socket", then_swap)
+    raised, reached = asyncio.run(_calls(runtime, vm, name, [socket, replacement]))
+    assert swapped == [socket.stat().st_ino]
+    assert (raised, reached) == (None, [socket])

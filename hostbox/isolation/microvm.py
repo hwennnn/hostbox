@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -40,6 +41,7 @@ CPU_HELD, CPU_HARMED = 1.03, 1.05
 OPS_PER_SECOND = 2000
 SHM_INODES = 65_536
 ROOM_MIB = 2 * ROOMY_MIB
+UNIX_PATH_MAX = 107  # bytes of sun_path before its NUL
 PROXY_USER = ("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups")
 
 
@@ -106,12 +108,21 @@ class Vmm:
             raise DidNotRun(f"cannot read the jail: {why}") from why
 
     def config(self) -> dict:
-        transport = httpx.HTTPTransport(uds=str(self.jail / "fc.sock"))
-        with httpx.Client(transport=transport, trust_env=False) as api:
-            try:
+        """A path longer than AF_UNIX allows, as under a deep data folder, is
+        reached through /proc/self/fd."""
+        socket, held = self.jail / "fc.sock", None
+        try:
+            if len(bytes(socket)) > UNIX_PATH_MAX:
+                held = os.open(socket, getattr(os, "O_PATH", os.O_RDONLY))
+            uds = str(socket) if held is None else f"/proc/self/fd/{held}"
+            transport = httpx.HTTPTransport(uds=uds)
+            with httpx.Client(transport=transport, trust_env=False) as api:
                 config = api.get("http://x/vm/config").raise_for_status().json()
-            except (httpx.HTTPError, ValueError) as why:
-                raise DidNotRun(f"the VMM's API: {why}") from why
+        except (OSError, httpx.HTTPError, ValueError) as why:
+            raise DidNotRun(f"the VMM's API: {why}") from why
+        finally:
+            if held is not None:
+                os.close(held)
         if not isinstance(config, dict):
             raise DidNotRun(f"the VMM's API said {config!r}")
         return config

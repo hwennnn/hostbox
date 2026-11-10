@@ -189,12 +189,6 @@ def refuse_secrets_off_the_allowlist(secrets, mode: str | None) -> None:
         )
 
 
-def refuse_secrets_for_now(secrets, runtime) -> None:
-    if secrets and runtime.kind != "docker":
-        said = f"secrets: delivering a secret on {runtime.kind} comes later; send []"
-        raise ApiError(Http.FEATURE_DISABLED, said)
-
-
 def egress_update(tx, machine: t.Machine, changed: t.Machine, now: datetime, caps):
     """A running machine's new hosts go to its proxy. Its mode cannot change: a
     guest's network is fixed when it starts."""
@@ -336,7 +330,6 @@ async def create_machine(request: Request) -> Response:
     refuse_naming_a_secret(body)
     refuse_secrets_off_the_allowlist(body.secrets, body.egress and body.egress.mode)
     state = request.app.state
-    refuse_secrets_for_now(body.secrets, state.runtime)
     overhead = state.runtime.capabilities().overhead_mib
     templates = await refresh_templates(state)
 
@@ -427,7 +420,6 @@ async def patch_machine(request: Request, id: str) -> Response:
             changed = replace(changed, egress_mode=mode, egress_hosts=hosts)
         mode = body.egress.mode if body.egress else machine.egress_mode
         refuse_secrets_off_the_allowlist(changed.secrets, mode)
-        refuse_secrets_for_now(body.secrets, state.runtime)
         caps = state.runtime.capabilities()
         operation = body.egress and egress_update(tx, machine, changed, now, caps)
         if not operation:

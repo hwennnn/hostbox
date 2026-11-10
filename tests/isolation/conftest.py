@@ -91,7 +91,8 @@ def started(home, weakening, runtime, template, **given):
         return IsolationRig(home, weakening, **given).up("--runtime", runtime)
     (data / "config.toml").write_text(CONFIG.format(pool=""))
     shutil.copytree(template[1], data / "templates", copy_function=os.link)
-    given = dict.fromkeys(NAMES, str(data)) | {"HOSTBOX_TEST_PYTHON": net.PYTHON}
+    found = dict.fromkeys(NAMES, str(data)) | {"HOSTBOX_TEST_PYTHON": net.PYTHON}
+    given = found | given
     return IsolationRig(home, weakening, **given).up("--runtime", runtime)
 
 
@@ -118,21 +119,12 @@ ip -n hostbox-imds addr add 169.254.169.254/24 dev hbimds1
 ip -n hostbox-imds link set hbimds1 up
 ip -n hostbox-imds route add 10.201.0.0/16 via 169.254.169.1
 """
-DOCKER_FORWARD = """
-if iptables -nL DOCKER-USER >/dev/null 2>&1; then
-    iptables {verb} DOCKER-USER -i hostbox-p+ -j ACCEPT
-    iptables {verb} DOCKER-USER -o hostbox-p+ -j ACCEPT
-fi
-"""
 
 
 @pytest.fixture(scope="session")
 def metadata_service():
-    """A stand-in for a cloud's metadata service, routed from the host as one is.
-    Docker's own forward policy would drop a microVM proxy namespace's route out
-    on a host that runs both, so the stand-in opens it for the session."""
-    opened = METADATA + DOCKER_FORWARD.format(verb="-I")
-    subprocess.run(["sh", "-ec", opened], check=True)
+    """A stand-in for a cloud's metadata service, routed from the host as one is."""
+    subprocess.run(["sh", "-ec", METADATA], check=True)
     argv = ["ip", "netns", "exec", "hostbox-imds", sys.executable, "-m", "http.server"]
     server = subprocess.Popen(
         [*argv, "80", "--bind", "169.254.169.254"],
@@ -142,7 +134,6 @@ def metadata_service():
     server.kill()
     server.wait()
     subprocess.run(["ip", "netns", "del", "hostbox-imds"], check=True)
-    subprocess.run(["sh", "-ec", DOCKER_FORWARD.format(verb="-D")], check=True)
 
 
 @pytest.fixture(scope="module")

@@ -5,12 +5,13 @@ import hashlib
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 from pathlib import Path
 
-from hostbox.egress.docker import HERE, PORT, SUBNETS, addresses
+from hostbox.egress.docker import HERE, PORT, SUBNETS, addresses, granted
 from hostbox.runtime import base
 
 TAP, PEER, OUT = "tap0", "veth0", "out"
@@ -56,10 +57,14 @@ table ip {name} {{
 }}
 """
 FORWARDING = Path("/proc/sys/net/ipv4/ip_forward")
+DOCKER_CHAIN = "DOCKER-USER"
 RESOLV, UPSTREAM = Path("/etc/resolv.conf"), Path("/run/systemd/resolve/resolv.conf")
 PYTHON, ASK_SECONDS = sys.executable, 10
 LOADER = """\
-import json, sys, types
+import ctypes, json, sys, types
+PR_SET_DUMPABLE = 4
+if sys.platform == "linux" and ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0):
+    raise SystemExit("the proxy stayed dumpable")
 for name in ("hostbox", "hostbox.egress"):
     sys.modules[name] = types.ModuleType(name)
     sys.modules[name].__path__ = []
@@ -69,7 +74,11 @@ for name, source in json.load(sys.stdin).items():
     exec(compile(source, f"hostbox/egress/{name}.py", "exec"), module.__dict__)
 sys.modules["hostbox.egress.control"].main(sys.argv[1:])
 """
-BIND_RESOLVER = 'mount --bind "$0" /etc/resolv.conf && exec "$@"'
+PRIVATE_TMP = f"nosuid,nodev,noexec,mode=0700,uid={PROXY_UID},gid={PROXY_UID},size=4m"
+BIND_RESOLVER = (
+    f'mount --bind "$0" /etc/resolv.conf && mount -t tmpfs -o {PRIVATE_TMP} tmpfs /tmp '
+    '&& exec "$@"'
+)
 
 
 def proxy_netns(install_id: str) -> str:
@@ -201,8 +210,51 @@ def attempt(argv: list[str]) -> None:
     subprocess.run(argv, capture_output=True)
 
 
+def holds(argv: list[str]) -> bool:
+    return subprocess.run(argv, capture_output=True).returncode == 0
+
+
 def nat(install_id: str) -> str:
     return NAT.format(name=proxy_netns(install_id), link=out_link(install_id))
+
+
+def forward_chain() -> str | None:
+    """Where the host's iptables would drop the route out: Docker's chain for the
+    owner's own rules, or a FORWARD chain whose policy drops. None where neither."""
+    if not shutil.which("iptables"):
+        return None
+    docker = ["iptables", "-n", "-L", DOCKER_CHAIN]
+    if subprocess.run(docker, capture_output=True).returncode == 0:
+        return DOCKER_CHAIN
+    argv = ["iptables", "-S", "FORWARD"]
+    said = subprocess.run(argv, capture_output=True, text=True).stdout.splitlines()
+    return "FORWARD" if "-P FORWARD DROP" in said else None
+
+
+def forward_rules(install_id: str, chain: str) -> list[list[str]]:
+    """What the proxy sends out its route, and the replies to it, and nothing else."""
+    link = out_link(install_id)
+    replies = ["-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"]
+    return [
+        [chain, "-i", link, "-j", "ACCEPT"],
+        [chain, "-o", link, *replies, "-j", "ACCEPT"],
+    ]
+
+
+def open_forward(install_id: str) -> None:
+    """A rule already in is left as it is, so running this again leaves one copy."""
+    if chain := forward_chain():
+        for rule in forward_rules(install_id, chain):
+            if not holds(["iptables", "-C", *rule]):
+                run(["iptables", "-I", *rule])
+
+
+def close_forward(install_id: str) -> None:
+    """From both chains, since Docker may have come or gone since they went in."""
+    if shutil.which("iptables"):
+        for chain in (DOCKER_CHAIN, "FORWARD"):
+            for rule in forward_rules(install_id, chain):
+                attempt(["iptables", "-D", *rule])
 
 
 def resolver() -> str:
@@ -234,6 +286,7 @@ def start_proxy(install_id: str, control: Path, given: str) -> subprocess.Popen:
     control.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(control))
+        os.chmod(control, 0o600)
         listener.listen()
         argv = proxy_argv(install_id, resolver(), listener.fileno())
         proxy = subprocess.Popen(
@@ -255,10 +308,11 @@ def netns_pids(install_id: str) -> list[int]:
     return [int(pid) for pid in said.split()]
 
 
-def policy(vms, allowed: dict[str, list[str]]) -> list[dict]:
+def policy(vms, allowed: dict[str, list[str]], grant=lambda name: None) -> list[dict]:
     return [
         dict(zip(("local", "peer"), addresses(vm.net)[2:], strict=True))
         | {"machine": m, "hosts": list(allowed.get(m, vm.hosts))}
+        | granted(vm.secrets, grant)
         for vm in vms
         for m in [vm.machine_id]
     ]

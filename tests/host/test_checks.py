@@ -140,9 +140,9 @@ def test_the_install_output_says_so_in_one_line(capsys):
     assert len(lines) == 1 and lines[0].startswith("Disk limit: ")
 
 
-def test_working_kvm_is_not_yet_a_wall():
+def test_working_kvm_waits_for_the_test_microvm():
     assert report(READY).isolation is None
-    assert "installs Docker only" in row(READY, "KVM").said
+    assert "boots a test microVM" in row(READY, "KVM").said
 
 
 NOT_ROOT = replace(

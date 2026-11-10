@@ -148,3 +148,14 @@ def test_a_cancelled_save_holds_the_disk_lock_until_the_copy_ends(tmp_path):
     assert runtime._snapshot("sn-a").read_bytes() == b"AAAA"
     runtime._lock("m-a")
     runtime._unlock("m-a")
+
+
+def test_the_boot_args_ship_inside_the_package():
+    assert fc.BOOT_ARGS.is_relative_to(Path(fc.__file__).parents[1])
+
+
+def test_firecracker_is_found_beside_hostbox(tmp_path, monkeypatch):
+    (tmp_path / "jailer").touch(mode=0o755)
+    monkeypatch.setattr(fc.sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setenv("PATH", "")
+    assert fc.found("jailer") == str(tmp_path / "jailer")

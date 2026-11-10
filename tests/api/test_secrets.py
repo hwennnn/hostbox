@@ -1,6 +1,7 @@
 import logging
 from dataclasses import replace
 
+import pytest
 from test_agent_tokens import DENIED, ask, mint, said
 
 from hostbox.client.client import Client
@@ -82,36 +83,19 @@ def test_a_secret_needs_the_allowlist(fake):
     assert said(off) == (400, "bad_request")
 
 
-def test_a_secret_is_refused_until_it_can_be_delivered(fake):
+@pytest.mark.parametrize("kind", ["docker", "firecracker"])
+def test_each_runtime_that_runs_the_proxy_takes_a_secret(fake, kind):
     me, path = Client(fake.server.url, "hbo_t"), f"/v1/machines/{fake.machine['id']}"
     me._http.put("/v1/secrets/KEY", json=SECRET)
     allowlist = {"egress": {"mode": "allowlist", "hosts": ["api.anthropic.com"]}}
     with fake.store.transaction() as tx:
         machine = tx.machine(fake.machine["id"])
         tx.write_machine(replace(machine, egress_mode=t.EgressMode.ALLOWLIST))
-    before = me.machine(fake.machine["id"])
-    for method, url in (("POST", "/v1/machines"), ("PATCH", path)):
-        body = {"secrets": ["KEY"]} | (allowlist if method == "POST" else {})
-        answer = ask(me, method, url, body)
-        assert said(answer) == (400, "feature_disabled"), answer.text
-        assert "secrets" in answer.text and "later" in answer.text
-    assert me.machine(fake.machine["id"]) == before
-    assert len(me.machines()) == 1
-    made = ask(me, "POST", "/v1/machines", allowlist | {"secrets": []})
-    assert made.status_code == 202, made.text
-    emptied = ask(me, "PATCH", path, {"secrets": []})
-    assert emptied.json()["secrets"] == [], emptied.text
-
-
-def test_docker_takes_a_secret_since_it_can_deliver_one(fake):
-    me, path = Client(fake.server.url, "hbo_t"), f"/v1/machines/{fake.machine['id']}"
-    me._http.put("/v1/secrets/KEY", json=SECRET)
-    with fake.store.transaction() as tx:
-        machine = tx.machine(fake.machine["id"])
-        tx.write_machine(replace(machine, egress_mode=t.EgressMode.ALLOWLIST))
-    fake.runtime.kind = "docker"
+    fake.runtime.kind = kind
     chosen = ask(me, "PATCH", path, {"secrets": ["KEY"]})
     assert chosen.json()["secrets"] == ["KEY"], chosen.text
+    made = ask(me, "POST", "/v1/machines", allowlist | {"secrets": ["KEY"]})
+    assert made.status_code == 202, made.text
 
 
 def test_a_value_the_proxy_cannot_put_in_a_header_is_refused_when_stored(fake):

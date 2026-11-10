@@ -52,8 +52,7 @@ def test_install_writes_the_plan(box, machine, release):
     assert config["pool"]["max_instances"] == 22
     assert config["isolation"]["boundary"] == "shared_kernel"
     assert config["isolation"]["statement"] == done.statement
-    assert "Docker only" in done.statement and "disk hold" in done.statement
-    assert "wait for a release" in done.statement
+    assert "carries no Firecracker" in done.statement and "disk hold" in done.statement
     for unit in ("hostboxd.service", "hostbox.slice"):
         assert (root / "etc/systemd/system" / unit).is_file()
     assert (root / "etc/hostbox/firewall.nft").is_file()
@@ -87,8 +86,8 @@ def test_an_unknown_distribution_needs_force(box, machine, release):
     host.install(box, release, other, Options(force=True))
 
 
-def test_a_vm_cannot_be_required_yet(box, machine, release):
-    with pytest.raises(Refused, match="Docker only"):
+def test_a_vm_cannot_be_required_of_a_release_without_one(box, machine, release):
+    with pytest.raises(Refused, match="carries no Firecracker"):
         host.install(box, release, FACTS, Options(require_vm=True))
     assert tree(machine.root) == {}
 

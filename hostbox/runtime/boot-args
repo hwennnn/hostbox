@@ -1,0 +1,1 @@
+reboot=k panic=1 pci=off clocksource=kvm-clock init=/usr/local/bin/hostbox-agent i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd 8250.nr_uarts=0 quiet

@@ -201,7 +201,21 @@ def shared_microvm_network():
     microvm_net.TABLE = table.replace(f"{forward}drop;", f"{forward}accept;")
 
 
+def stand_in_proxy(argv_of):
+    """The microVM proxy finds the test's hosts and trusts their authority alone."""
+    def argv(install_id, resolver, control):
+        words = argv_of(install_id, resolver, control)
+        trust = os.environ["HOSTBOX_TEST_TRUST"]
+        words[6] = (f"mount --bind {trust} /mnt && mount --bind /mnt/hosts /etc/hosts "
+                    f"&& export SSL_CERT_FILE=/mnt/ca.pem && {words[6]}")  # fmt: skip
+        return words
+
+    return argv
+
+
 def weaken_microvm(name):
+    if name == "stand_ins":
+        microvm_net.proxy_argv = stand_in_proxy(microvm_net.proxy_argv)
     if name == "shared_network":
         shared_microvm_network()
     if name in JAILER:

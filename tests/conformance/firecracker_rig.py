@@ -53,8 +53,8 @@ class FirecrackerRun:
 
 @pytest.fixture(scope="session")
 def proxy_python():
-    """An interpreter the proxy's uid can run: a home folder may be closed to it."""
-    folder = Path(tempfile.mkdtemp(prefix="hostbox-python-"))
+    """An interpreter the proxy's uid can run, outside a home folder and its /tmp."""
+    folder = Path(tempfile.mkdtemp(prefix="hostbox-python-", dir="/var/tmp"))
     folder.chmod(0o755)
     shutil.copytree(sys.base_prefix, folder / "python", symlinks=True)
     microvm_net.PYTHON = str(folder / "python/bin/python3")

@@ -1,4 +1,4 @@
-.PHONY: agent bench-ceilings gate test test-docker test-isolation test-kvm kernel release
+.PHONY: agent bench-ceilings gate slo test test-docker test-isolation test-kvm kernel release
 
 AGENT_OUT ?= hostbox-agent
 
@@ -22,6 +22,12 @@ test-isolation:
 bench-ceilings:
 	uv run hostbox template build base
 	HOSTBOX_PORT=0 uv run hostbox bench ceilings --runtime docker
+
+load-%:
+	uv run python -m hostbox.bench.load $* $(ARGS)
+
+slo:
+	uv run python -m hostbox.bench.load table
 
 test-kvm:
 	uv sync --locked

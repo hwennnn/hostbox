@@ -183,7 +183,7 @@ def test_a_required_vm_refuses_an_upgrade_before_it_changes_anything(
     box, machine, installed, newer
 ):
     before, machine.calls = tree(machine.root), []
-    with pytest.raises(Refused, match="Docker only"):
+    with pytest.raises(Refused, match="keeps this host on Docker"):
         host.install(box, newer, FACTS, Options(require_vm=True))
     assert tree(machine.root) == before and machine.calls == []
 
@@ -191,7 +191,7 @@ def test_a_required_vm_refuses_an_upgrade_before_it_changes_anything(
 def test_an_upgrade_keeps_the_runtime_that_was_asked_for(box, installed, newer):
     asked = Options(runtime="docker")
     done = host.install(box, newer, FACTS, asked)
-    wall = host.wall_for(FACTS, asked)
+    wall = host.wall_for(FACTS, asked, newer)
     assert done.statement == host.isolation(wall, False, True)["statement"]
 
 
