@@ -4,7 +4,9 @@ from dataclasses import replace
 
 import pytest
 from install_fakes import FACTS, release_at, tree, unmount
+from test_upgrade import packed
 
+from hostbox.cli.main import main
 from hostbox.host import install as host
 from hostbox.host.box import Failed
 from hostbox.host.plan import POOL_RESERVE_GIB, Refused, pool_image_gib
@@ -343,3 +345,18 @@ def test_the_pool_keeps_room_past_every_disk_it_lets_guests_have(box, machine, r
     assert (image // 2**30, budget(machine)) == (12, 9)
     xfs_share = image // 50
     assert image - budget(machine) * 2**30 >= POOL_RESERVE_GIB * 2**30 + xfs_share
+
+
+def test_the_install_output_reads_the_pool_it_made(
+    box, machine, release, monkeypatch, capsys
+):
+    tarball, digest = packed(release)
+    monkeypatch.setattr("hostbox.cli.host.target", lambda: box)
+    monkeypatch.setattr("hostbox.cli.host.probe", lambda: PLAIN)
+    monkeypatch.setattr("hostbox.cli.host.self_test", lambda _: None)
+    monkeypatch.setattr("hostbox.cli.host.owner", lambda _: "owner")
+    monkeypatch.setattr("hostbox.cli.host.address", lambda: "203.0.113.7")
+    assert main(["host", "install", "--from", str(tarball), "--sha256", digest]) == 0
+    out = capsys.readouterr().out
+    assert made_pool(machine) and "disk hold" in out
+    assert "disks are not limited" not in out

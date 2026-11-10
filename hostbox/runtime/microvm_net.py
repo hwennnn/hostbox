@@ -5,6 +5,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -16,8 +17,9 @@ from hostbox.runtime import base
 
 TAP, PEER, OUT = "tap0", "veth0", "out"
 HOST_LINKS = Path("/sys/class/net")
+PROC, NAMES = Path("/proc"), "run/netns"
+HOST_MOUNTS = PROC / "1" / "ns" / "mnt"
 PREFIX = 29
-PROXY_UID = 65534
 GUESTS = range(SUBNETS.num_addresses // 16)
 ROUTES_OUT = range(SUBNETS.num_addresses // 8 - 1, len(GUESTS) - 1, -1)
 TABLE = """\
@@ -45,7 +47,6 @@ table inet hostbox {{
     }}
 }}
 """
-TABLE_VALUES = {"port": PORT, "out": OUT, "uid": PROXY_UID}
 NAT = """\
 table ip {name} {{}}
 delete table ip {name}
@@ -74,11 +75,15 @@ for name, source in json.load(sys.stdin).items():
     exec(compile(source, f"hostbox/egress/{name}.py", "exec"), module.__dict__)
 sys.modules["hostbox.egress.control"].main(sys.argv[1:])
 """
-PRIVATE_TMP = f"nosuid,nodev,noexec,mode=0700,uid={PROXY_UID},gid={PROXY_UID},size=4m"
+PRIVATE_TMP = "nosuid,nodev,noexec,mode=0700,uid={uid},gid={uid},size=4m"
 BIND_RESOLVER = (
     f'mount --bind "$0" /etc/resolv.conf && mount -t tmpfs -o {PRIVATE_TMP} tmpfs /tmp '
     '&& exec "$@"'
 )
+
+
+def table(uid: int) -> str:
+    return TABLE.format(port=PORT, out=OUT, uid=uid)
 
 
 def proxy_netns(install_id: str) -> str:
@@ -87,6 +92,41 @@ def proxy_netns(install_id: str) -> str:
 
 def machine_netns(uid: int) -> str:
     return f"hostbox-{uid}"
+
+
+def on_host(argv: list[str]) -> list[str]:
+    """In process 1's mount namespace. systemd gives hostboxd a mount namespace of
+    its own, which a name bound there would die with and no other process sees. One
+    bound in the host's reaches hostboxd's, and every later hostboxd's."""
+    return ["nsenter", f"--mount={HOST_MOUNTS}", "--", *argv]
+
+
+def is_namespace(path: Path) -> bool:
+    try:
+        return os.stat(path).st_dev == os.stat(PROC / "self" / "ns" / "net").st_dev
+    except OSError:
+        return False
+
+
+def bind(held: Path, name: str) -> list[str]:
+    return ["mount", "--no-canonicalize", "--bind", str(held), f"/{NAMES}/{name}"]
+
+
+def recovered(folder: Path, name: str) -> list[str] | None:
+    """The step for a name that is a file here and no namespace. Where the host holds
+    it and this mount namespace takes nothing from the host's, as under `unshare -m`,
+    it binds it here. Where an earlier hostboxd bound it in its own, it binds it on the
+    host from a process that still sees it, such as the proxy that hostboxd started.
+    Where nothing holds it, the namespace is gone, and it forgets the name."""
+    if not (folder / name).exists() or is_namespace(folder / name):
+        return None
+    if is_namespace(host := PROC / "1" / "root" / NAMES / name):
+        return bind(host, name)
+    for process in PROC.iterdir():
+        held = process / "root" / NAMES / name
+        if process.name.isdigit() and is_namespace(held):
+            return on_host(bind(held, name))
+    return on_host(["ip", "netns", "delete", name])
 
 
 def proxy_end(uid: int) -> str:
@@ -146,7 +186,6 @@ def made_proxy(install_id: str, index: int) -> list[list[str]]:
     _, host, own, _ = addresses(index)
     home = f"/proc/{os.getpid()}/ns/net"
     return [
-        ["ip", "netns", "add", proxy],
         ["ip", "-n", proxy, "link", "add", link, "type", "veth", "peer", "name", OUT],
         ["ip", "-n", proxy, "link", "set", link, "alias", marker(install_id)],
         ["ip", "-n", proxy, "link", "set", link, "netns", home],
@@ -187,6 +226,21 @@ def ready(install_id: str) -> bool:
     proxy = proxy_netns(install_id)
     argv = ["ip", "netns", "exec", proxy, "nft", "list", "table", "inet", "hostbox"]
     return subprocess.run(argv, capture_output=True).returncode == 0
+
+
+def table_uids(install_id: str) -> list[str]:
+    """The uids the proxy namespace's table lets out, as nft lists them."""
+    proxy = proxy_netns(install_id)
+    argv = ["ip", "netns", "exec", proxy, "nft", "list", "table", "inet", "hostbox"]
+    said = subprocess.run(argv, capture_output=True, text=True)
+    return re.findall(r"\bskuid (\S+)", said.stdout)
+
+
+def load_table(install_id: str, uid: int) -> None:
+    """The table lets this uid out and no other. One that already does is kept."""
+    if table_uids(install_id) != [str(uid)]:
+        load = ["ip", "netns", "exec", proxy_netns(install_id), "nft", "-f", "-"]
+        run(load, table(uid))
 
 
 def members(install_id: str) -> set[int]:
@@ -266,12 +320,13 @@ def resolver() -> str:
     return str(UPSTREAM if stub else RESOLV)
 
 
-def proxy_argv(install_id: str, resolver: str, control: int) -> list[str]:
-    """The proxy as uid 65534 with no capabilities and no way to gain one, reading
-    its code from stdin, so it opens no file of hostbox's."""
+def proxy_argv(install_id: str, resolver: str, control: int, uid: int) -> list[str]:
+    """The proxy as its install's uid with no capabilities and no way to gain one,
+    reading its code from stdin, so it opens no file of hostbox's."""
     return [
-        "ip", "netns", "exec", proxy_netns(install_id), "sh", "-c", BIND_RESOLVER,
-        resolver, "setpriv", f"--reuid={PROXY_UID}", f"--regid={PROXY_UID}",
+        "ip", "netns", "exec", proxy_netns(install_id), "sh", "-c",
+        BIND_RESOLVER.format(uid=uid), resolver, "setpriv", f"--reuid={uid}",
+        f"--regid={uid}",
         "--clear-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs",
         PYTHON, "-I", "-B", "-c", LOADER, "listen", str(control),
     ]  # fmt: skip
@@ -282,13 +337,15 @@ def code() -> str:
     return json.dumps({name: (HERE / f"{name}.py").read_text() for name in names})
 
 
-def start_proxy(install_id: str, control: Path, given: str) -> subprocess.Popen:
+def start_proxy(
+    install_id: str, control: Path, given: str, uid: int
+) -> subprocess.Popen:
     control.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(control))
         os.chmod(control, 0o600)
         listener.listen()
-        argv = proxy_argv(install_id, resolver(), listener.fileno())
+        argv = proxy_argv(install_id, resolver(), listener.fileno(), uid)
         proxy = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, cwd="/",
             pass_fds=(listener.fileno(),), text=True,

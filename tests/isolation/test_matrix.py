@@ -100,7 +100,7 @@ def problems(
 
 def test_every_attack_has_both_tests():
     spec = SPEC.read_text()
-    assert len(rows(spec)) == 21
+    assert len(rows(spec)) == 22
     built = {"egress": EGRESS_BUILT, "microvm_egress": MICROVM_EGRESS_BUILT}
     assert problems(spec, ATTACKS.read_text(), **built) == []
 

@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from hostbox.host.plan import (
+    DEFAULT_MACHINE_DISK_GIB,
+    DISK_LEFT_FREE_GIB,
     MIN_DISK_FREE_GIB,
     Pool,
     Refused,
+    budget_in,
     isolation,
     pick_runtime,
     size_pool,
@@ -141,6 +144,39 @@ def _workloads(f: HostFacts) -> tuple[Verdict, str]:
     return (Verdict.NOTE, "; ".join(parts)) if parts else (Verdict.OK, "none found")
 
 
+def _room(f: HostFacts) -> int:
+    """The free space hostbox's pool was sized from, which gives back its budget."""
+    if f.pool_gib:
+        return max(2 * f.pool_gib, f.pool_gib + DISK_LEFT_FREE_GIB)
+    return f.disk_free_gib
+
+
+def _disk(f: HostFacts) -> tuple[Verdict, str]:
+    if not f.pool_gib:
+        return _must(
+            f.disk_free_gib >= MIN_DISK_FREE_GIB,
+            f"{f.disk_free_gib} GiB free for /var/lib/hostbox",
+            f"needs {MIN_DISK_FREE_GIB} GiB",
+        )
+    pool, budget = f"hostbox's pool of {f.pool_gib} GiB", budget_in(f.pool_gib)
+    if budget < DEFAULT_MACHINE_DISK_GIB:
+        return Verdict.STOP, (
+            f"{pool} holds {budget} GiB of disks; "
+            f"a default machine's disk is {DEFAULT_MACHINE_DISK_GIB} GiB"
+        )
+    if not f.quota_mount:
+        return Verdict.STOP, (
+            f"{pool} is not mounted at /var/lib/hostbox, and hostboxd starts only "
+            "on it; the installer mounts it"
+        )
+    found = f"{pool} holds {budget} GiB of disks, and {f.disk_free_gib} GiB is free"
+    if f.disk_free_gib < DEFAULT_MACHINE_DISK_GIB:
+        return Verdict.WARN, (
+            f"{found}, under a default machine's disk of {DEFAULT_MACHINE_DISK_GIB} GiB"
+        )
+    return Verdict.OK, found
+
+
 def _disk_limit(f: HostFacts) -> tuple[Verdict, str]:
     if f.quota_mount:
         return Verdict.OK, "/var/lib/hostbox is XFS with project quota"
@@ -159,7 +195,6 @@ def _guest_uids(f: HostFacts) -> tuple[Verdict, str]:
 
 
 def _rows(f: HostFacts) -> dict[str, tuple[Verdict, str]]:
-    disk = f"{f.disk_free_gib} GiB free for /var/lib/hostbox"
     return {
         "Root": _must(f.uid == "0", f"uid {f.uid}", "run as root"),
         "Init system": _must(
@@ -176,10 +211,7 @@ def _rows(f: HostFacts) -> dict[str, tuple[Verdict, str]]:
         ),
         "Memory": _memory(f),
         "CPUs": (Verdict.OK, str(f.cpus)),
-        "Disk": _must(
-            f.disk_free_gib >= MIN_DISK_FREE_GIB, disk,
-            f"needs {MIN_DISK_FREE_GIB} GiB",
-        ),
+        "Disk": _disk(f),
         "Disk limit": _disk_limit(f),
         "KVM": _kvm(f),
         "Docker": _docker(f),
@@ -208,9 +240,9 @@ def _summary(f: HostFacts, stops: int) -> str:
 
 
 def _pool(f: HostFacts, rows: dict[str, tuple[Verdict, str]]) -> Pool | None:
-    if rows["Memory"][0] is Verdict.STOP or rows["Disk"][0] is Verdict.STOP:
+    if rows["Memory"][0] is Verdict.STOP or _room(f) < MIN_DISK_FREE_GIB:
         return None
-    return _sized(f, f.disk_free_gib)
+    return _sized(f, _room(f))
 
 
 def _isolation(f: HostFacts) -> dict[str, object] | None:

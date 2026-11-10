@@ -32,6 +32,7 @@ class _Read(NamedTuple):
     slots: dict[t.MachineId, t.Slot]
     busy: set[t.MachineId]
     snapshots: set[t.SnapshotId]
+    last_machine: int
 
 
 class _Listed(NamedTuple):
@@ -133,11 +134,25 @@ class Reconciler:
     def _read(self) -> _Read:
         with self._store.transaction() as tx:
             return _Read(
-                {m.id: m for m in tx.machines()},
+                {m.id: m for m in tx.machines_at_work()},
                 {s.machine_id: s for s in tx.slots()},
                 {o.machine_id for o in tx.active_operations()},
                 {s.id for s in tx.snapshots()},
+                tx.last_machine(),
             )
+
+    def _with_tombstones(self, before: _Read, listed: _Listed, after: _Read):
+        """Each read leaves out idle tombstones, so it costs no more as deletes
+        pile up. A tombstone the listing names, whose row was there at the first
+        read but not live, was a tombstone then, and is the same in both reads."""
+        named = chain(listed.instances, listed.disks, listed.images)
+        ids = {item.machine_id for item in named} - before.machines.keys()
+        with self._store.transaction() as tx:
+            rows = {m.id: m for m in tx.tombstones(ids, before.last_machine)}
+        return (
+            before._replace(machines=rows | before.machines),
+            after._replace(machines=rows | after.machines),
+        )
 
     async def _list(self) -> _Listed:
         runtime = self._runtime
@@ -150,7 +165,8 @@ class Reconciler:
     async def _look(self) -> _Tick:
         before = self._read()
         listed = await self._list()
-        return _Tick(before, listed, self._read())
+        before, after = self._with_tombstones(before, listed, self._read())
+        return _Tick(before, listed, after)
 
     async def tick(self) -> dict[str, object]:
         async with self._ticking:

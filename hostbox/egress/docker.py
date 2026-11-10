@@ -100,11 +100,13 @@ def out_body(install_id: str) -> dict:
             "Options": {BRIDGE: f"hostbox-o{short}"}}  # fmt: skip
 
 
-def create_body(install_id: str, image: str, network: str | None = None) -> dict:
+def create_body(
+    install_id: str, image: str, network: str | None = None, user: str = "65534:65534"
+) -> dict:
     run = "rw,nosuid,nodev,noexec,size=1m,mode=1777"
     joined = {"NetworkMode": network} if network else {}
     return {
-        "Image": image, "User": "65534:65534",
+        "Image": image, "User": user,
         "Labels": {"hostbox.install": install_id, "hostbox.egress": "proxy"},
         "HostConfig": {
             "CapDrop": ["ALL"], "ReadonlyRootfs": True, "Tmpfs": {"/run": run},

@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS machines (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, desired_state TEXT NOT NULL, revision INTEGER NOT NULL,
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, state TEXT NOT NULL, desired_state TEXT NOT NULL, revision INTEGER NOT NULL,
     template_id TEXT NOT NULL, template_version TEXT NOT NULL, template_digest TEXT NOT NULL,
     vcpus INTEGER NOT NULL, mem_mib INTEGER NOT NULL, disk_gib INTEGER NOT NULL,
     priority TEXT NOT NULL, idle_action TEXT NOT NULL, idle_after_seconds INTEGER NOT NULL,
@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS machines (
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS machines_live_name ON machines (name) WHERE state <> 'deleted';
+CREATE INDEX IF NOT EXISTS machines_name ON machines (name);
+CREATE INDEX IF NOT EXISTS machines_state ON machines (state);
 
 CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY, machine_id TEXT NOT NULL,
@@ -19,6 +21,7 @@ CREATE TABLE IF NOT EXISTS operations (
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_active ON operations (machine_id) WHERE state IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS operations_of_machine ON operations (machine_id, created_at);
 
 CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, machine_id TEXT NOT NULL, template_id TEXT NOT NULL,

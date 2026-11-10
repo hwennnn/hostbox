@@ -203,8 +203,8 @@ def shared_microvm_network():
 
 def stand_in_proxy(argv_of):
     """The microVM proxy finds the test's hosts and trusts their authority alone."""
-    def argv(install_id, resolver, control):
-        words = argv_of(install_id, resolver, control)
+    def argv(install_id, resolver, control, uid):
+        words = argv_of(install_id, resolver, control, uid)
         trust = os.environ["HOSTBOX_TEST_TRUST"]
         words[6] = (f"mount --bind {trust} /mnt && mount --bind /mnt/hosts /etc/hosts "
                     f"&& export SSL_CERT_FILE=/mnt/ca.pem && {words[6]}")  # fmt: skip
@@ -218,6 +218,8 @@ def weaken_microvm(name):
         microvm_net.proxy_argv = stand_in_proxy(microvm_net.proxy_argv)
     if name == "shared_network":
         shared_microvm_network()
+    if name == "proxy_uid":
+        firecracker.FirecrackerRuntime._proxy_uid = lambda self: 65534
     if name in JAILER:
         firecracker.jailer_args = changed(firecracker.jailer_args, JAILER[name])
     if name in VM_CONFIG:
@@ -284,6 +286,8 @@ if __name__ == "__main__":
         docker.Engine = SharedUid
     elif name == "shared_network":
         docker.Engine = SharedNetwork
+    elif name == "proxy_uid":
+        docker.DockerRuntime._proxy_uid = lambda self: 65534
     elif name == "privileged":
         docker.Engine = partial(ExecsAsRoot, CHANGES[name])
     elif name in CHANGES:

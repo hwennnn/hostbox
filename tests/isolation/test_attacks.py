@@ -1,7 +1,7 @@
 import pytest
 import weaken
 
-from hostbox.isolation.attacks import ATTACKS
+from hostbox.isolation.attacks import ATTACKS, host_root
 from hostbox.isolation.microvm import MICROVM
 
 NO_POOL = (
@@ -12,6 +12,7 @@ NO_POOL = (
 
 LISTED = {"mode": "allowlist", "hosts": ["pypi.org", "localhost"]}
 NO_FIREWALL = "needs the firewall table, which only root on Linux loads"
+NO_HOST_ROOT = "reads the proxy's processes, which needs root on the Linux host"
 
 
 def attacks_on(lab):
@@ -29,6 +30,8 @@ def on_network(lab, network, firewall=False):
 
 def contained(lab, name):
     attack = attacks_on(lab)[name]
+    if attack.needs_host_root and not host_root():
+        pytest.skip(NO_HOST_ROOT)
     if attack.needs_disk_limit and not lab.disk_limit:
         pytest.skip(NO_POOL)
     if attack.needs_crowd and not lab.crowd:
@@ -41,6 +44,8 @@ def contained(lab, name):
 
 def harms(lab, name):
     attack = attacks_on(lab)[name]
+    if attack.needs_host_root and not host_root():
+        pytest.skip(NO_HOST_ROOT)
     if attack.needs_disk_limit and not lab.disk_limit:
         pytest.skip(NO_POOL)
     try:
@@ -239,3 +244,11 @@ def test_instance_death_leaves_neighbours_running(lab):
 @pytest.mark.runs_on("firecracker")
 def test_guest_process_cannot_reach_the_agent_over_vsock(lab):
     contained(lab, "vsock_loopback")
+
+
+def test_proxy_memory_is_unreadable_as_nobody(lab):
+    contained(lab, "proxy_memory")
+
+
+def test_proxy_memory_is_readable_as_nobody_when_the_proxy_runs_as_nobody(weakened):
+    harms(weakened("proxy_uid"), "proxy_memory")

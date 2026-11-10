@@ -1,0 +1,155 @@
+import asyncio
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from test_store import NOW, machine, operation
+
+from hostbox.engine.reaper import Reaper
+from hostbox.engine.reconciler import Reconciler
+from hostbox.runtime.base import DiskInfo
+from hostbox.store.store import Store
+
+LIVE = "m_live"
+
+
+def steps(store: Store, call) -> int:
+    """SQLite virtual machine instructions the call runs: rows read, not seconds."""
+    count = [0]
+
+    def tick():
+        count[0] += 1
+
+    store._conn.set_progress_handler(tick, 1)
+    try:
+        call()
+    finally:
+        store._conn.set_progress_handler(None, 1)
+    return count[0]
+
+
+def with_history(path, deleted: int) -> Store:
+    store = Store(path)
+    with store.transaction() as tx:
+        for n in range(deleted):
+            id = f"m_{n:05}"
+            tx.insert_machine(replace(machine(id), state="deleted"))
+            for kind in ("create", "delete"):
+                done = operation(f"op_{kind}_{id}", machine_id=id, type=kind)
+                tx.insert_operation(replace(done, state="succeeded"))
+        live = replace(machine(LIVE), state="creating", desired_state="running")
+        tx.insert_machine(live)
+        tx.insert_operation(operation("op_live", machine_id=LIVE, type="create"))
+    return store
+
+
+def in_tx(store: Store, read):
+    def call():
+        with store.transaction() as tx:
+            read(tx)
+
+    return call
+
+
+READS = {
+    "machine_by_ref id": lambda tx: tx.machine_by_ref(LIVE),
+    "machine_by_ref name": lambda tx: tx.machine_by_ref("m-live"),
+    "last_run": lambda tx: tx.last_run(LIVE),
+    "waiting_on": lambda tx: tx.waiting_on(LIVE),
+    "count_wanting": lambda tx: tx.count_wanting(),
+    "live_machines": lambda tx: tx.live_machines(),
+}
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS.keys())
+def test_a_read_on_the_hot_path_costs_the_same_after_many_deletes(tmp_path, read):
+    with closing(with_history(tmp_path / "few", 10)) as few:
+        small = steps(few, in_tx(few, read))
+    with closing(with_history(tmp_path / "many", 2000)) as many:
+        big = steps(many, in_tx(many, read))
+    assert big <= small + 200, (small, big)
+
+
+def test_a_reaper_pass_costs_the_same_after_many_deletes(tmp_path):
+    def look(store):
+        converger = SimpleNamespace(draining=False)
+        reaper = Reaper(store, None, converger, now=lambda: NOW)
+        return lambda: reaper.look()
+
+    with closing(with_history(tmp_path / "few", 10)) as few:
+        small = steps(few, look(few))
+    with closing(with_history(tmp_path / "many", 2000)) as many:
+        big = steps(many, look(many))
+    assert big <= small + 200, (small, big)
+
+
+class Listing:
+    """A runtime that lists disks, and runs `during` while it lists."""
+
+    def __init__(self, *disks, during=lambda: None):
+        self.disks, self.during = disks, during
+
+    async def list_disks(self):
+        self.during()
+        return [DiskInfo(id, 1) for id in self.disks]
+
+    async def list_instances(self):
+        return []
+
+    list_images = list_snapshots = list_foreign = list_instances
+
+
+def reconciler(store, runtime=None) -> Reconciler:
+    converger = SimpleNamespace(saving=set())
+    return Reconciler(store, runtime or Listing(), converger, now=lambda: NOW)
+
+
+def test_a_reconciler_look_costs_the_same_after_many_deletes(tmp_path):
+    def look(store):
+        return lambda: asyncio.run(reconciler(store)._look())
+
+    with closing(with_history(tmp_path / "few", 10)) as few:
+        small = steps(few, look(few))
+    with closing(with_history(tmp_path / "many", 2000)) as many:
+        big = steps(many, look(many))
+    assert big <= small + 200, (small, big)
+
+
+def test_a_disk_left_by_a_machine_deleted_before_the_look_breaks_i10(tmp_path):
+    with closing(with_history(tmp_path / "db", 10)) as store:
+        seen = asyncio.run(reconciler(store, Listing("m_00003"))._look())
+        assert seen.violations()["I10"] == 1
+
+
+def test_a_machine_deleted_or_made_during_the_listing_is_not_judged(tmp_path):
+    with closing(with_history(tmp_path / "db", 10)) as store:
+
+        def churn():
+            with store.transaction() as tx:
+                live = tx.machine(LIVE)
+                tx.write_machine(replace(live, state="deleted"))
+                tx.insert_machine(replace(machine("m_new"), state="deleted"))
+
+        listing = Listing(LIVE, "m_new", during=churn)
+        seen = asyncio.run(reconciler(store, listing)._look())
+        assert seen.violations()["I10"] == 0
+
+
+def test_a_machine_made_and_deleted_after_a_purge_is_not_judged(tmp_path):
+    """The purge removes the newest row, and a machine made during the listing
+    must not take a place that the first read had already counted."""
+    with closing(Store(tmp_path / "db")) as store:
+        with store.transaction() as tx:
+            tx.insert_machine(replace(machine("m_old"), state="deleted"))
+
+        def churn():
+            with store.transaction() as tx:
+                tx.purge_tombstones(NOW + timedelta(days=8))
+                tx.insert_machine(replace(machine("m_new"), state="running"))
+            with store.transaction() as tx:
+                tx.write_machine(replace(tx.machine("m_new"), state="deleted"))
+
+        seen = asyncio.run(reconciler(store, Listing("m_new", during=churn))._look())
+        assert seen.violations()["I10"] == 0

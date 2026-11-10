@@ -28,6 +28,9 @@ SPEC = base.InstanceSpec(
 )
 PROXIED = replace(SPEC, network=base.ProxyOnly(("pypi.org",)))
 ROOMY = Budget(max_instances=8, mem_budget_mib=8192, vcpu_budget=8)
+ON_HOST = ["nsenter", "--mount=/proc/1/ns/mnt", "--"]
+BIND = [*ON_HOST, "mount", "--no-canonicalize", "--bind"]
+DROP_PROXY = [*ON_HOST, "ip", "netns", "delete", "hostbox-egress-ours"]
 
 
 def test_a_guest_boots_with_its_address_and_no_gateway():
@@ -57,7 +60,7 @@ def test_the_route_out_carries_the_firewall_tables_prefix():
 
 
 def test_the_proxy_namespace_forwards_nothing_and_sends_only_as_the_proxy():
-    table = net.TABLE.format(**net.TABLE_VALUES)
+    table = net.table(201003)
     chains = dict(
         (part.split("{")[0].strip(), part)
         for part in table.split("chain ")[1:]
@@ -65,7 +68,7 @@ def test_the_proxy_namespace_forwards_nothing_and_sends_only_as_the_proxy():
     assert "policy drop;" in chains["forward"]
     assert chains["forward"].count("\n") == 3
     assert "policy drop;" in chains["output"]
-    assert 'oifname "out" meta skuid 65534 accept' in chains["output"]
+    assert 'oifname "out" meta skuid 201003 accept' in chains["output"]
     assert "policy drop;" in chains["input"]
     assert 'iifname "hb*" tcp dport 3128 accept' in chains["input"]
     assert "fib saddr . iif oif missing drop" in chains["prerouting"]
@@ -93,7 +96,7 @@ def test_the_proxy_namespace_routes_out_through_the_host():
     steps = net.made_proxy("ours", 8191)
     link, proxy = net.out_link("ours"), "hostbox-egress-ours"
     home = f"/proc/{os.getpid()}/ns/net"
-    assert steps[1:4] == [
+    assert steps[:3] == [
         ["ip", "-n", proxy, "link", "add", link, "type", "veth", "peer", "name", "out"],
         ["ip", "-n", proxy, "link", "set", link, "alias", "hostbox:ours"],
         ["ip", "-n", proxy, "link", "set", link, "netns", home],
@@ -101,6 +104,50 @@ def test_the_proxy_namespace_routes_out_through_the_host():
     assert ["ip", "addr", "add", "10.201.255.249/29", "dev", link] in steps
     assert ["ip", "-n", "hostbox-egress-ours", "route", "add", "default", "via",
             "10.201.255.249"] in steps  # fmt: skip
+
+
+def test_a_name_is_bound_on_the_host_or_forgotten_when_nothing_holds_it(
+    tmp_path, monkeypatch
+):
+    names, proc = tmp_path / "netns", tmp_path / "proc"
+    names.mkdir()
+    for name in ("bound", "hidden", "dead"):
+        (names / name).touch()
+    held = proc / "7" / "root" / "run" / "netns" / "hidden"
+    held.parent.mkdir(parents=True)
+    held.touch()
+    (proc / "self" / "root" / "run" / "netns").mkdir(parents=True)
+    (proc / "self" / "root" / "run" / "netns" / "dead").touch()
+    namespaces = {names / "bound", held, proc / "self" / "root/run/netns/dead"}
+    monkeypatch.setattr(net, "PROC", proc)
+    monkeypatch.setattr(net, "is_namespace", lambda path: path in namespaces)
+    assert net.recovered(names, "bound") is None
+    assert net.recovered(names, "absent") is None
+    assert net.recovered(names, "hidden") == [*BIND, str(held), "/run/netns/hidden"]
+    assert net.recovered(names, "dead") == [*ON_HOST, "ip", "netns", "delete", "dead"]
+    held_by_host = proc / "1" / "root/run/netns/hidden"
+    held_by_host.parent.mkdir(parents=True)
+    held_by_host.touch()
+    namespaces.add(held_by_host)
+    assert net.recovered(names, "hidden") == [
+        *BIND[3:], str(held_by_host), "/run/netns/hidden"
+    ]  # fmt: skip
+
+
+def test_a_namespace_is_named_on_the_host_and_bound_here_when_unseen(
+    tmp_path, wires, monkeypatch
+):
+    fc._name("hostbox-200005")
+    (fc.NETNS / "hostbox-200005").touch()
+    held = tmp_path / "proc" / "1" / "root/run/netns/hostbox-200005"
+    monkeypatch.setattr(net, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(net, "is_namespace", lambda path: path == held)
+    fc._name("hostbox-200005")
+    assert wires.ran == [
+        [*ON_HOST, "ip", "netns", "add", "hostbox-200005"],
+        [*ON_HOST, "ip", "netns", "add", "hostbox-200005"],
+        [*BIND[3:], str(held), "/run/netns/hostbox-200005"],
+    ]
 
 
 def test_only_a_machine_with_a_network_gets_a_device():
@@ -116,9 +163,12 @@ class Wires:
     def __init__(self):
         self.ran, self.members, self.failing = [], set(), set()
         self.proxies, self.asked, self.left, self.rules = [], [], [], []
+        self.uids, self.tables, self.started_with = [], {}, []
 
-    def start_proxy(self, install_id, control, given):
+    def start_proxy(self, install_id, control, given, uid):
         self.proxies.append(Proxy())
+        self.uids.append(uid)
+        self.started_with.append(self.tables.get(net.proxy_netns(install_id)))
         return self.proxies[-1]
 
     def ask(self, path, request):
@@ -133,6 +183,9 @@ class Wires:
         self.ran.append(argv)
         if " ".join(argv) in self.failing:
             raise base.RuntimeUnavailable(f"{argv[0]}: busy")
+        argv = argv[argv.index("--") + 1 :] if argv[0] == "nsenter" else argv
+        if argv[:3] == ["ip", "netns", "exec"] and argv[-3:] == ["nft", "-f", "-"]:
+            self.tables[argv[3]] = re.findall(r"skuid (\S+)", given)
         if argv[:2] == ["iptables", "-I"]:
             self.rules.insert(0, argv[2:])
         elif argv[:2] == ["iptables", "-D"] and argv[2:] in self.rules:
@@ -189,10 +242,14 @@ def wires(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "start_proxy", wires.start_proxy)
     monkeypatch.setattr(net, "ask", wires.ask)
     monkeypatch.setattr(net, "holds", wires.holds)
+    monkeypatch.setattr(
+        net, "table_uids", lambda i: wires.tables.get(net.proxy_netns(i), [])
+    )
     monkeypatch.setattr(net, "forward_chain", lambda: None)
     monkeypatch.setattr(net, "netns_pids", lambda _: [p.pid for p in wires.left])
     monkeypatch.setattr(fc, "RESTART_SECONDS", 0)
     monkeypatch.setattr(fc, "_run", lambda *argv: wires.run(list(map(str, argv))))
+    monkeypatch.setattr(net, "is_namespace", lambda path: True)
     for folder in (fc.SLICE, fc.NETNS, net.HOST_LINKS):
         folder.mkdir()
     return wires
@@ -240,9 +297,9 @@ def test_destroy_removes_the_machines_end_then_the_last_takes_the_namespace(runt
         assert ["ip", "-n", "hostbox-egress-ours", "link", "delete", f"hb{uid}"] in (
             runtime.ran
         )
-        assert ["ip", "netns", "delete", f"hostbox-{uid}"] in runtime.ran
+        assert [*ON_HOST, "ip", "netns", "delete", f"hostbox-{uid}"] in runtime.ran
     assert ["ip", "link", "delete", net.out_link("ours")] in runtime.ran
-    assert ["ip", "netns", "delete", "hostbox-egress-ours"] in runtime.ran
+    assert DROP_PROXY in runtime.ran
 
 
 def test_a_machine_with_no_network_leaves_the_proxy_namespace_alone(runtime):
@@ -272,14 +329,14 @@ def test_of_two_concurrent_destroys_exactly_one_takes_the_namespace(runtime):
     runtime.ran.clear()
     asyncio.run(destroy_both())
     assert runtime._vms() == []
-    assert runtime.ran.count(["ip", "netns", "delete", "hostbox-egress-ours"]) == 1
+    assert runtime.ran.count(DROP_PROXY) == 1
     assert ["ip", "link", "delete", net.out_link("ours")] in runtime.ran
     assert not list(fc.NETNS.iterdir()) and not list(net.HOST_LINKS.iterdir())
 
 
 def test_a_namespace_that_would_not_go_is_taken_by_the_next_destroy(runtime):
     start(runtime, "i-a", "m-a", PROXIED.network)
-    runtime.wires.failing.add("ip netns delete hostbox-egress-ours")
+    runtime.wires.failing.add(" ".join(DROP_PROXY))
     with pytest.raises(base.RuntimeUnavailable):
         asyncio.run(runtime.destroy_instance("i-a"))
     assert runtime._read("i-a") is not None
@@ -304,7 +361,7 @@ def test_the_reconciler_removes_a_network_no_record_names(tmp_path, wires):
     report = asyncio.run(reconciler.tick())
     assert sorted(report["orphans"]["instances"]) == [f"hostbox-{uid}", "i-b"]
     assert ["ip", "-n", proxy, "link", "delete", f"hb{uid}"] in wires.ran
-    assert wires.ran.count(["ip", "netns", "delete", proxy]) == 1
+    assert wires.ran.count([*ON_HOST, "ip", "netns", "delete", proxy]) == 1
     assert [p.name for p in uid_claims.CLAIMS.iterdir()] == ["200999"]
     (fc.NETNS / "hostbox-200999").unlink()
     install = runtime.install_id
@@ -317,6 +374,31 @@ def test_the_reconciler_removes_a_network_no_record_names(tmp_path, wires):
     start(runtime, "i-c", "m-a", PROXIED.network)
     assert runtime._read("i-c").uid == uid
     store.close()
+
+
+def test_a_restart_binds_on_the_host_a_namespace_an_earlier_run_hid(
+    tmp_path, wires, monkeypatch
+):
+    runtime = stubbed("ours", tmp_path, wires)
+    start(runtime, "i-a", "m-a", PROXIED.network)
+    uid, proxy = runtime._read("i-a").uid, net.proxy_netns("ours")
+    held = tmp_path / "proc" / "4242" / "root" / "run" / "netns" / proxy
+    held.parent.mkdir(parents=True)
+    held.touch()
+    (tmp_path / "proc" / "self").mkdir()
+    monkeypatch.setattr(net, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(net, "is_namespace", lambda path: path == held)
+    for descriptor in runtime.locks.values():
+        os.close(descriptor)
+    wires.ran.clear()
+    restarted = stubbed("ours", tmp_path, wires)
+    assert wires.ran == [
+        [*BIND, str(held), f"/run/netns/{proxy}"],
+        [*ON_HOST, "ip", "netns", "delete", f"hostbox-{uid}"],
+    ]
+    asyncio.run(restarted.destroy_instance("i-a"))
+    assert ["ip", "-n", proxy, "link", "delete", f"hb{uid}"] in wires.ran
+    assert asyncio.run(restarted.list_instances()) == []
 
 
 def test_a_restarted_daemon_holds_a_leftovers_disk_until_it_is_swept(tmp_path, wires):
@@ -407,7 +489,6 @@ def test_an_install_never_takes_a_link_its_name_shares_with_another(
         assert wires.ran == [] and link.is_dir()
 
 
-
 def test_two_destroys_at_once_both_succeed(runtime):
     start(runtime, "i-a", "m-a", base.NoNetwork())
     both, release = threading.Barrier(2), runtime._release
@@ -449,13 +530,13 @@ def policy(asked):
     return sorted(asked["policy"], key=lambda entry: entry["machine"])
 
 
-def test_the_proxy_runs_in_the_namespace_as_nobody_with_no_capabilities():
-    argv = net.proxy_argv("ours", "/run/systemd/resolve/resolv.conf", 7)
+def test_the_proxy_runs_in_the_namespace_as_its_uid_with_no_capabilities():
+    argv = net.proxy_argv("ours", "/run/systemd/resolve/resolv.conf", 7, 201003)
     assert argv[:4] == ["ip", "netns", "exec", "hostbox-egress-ours"]
     assert "/run/systemd/resolve/resolv.conf" in argv
     dropped = argv[argv.index("setpriv") + 1 :]
     assert dropped[:6] == [
-        "--reuid=65534", "--regid=65534", "--clear-groups", "--inh-caps=-all",
+        "--reuid=201003", "--regid=201003", "--clear-groups", "--inh-caps=-all",
         "--bounding-set=-all", "--no-new-privs",
     ]  # fmt: skip
     assert dropped[6:10] == [net.PYTHON, "-I", "-B", "-c"]
@@ -611,6 +692,38 @@ def test_the_last_machine_to_leave_stops_the_proxy(runtime):
     assert asyncio.run(runtime.egress_counts()) == {}
 
 
+def test_the_proxy_runs_as_a_uid_of_its_installs_own_that_it_gives_back(
+    tmp_path, wires
+):
+    ours = stubbed("ours", tmp_path, wires)
+    theirs = stubbed("theirs", tmp_path / "elsewhere", wires)
+    start(ours, "i-a", "m-a", PROXIED.network)
+    start(theirs, "i-b", "m-b", PROXIED.network)
+    mine, other = wires.uids
+    guests = {ours._read("i-a").uid, theirs._read("i-b").uid}
+    assert len({mine, other, 65534, *guests}) == 5
+    assert {mine, other} < set(itertools.islice(uid_claims.microvm_uids(), 8))
+    assert stubbed("ours", tmp_path, wires)._proxy_uid() == mine
+    asyncio.run(theirs.destroy_instance("i-b"))
+    asyncio.run(ours.destroy_instance("i-a"))
+    assert not (uid_claims.CLAIMS / str(mine)).is_symlink()
+    assert (uid_claims.CLAIMS / str(other)).is_symlink()
+    assert [vm.uid for vm in theirs._vms()] == [] and other not in guests
+
+
+def test_a_proxy_starts_only_once_its_namespace_lets_its_uid_out(tmp_path, wires):
+    wires.tables["hostbox-egress-ours"] = ["65534"]
+    runtime = stubbed("ours", tmp_path, wires)
+    start(runtime, "i-a", "m-a", PROXIED.network)
+    uid = str(runtime._proxy_uid())
+    loads = [argv for argv in wires.ran if argv[-3:] == ["nft", "-f", "-"]]
+    assert loads == [["ip", "netns", "exec", "hostbox-egress-ours", "nft", "-f", "-"]]
+    restarted = stubbed("ours", tmp_path, wires)
+    restarted._mended()
+    assert [argv for argv in wires.ran if argv[-3:] == ["nft", "-f", "-"]] == loads
+    assert wires.started_with == [[uid], [uid]]
+
+
 GRANTED = {"hosts": ["pypi.org"], "header": "authorization", "value": "Bearer real"}
 
 
@@ -661,8 +774,8 @@ def test_a_restore_keeps_the_placeholders_its_memory_image_holds(runtime):
 
 
 def test_the_proxy_keeps_its_files_and_memory_from_its_uid():
-    script = net.proxy_argv("ours", "/etc/resolv.conf", 7)[6]
-    assert "mount -t tmpfs -o nosuid,nodev,noexec,mode=0700,uid=65534" in script
+    script = net.proxy_argv("ours", "/etc/resolv.conf", 7, 201003)[6]
+    assert "mount -t tmpfs -o nosuid,nodev,noexec,mode=0700,uid=201003" in script
     assert script.index("tmpfs /tmp") < script.index("exec \"$@\"")
     assert "prctl(PR_SET_DUMPABLE, 0" in net.LOADER
 

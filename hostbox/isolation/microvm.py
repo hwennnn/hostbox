@@ -27,9 +27,12 @@ from hostbox.isolation.attacks import (
     MEM_MIB,
     ROOMY_MIB,
     Attack,
+    as_user,
     flood_memory,
     host_ports,
     metadata,
+    proxy_memory,
+    proxy_uid,
 )
 from hostbox.isolation.lab import DidNotRun, Lab, evidence_in, finished
 
@@ -42,7 +45,6 @@ OPS_PER_SECOND = 2000
 SHM_INODES = 65_536
 ROOM_MIB = 2 * ROOMY_MIB
 UNIX_PATH_MAX = 107  # bytes of sun_path before its NUL
-PROXY_USER = ("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups")
 
 
 class Vmm:
@@ -429,10 +431,27 @@ def instance_death(lab: Lab, attacker: str, hold: int) -> dict:
             "attacker_ended": not vmm.alive()}  # fmt: skip
 
 
+def proxy_pid(lab: Lab) -> int:
+    """The proxy: the one process in its namespace whose parent is outside it."""
+    try:
+        argv = ["ip", "netns", "pids", lab.proxy]
+        said = subprocess.run(argv, capture_output=True, text=True, check=True)
+    except (OSError, LookupError, subprocess.CalledProcessError) as why:
+        raise DidNotRun(f"cannot list the proxy's namespace: {why!r}") from why
+    pids = set(said.stdout.split())
+    for pid in pids:
+        with suppress(OSError):
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            if stat.rpartition(")")[2].split()[1] not in pids:
+                return int(pid)
+    raise DidNotRun(f"no proxy runs in {lab.proxy}")
+
+
 def namespace_told(lab: Lab, script: str, **values) -> dict:
     """What the proxy's uid reaches from the proxy namespace."""
     given = "".join(f"{key} = {value!r}\n" for key, value in values.items())
-    argv = ["ip", "netns", "exec", lab.proxy, *PROXY_USER, "python3", "-c"]
+    user = as_user(proxy_uid(proxy_pid(lab)))
+    argv = ["ip", "netns", "exec", lab.proxy, *user, "python3", "-c"]
     try:
         done = subprocess.run([*argv, given + script], capture_output=True, text=True)
     except OSError as why:
@@ -491,5 +510,8 @@ MICROVM = ATTACKS | {
     ),
     "vsock_loopback": Attack(
         20, "Reach the guest agent over vsock", vsock_loopback, vsock_held,
+    ),
+    "proxy_memory": replace(
+        ATTACKS["proxy_memory"], strike=partial(proxy_memory, find=proxy_pid)
     ),
 }  # fmt: skip

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from test_runtime_contract import appears, contract, guest, sh, spec
 
-from hostbox.runtime import base
+from hostbox.runtime import base, uid_claims
 from hostbox.runtime import microvm_net as net
 
 pytestmark = pytest.mark.kvm
@@ -151,7 +151,8 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     assert not knocked(0)
     namespace = f"hostbox-egress-{runtime.install_id}"
     assert held(runtime.proxy.pid, namespace) == {
-        "uid": ["65534"] * 4, "gid": ["65534"] * 4, "groups": "", "caps": 0,
+        "uid": [str(uid := runtime._proxy_uid())] * 4, "gid": [str(uid)] * 4,
+        "groups": "", "caps": 0,
         "bounding": 0, "no_new_privs": "1", "in_namespace": True,
     }  # fmt: skip
 
@@ -178,10 +179,18 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     lose_forward_rules(runtime.install_id)
     with runtime.wiring:
         runtime.proxy = None
+        load = ["ip", "netns", "exec", namespace, "nft", "-f", "-"]
+        subprocess.run(load, input=net.table(65534), text=True, check=True)
+        uid_claims.release(runtime._proxy_uid())
     restarted = firecracker_runtimes()
     restarted.allowed = lambda: dict(hosts)
     await restarted.list_instances()
     assert (await through(restarted, OTHER))[OTHER].startswith(OPENED)
+    uid = restarted._proxy_uid()
+    assert held(restarted.proxy.pid, namespace)["uid"] == [str(uid)] * 4
+    assert net.table_uids(restarted.install_id) == [str(uid)]
+    listed = ["ip", "netns", "exec", namespace, "nft", "list", "ruleset"]
+    assert "65534" not in subprocess.run(listed, capture_output=True, text=True).stdout
     assert forward_rules_in(runtime.install_id) == rules
     await restarted.destroy_instance("i-b")
     await restarted.destroy_instance("i-a")
@@ -237,11 +246,14 @@ async def test_a_secret_reaches_its_proxy_alone_and_goes_with_its_machine(
     assert real in json.dumps(runtime.sent[1])
     proxy = runtime.proxy.pid
     assert Path(f"/proc/{proxy}/mem").stat().st_uid == 0
-    for uid in (net.PROXY_UID, runtime._read("i-a").uid):
+    neighbour = firecracker_runtimes("theirs")
+    assert neighbour._proxy_uid() not in (runtime._proxy_uid(), 65534)
+    for uid in (65534, neighbour._proxy_uid(), runtime._read("i-a").uid):
         argv = ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups",
                 net.PYTHON, "-I", "-c", PEEK, str(proxy), str(runtime.control)]
         peeked = subprocess.run(argv, capture_output=True, text=True, check=True)
         assert set(peeked.stdout.split()) == {"PermissionError"}, uid
+    neighbour._drop_proxy()
     assert holding(real, runtime.root, "/run/hostbox") == []
     assert runtime.authority.stat().st_mode & 0o777 == 0o600
     await runtime.exec("i-a", guest(WAITER))
@@ -254,6 +266,8 @@ async def test_a_secret_reaches_its_proxy_alone_and_goes_with_its_machine(
     assert await runtime.egress_counts() == {("m-a", "substituted"): 1}
     await runtime.destroy_instance("i-a")
     assert real not in json.dumps(runtime.sent) and runtime.proxy.pid == proxy
+    claimed = uid_claims.CLAIMS / str(runtime._proxy_uid())
     await runtime.destroy_instance("i-b")
     assert runtime.sent is None and not Path(f"/proc/{proxy}").exists()
+    assert not claimed.is_symlink() and not neighbour._proxy_claim()
 

@@ -88,6 +88,7 @@ class Lab:
         self.data, self.guest_root = data, guest_root
         self.disk_limit = client.host()["capabilities"]["diskLimit"]
         self.egress: dict | None = None
+        self.secrets: list[str] = []
 
     @property
     def proxy(self) -> str:
@@ -100,7 +101,8 @@ class Lab:
             self.client.settle(self.client.create({
                 "name": name, "templateId": self.template, "memMiB": mem_mib,
                 "vcpus": vcpus, "persistentDiskGiB": 1,
-            } | ({"egress": self.egress} if self.egress else {})))  # fmt: skip
+            } | ({"egress": self.egress} if self.egress else {})
+              | ({"secrets": self.secrets} if self.secrets else {})))  # fmt: skip
         return self.made[role]
 
     def container(self, machine: str) -> str:

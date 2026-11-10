@@ -276,3 +276,32 @@ def test_doctor_says_whether_the_range_is_free_or_reserved():
     assert "reserves" in half.said
     both = replace(READY, subuid=f"{ROW}\n", subgid=f"{ROW}\n")
     assert "200000 to 10199999 are reserved for hostbox" in row(both, "Guest uids").said
+
+
+INSTALLED = replace(READY, install_id="0b9c", data_mounted=True, pool_gib=8)
+
+
+def test_doctor_on_a_fresh_minimal_pool_judges_the_pool_and_not_the_free_space_in_it():
+    found = report(replace(INSTALLED, disk_free_gib=7))
+    disk = next(f for f in found.findings if f.check == "Disk")
+    assert disk.verdict is Verdict.OK
+    assert "8 GiB" in disk.said and "5 GiB" in disk.said and "7 GiB" in disk.said
+    assert found.pool.disk_budget_gib == 5
+
+
+def test_a_pool_too_full_for_one_more_default_disk_is_a_warning():
+    disk = row(replace(INSTALLED, disk_free_gib=4), "Disk")
+    assert disk.verdict is Verdict.WARN and "4 GiB" in disk.said
+
+
+def test_a_pool_that_is_not_mounted_stops_and_still_sizes_the_pool_it_was_made_for():
+    facts = replace(INSTALLED, quota_mount=False, data_mounted=False, disk_free_gib=3)
+    found = report(facts)
+    disk = next(f for f in found.findings if f.check == "Disk")
+    assert disk.verdict is Verdict.STOP and "not mounted" in disk.said
+    assert found.pool.disk_budget_gib == 5
+
+
+def test_a_pool_too_small_for_a_default_disk_stops():
+    disk = row(replace(INSTALLED, pool_gib=6, disk_free_gib=6), "Disk")
+    assert disk.verdict is Verdict.STOP and "5 GiB" in disk.said

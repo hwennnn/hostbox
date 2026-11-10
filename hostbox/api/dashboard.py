@@ -75,7 +75,7 @@ async def dashboard(request: Request) -> Response:
         return HTMLResponse(page.signin(host["hostname"]), headers=KEPT_IN)
     with state.store.transaction() as tx:
         tokens = listed(tx, now)
-        listing = [m for m in tx.machines() if m.state is not S.DELETED]
+        listing = tx.live_machines()
         ends = tx.lease_ends()
         machines = [at_work(state, tx, m, ends, now) for m in listing]
     shown = page.pool(host, pool(state), tokens, machines, version("hostbox"), now)

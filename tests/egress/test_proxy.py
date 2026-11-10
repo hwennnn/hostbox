@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import socket
 import ssl
 import tempfile
 from contextlib import suppress
@@ -355,3 +357,23 @@ def test_a_rejected_policy_changes_nothing(bad):
 
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         run(scenario)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_handed_control_socket_serves_in_a_folder_the_proxy_cannot_read():
+    async def scenario(folder):
+        path = f"{folder}/egress.sock"
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path)
+            listener.listen()
+            os.chmod(folder, 0)
+            try:
+                server = await control.answering(Proxy(), os.dup(listener.fileno()))
+            finally:
+                os.chmod(folder, 0o700)
+            async with server:
+                said = json.loads(await control.send(path, b'{"counts": 1}'))
+        assert said == {"counts": []}
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        asyncio.run(scenario(folder))

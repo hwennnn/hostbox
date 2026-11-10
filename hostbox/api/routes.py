@@ -229,7 +229,7 @@ def refuse_full_disk(state, tx, adding_gib: int) -> None:
         raise ApiError(Http.QUOTA_EXCEEDED, f"the disk budget is spent: {taken}")
     if not state.runtime.capabilities().disk_limit:
         return
-    held = sum(m.disk_gib for m in tx.machines() if m.state is not S.DELETED)
+    held = sum(m.disk_gib for m in tx.live_machines())
     held += sum(s.disk_gib for s in tx.snapshots())
     if held + adding_gib > budget:
         raise ApiError(Http.QUOTA_EXCEEDED, (

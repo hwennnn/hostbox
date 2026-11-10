@@ -103,7 +103,13 @@ class Converger:
 
     def kick(self, machine_id: t.MachineId) -> None:
         if machine_id not in self._tasks or self._tasks[machine_id].done():
-            self._tasks[machine_id] = asyncio.create_task(self._drive(machine_id))
+            task = asyncio.create_task(self._drive(machine_id))
+            self._tasks[machine_id] = task
+            task.add_done_callback(lambda _: self._forget_task(machine_id, task))
+
+    def _forget_task(self, machine_id: t.MachineId, task: asyncio.Task) -> None:
+        if self._tasks.get(machine_id) is task:
+            del self._tasks[machine_id]
 
     def recover(self) -> None:
         with self._store.transaction() as tx:

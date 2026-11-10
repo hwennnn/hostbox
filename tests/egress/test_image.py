@@ -23,7 +23,7 @@ def docker(*argv: str, stdin: str | None = None) -> subprocess.CompletedProcess:
 
 
 async def start(name: str, image: str) -> None:
-    body = egress.create_body("test-egress", image)
+    body = egress.create_body("test-egress", image, user="200003:200003")
     await Engine().request("POST", f"/containers/create?name={name}", body)
     await Engine().request("POST", f"/containers/{name}/start")
 
@@ -59,6 +59,9 @@ def test_the_image_runs_locked_down_refuses_and_takes_policy_through_exec():
         counts = docker("exec", name, *egress.CONTROL, "counts").stdout
         assert json.loads(counts) == {"counts": [{**row, "count": 5}]}
         assert docker("exec", name, "touch", "/tmp/x").returncode != 0
+        assert info["Config"]["User"] == "200003:200003"
+        fds = docker("exec", name, "ls", "/proc/1/fd")
+        assert "Permission denied" in fds.stderr, "the proxy stayed dumpable"
         made = json.loads(docker("exec", name, *egress.CONTROL, "authority").stdout)
         assert made["cert"].startswith("-----BEGIN CERTIFICATE-----")
     finally:

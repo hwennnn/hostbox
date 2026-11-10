@@ -36,16 +36,23 @@ async def send(path: str, request: bytes) -> bytes:
     return said
 
 
+async def answering(proxy: Proxy, control: int | None) -> asyncio.Server:
+    """`control` is a listening socket the proxy was handed, in place of its own.
+    hostboxd owns its path, in a folder the proxy's uid cannot read."""
+    if control is None:
+        server = await asyncio.start_unix_server(serve(proxy), SOCKET)
+        os.chmod(SOCKET, 0o600)
+        return server
+    handed = socket.socket(fileno=control)
+    return await asyncio.start_unix_server(
+        serve(proxy), sock=handed, cleanup_socket=False
+    )
+
+
 async def run(control: int | None = None) -> None:
-    """`control` is a listening socket the proxy was handed, in place of its own."""
     proxy = Proxy()
     server = await asyncio.start_server(proxy.handle, "0.0.0.0", 3128)
-    if control is None:
-        await asyncio.start_unix_server(serve(proxy), SOCKET)
-        os.chmod(SOCKET, 0o600)
-    else:
-        handed = socket.socket(fileno=control)
-        await asyncio.start_unix_server(serve(proxy), sock=handed)
+    await answering(proxy, control)
     await server.serve_forever()
 
 

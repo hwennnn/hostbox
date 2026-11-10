@@ -92,7 +92,7 @@ def allowing(store: Store):
 
     def allowed() -> dict[str, list[str]]:
         with store.transaction() as tx:
-            machines = tx.machines()
+            machines = tx.live_machines()
         chosen = {m.id: network(m) for m in machines}
         return {i: list(n.hosts) for i, n in chosen.items() if isinstance(n, ProxyOnly)}
 

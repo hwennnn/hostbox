@@ -37,7 +37,7 @@ class Reaper:
     def look(self) -> list[Plan]:
         now, draining = self._now(), self._converger.draining
         with self._store.transaction() as tx:
-            rows, ends = tx.machines(), tx.lease_ends()
+            rows, ends = tx.live_machines(), tx.lease_ends()
             busy = {o.machine_id: o.type for o in tx.active_operations()}
         plans = []
         for row in rows:

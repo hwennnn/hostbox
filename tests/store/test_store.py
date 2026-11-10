@@ -10,7 +10,17 @@ import pytest
 
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode
-from hostbox.store.store import SCHEMA_VERSION, NewerSchema, Refused, Store, fingerprint
+from hostbox.store.store import (
+    META,
+    MIGRATIONS,
+    SCHEMA,
+    SCHEMA_VERSION,
+    NewerSchema,
+    Refused,
+    Store,
+    Transaction,
+    fingerprint,
+)
 
 NOW = datetime(2026, 11, 5, 12, 0, 0, 5, tzinfo=UTC)
 ROOMY = t.Budget(max_instances=99, mem_budget_mib=99_999, vcpu_budget=99)
@@ -172,10 +182,45 @@ def test_install_id_is_made_once_per_file(tmp_path):
     assert first.schema_version == SCHEMA_VERSION
 
 
-def first_schema(path, keys):
+SECOND_MACHINES = (
+    MIGRATIONS[2][0]
+    .replace("machines_new", "machines")
+    .replace(
+        "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE",
+        "id TEXT PRIMARY KEY",
+    )
+)
+
+
+def second_schema(path, machines=(), keys=()):
+    """A database as schema 2 made it, whose machine rowids a purge can free."""
+    rest = SCHEMA.read_text().split(";", 1)[1]
+    meta = f"{META}; INSERT INTO meta VALUES ('{UUID(int=1)}', 2)"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(f"{meta}; {SECOND_MACHINES}; {rest}")
+        with db:
+            for row in machines:
+                Transaction(db).insert_machine(row)
+            for key in keys:
+                Transaction(db).remember(replace(idempotency(key), response=key))
+
+
+def test_a_second_schema_keeps_its_machines_and_never_reuses_a_seq(tmp_path):
+    path = tmp_path / "hostbox.sqlite3"
+    rows = [machine("m_1"), replace(machine("m_2"), state="deleted")]
+    second_schema(path, rows)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE machines SET rowid = 7 WHERE id = 'm_2'")
     with closing(Store(path)) as store, store.transaction() as tx:
-        for key in keys:
-            tx.remember(replace(idempotency(key), response=key))
+        assert store.meta.schema_version == SCHEMA_VERSION
+        assert tx.machines() == rows and tx.last_machine() == 7
+        tx.purge_tombstones(NOW + timedelta(days=8))
+        tx.insert_machine(machine("m_3"))
+        assert tx.last_machine() == 8
+
+
+def first_schema(path, keys):
+    second_schema(path, keys=keys)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE machines DROP COLUMN token_id")
         db.execute("ALTER TABLE snapshots DROP COLUMN token_id")

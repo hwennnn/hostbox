@@ -64,7 +64,7 @@ async def revoke_token(request: Request, id: str) -> Response:
             raise ApiError(Http.NOT_FOUND, f"no token {id}")
         tx.revoke_token(token.id, now)
         token = tx.token_by_ref(token.id)
-        made = [m for m in tx.machines() if m.token_id == token.id] if stop else []
+        made = [m for m in tx.live_machines() if m.token_id == token.id] if stop else []
         for machine in made:
             op_id = t.OperationId(f"op_{ulid()}")
             if rest := withdraw(machine, operation_id=op_id, now=now):

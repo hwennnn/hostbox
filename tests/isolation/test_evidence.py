@@ -78,7 +78,7 @@ HOLLOW_ON_A_MICROVM = [
 
 def lab_where(answer, **options):
     client = Mock()
-    client.host.return_value = {"capabilities": {"diskLimit": True}}
+    client.host.return_value = {"capabilities": {"diskLimit": True}, "installId": "i"}
     client.machine.return_value = {"id": "m-a"}
     client.exec.side_effect = lambda *asked: answer(*asked) | {"truncated": False}
     return Lab(client, crowd=1, **options)

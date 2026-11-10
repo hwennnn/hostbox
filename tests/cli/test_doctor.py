@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from cli_rig import Rig
 
+from hostbox.cli import doctor
 from hostbox.cli.doctor import contained, crowd, isolation_text
 from hostbox.host.plan import VmCheck, isolation, pick_runtime
 from hostbox.isolation.attacks import Attack
@@ -131,3 +132,10 @@ def test_the_host_answers_the_statement_the_installer_wrote(tmp_path):
         rig.stop()
     assert host["isolation"] == written
     assert written["boundary"] == "shared_kernel"
+
+
+def test_isolation_skips_a_row_that_reads_the_hosts_processes_without_root(monkeypatch):
+    monkeypatch.setattr(doctor, "host_root", lambda: False)
+    peeking = dataclasses.replace(attack(22, Report({})), needs_host_root=True)
+    row = contained(client(), {"proxy": peeking}, ScriptedLab)["rows"][0]
+    assert (row["verdict"], row["said"]) == ("skipped", doctor.NO_HOST_ROOT)

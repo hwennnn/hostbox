@@ -7,9 +7,11 @@ from hostbox.client.hosts import reach
 from hostbox.host.checks import Report, report
 from hostbox.host.plan import pool_line
 from hostbox.host.probe import probe
-from hostbox.isolation.attacks import ATTACKS
+from hostbox.isolation.attacks import ATTACKS, host_root
 from hostbox.isolation.lab import DidNotRun, Lab
 from hostbox.isolation.microvm import MICROVM
+
+NO_HOST_ROOT = "this row reads the proxy's processes, which needs root on a Linux host"
 
 
 def text(found: Report) -> str:
@@ -34,6 +36,9 @@ def tried(lab: Lab, attack) -> dict:
         said = "this row needs root in the guest, which only the test template has"
         return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
                 "said": said}  # fmt: skip
+    if attack.needs_host_root and not host_root():
+        return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
+                "said": NO_HOST_ROOT}  # fmt: skip
     try:
         found = lab.contain(attack)
         problems = found.problems

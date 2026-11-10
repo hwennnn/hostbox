@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 
 from hostbox.host.box import NEW_FILE, Box, Failed, read, temporary
 from hostbox.host.own import DATA, POOL_IMAGE, POOL_UNIT, remove, write
-from hostbox.host.plan import DISK_LEFT_FREE_GIB, Pool, Refused, pool_image_gib
+from hostbox.host.plan import Pool, Refused, pool_image_gib
 from hostbox.host.probe import HostFacts, limits_disks
 from hostbox.host.units import MARK
 
@@ -47,13 +47,11 @@ def pool_room(box: Box, facts: HostFacts) -> HostFacts:
     """hostbox's pool, mounted or not, keeps the size it was made with."""
     left = box.at(FRESH)
     if owned_pool(box):
-        room = box.at(POOL_IMAGE).stat().st_size // 2**30
-        free = max(2 * room, room + DISK_LEFT_FREE_GIB)
-    elif left.is_file() and not facts.data_mounted:
+        return replace(facts, pool_gib=box.at(POOL_IMAGE).stat().st_size // 2**30)
+    if left.is_file() and not facts.data_mounted:
         free = facts.disk_free_gib + left.stat().st_size // 2**30
-    else:
-        return facts
-    return replace(facts, disk_free_gib=free)
+        return replace(facts, disk_free_gib=free)
+    return facts
 
 
 def make_pool(box: Box, facts: HostFacts, pool: Pool, vm: bool = False) -> HostFacts:

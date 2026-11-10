@@ -248,3 +248,12 @@ def test_a_stranger_with_a_health_route_is_not_hostboxd(
     tmp_path, closed_port, code, answer
 ):
     assert holder_of(tmp_path, closed_port, code, answer) != HOSTBOXD
+
+
+def test_probe_reads_the_size_of_hostboxs_own_pool(tmp_path, closed_port):
+    assert facts(tmp_path, closed_port).pool_gib == 0
+    write(tmp_path, "var/lib/hostbox-pool.img", "")
+    os.truncate(tmp_path / "var/lib/hostbox-pool.img", 8 * 2**30)
+    assert facts(tmp_path, closed_port).pool_gib == 0
+    write(tmp_path, "etc/systemd/system/hostbox-pool.service", "")
+    assert facts(tmp_path, closed_port).pool_gib == 8

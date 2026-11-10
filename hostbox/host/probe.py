@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hostbox.host.own import POOL_IMAGE, POOL_UNIT
 from hostbox.host.plan import VmCheck
 
 GET_API_VERSION = 0xAE00
@@ -49,6 +50,7 @@ class HostFacts:
     subuid: str = ""
     subgid: str = ""
     data_mounted: bool = False
+    pool_gib: int = 0
 
 
 def command(argv: Sequence[str]) -> str:
@@ -101,6 +103,7 @@ def probe(
         subuid=_text(root / "etc/subuid"),
         subgid=_text(root / "etc/subgid"),
         data_mounted=bool(_mount_at_data(_text(proc / "self/mountinfo"))),
+        pool_gib=_pool_gib(root),
     )
 
 
@@ -142,6 +145,13 @@ def _free_gib(path: Path) -> int:
     while not path.exists():
         path = path.parent
     return shutil.disk_usage(path).free // 2**30
+
+
+def _pool_gib(root: Path) -> int:
+    image = root / POOL_IMAGE.lstrip("/")
+    if not (root / POOL_UNIT.lstrip("/")).exists() or not image.is_file():
+        return 0
+    return image.stat().st_size // 2**30
 
 
 def _kvm_failed(device: Path) -> VmCheck | None:

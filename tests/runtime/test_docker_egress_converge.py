@@ -2,15 +2,17 @@
 
 import asyncio
 import json
+import os
 from unittest.mock import Mock
 
 import pytest
 
 from hostbox.egress import docker as egress
-from hostbox.runtime import base
+from hostbox.runtime import base, uid_claims
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, DockerRuntime
 
 PROXY, OUT = f"{egress.NAME}-ours", egress.out_body("ours")["Name"]
+FIRST = "200003:200003"
 
 
 def machine(name: str, index: int) -> dict:
@@ -34,7 +36,8 @@ class World:
         if proxy:
             self.images.add(proxy)
             running = {"Running": proxy != egress.tag(), "StartedAt": "0"}
-            self.proxy = {"Id": "p", "Config": {"Image": proxy}, "State": running}
+            config = {"Image": proxy, "User": FIRST}
+            self.proxy = {"Id": "p", "Config": config, "State": running}
             self.joined["hostbox-m-a"]["p"] = "10.201.0.5"
             self.joined["stray"]["p"] = "172.30.0.2"
 
@@ -65,7 +68,8 @@ class World:
         if bare == "/containers/create":
             if body["Image"] not in self.images:
                 return 404, {}
-            self.proxy = {"Id": "p", "Config": {"Image": body["Image"]},
+            config = {"Image": body["Image"], "User": body["User"]}
+            self.proxy = {"Id": "p", "Config": config,
                           "State": {"Running": False, "StartedAt": "0"}}  # fmt: skip
             self.joined.setdefault(body["HostConfig"]["NetworkMode"], {})["p"] = "o"
             return 201, {"Id": "p"}
@@ -121,8 +125,8 @@ class World:
         found._start = start
         return found
 
-    def assert_converged(self):
-        assert self.proxy["Config"]["Image"] == egress.tag()
+    def assert_converged(self, user=FIRST):
+        assert self.proxy["Config"] == {"Image": egress.tag(), "User": user}
         assert self.proxy["State"]["Running"]
         joined = {n: c["p"] for n, c in self.joined.items() if "p" in c}
         machines = [self.networks[f"hostbox-m-{name}"] for name in "ab"]
@@ -225,3 +229,18 @@ def test_an_egress_update_with_no_source_of_hosts_is_refused_and_sends_nothing()
     with pytest.raises(base.Unsupported):
         asyncio.run(update)
     assert world.held is None
+
+
+def test_the_proxy_runs_as_a_uid_its_install_claims_and_keeps(monkeypatch, tmp_path):
+    monkeypatch.setattr(uid_claims, "CLAIMS", tmp_path / "uids")
+    (tmp_path / "uids").mkdir()
+    os.symlink("another-install", tmp_path / "uids" / "200003")
+    world = World(egress.tag())
+    world.proxy["Config"]["User"] = "65534:65534"
+    asyncio.run(world.runtime().list_instances())
+    world.assert_converged("200004:200004")
+    assert os.readlink(tmp_path / "uids" / "200004") == "ours/egress"
+    world.calls = []
+    asyncio.run(world.runtime().list_instances())
+    assert "DELETE" not in world.calls
+    world.assert_converged("200004:200004")

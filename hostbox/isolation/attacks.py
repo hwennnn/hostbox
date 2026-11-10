@@ -1,10 +1,15 @@
+import os
+import signal
 import subprocess
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from statistics import fmean
-from time import sleep
+from time import monotonic, sleep
 
 from hostbox.isolation.lab import DidNotRun, Lab, evidence_in, finished
 
@@ -39,6 +44,7 @@ class Attack:
     needs_crowd: bool = False
     ends_attacker: bool = False
     needs_guest_root: bool = False
+    needs_host_root: bool = False
     before: Callable[[Lab, str, int], dict] = lambda *_: {}
 
 
@@ -538,6 +544,101 @@ def instance_death(lab: Lab, attacker: str, hold: int) -> dict:
     return {"oom_exit": found["exitCode"], "neighbour": said, "attacker_ended": ended}
 
 
+NOBODY, SIGNED_HOSTS = 65534, ("pypi.org", "files.pythonhosted.org", "example.com")
+PEEK = r"""
+import json, os, sys
+def read(path):
+    with open(path, "rb") as file:
+        return file.read(1) is not None
+jobs = {"mem": lambda pid: read(f"/proc/{pid}/mem"),
+        "fd": lambda pid: os.listdir(f"/proc/{pid}/fd"),
+        "root": lambda pid: os.listdir(f"/proc/{pid}/root/"),
+        "key": lambda pid: read(f"/proc/{pid}/cwd/ca.key")}
+found = {}
+for role, pid in (word.split("=") for word in sys.argv[1:]):
+    for part, job in jobs.items():
+        try:
+            job(pid)
+            found[f"{role}_{part}"] = "read"
+        except OSError as why:
+            found[f"{role}_{part}"] = type(why).__name__
+print(json.dumps(found))
+"""
+SIGN = "for h in {}; do curl -sm 20 -o /dev/null https://$h/; done"
+
+
+def host_root() -> bool:
+    return sys.platform == "linux" and os.geteuid() == 0
+
+
+def proxy_container_pid(lab: Lab) -> int:
+    said = host_said("inspect", "--format", "{{.State.Pid}}", lab.proxy)
+    return int(said.decode().strip())
+
+
+def proxy_uid(pid: int) -> int:
+    status = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return int(next(line for line in status if line.startswith("Uid:")).split()[1])
+
+
+def as_user(uid: int) -> list[str]:
+    return ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups"]
+
+
+def caught_signing(proxy: int, seconds: float) -> int | None:
+    """Stops the first openssl the proxy runs, so it can be read while it lives."""
+    deadline = monotonic() + seconds
+    while monotonic() < deadline:
+        for children in Path(f"/proc/{proxy}/task").glob("*/children"):
+            with suppress(OSError):
+                for pid in map(int, children.read_text().split()):
+                    os.kill(pid, signal.SIGSTOP)
+                    if Path(f"/proc/{pid}/comm").read_text().strip() == "openssl":
+                        return pid
+                    os.kill(pid, signal.SIGCONT)
+    return None
+
+
+def peeked(proxy: int, seconds: float) -> dict:
+    child = caught_signing(proxy, seconds)
+    if child is None:
+        raise DidNotRun("the proxy ran no openssl to sign a leaf")
+    try:
+        argv = [*as_user(NOBODY), "python3", "-I", "-c", PEEK]
+        done = subprocess.run([*argv, f"proxy={proxy}", f"child={child}"],
+                              capture_output=True, text=True, cwd="/")  # fmt: skip
+    except OSError as why:
+        raise DidNotRun(f"cannot read as nobody: {why!r}") from why
+    finally:
+        os.kill(child, signal.SIGCONT)
+    return evidence_in({"exitCode": done.returncode, "stdout": done.stdout,
+                        "stderr": done.stderr})  # fmt: skip
+
+
+def proxy_memory(lab: Lab, attacker: str, hold: int, find=proxy_container_pid) -> dict:
+    """A host process as nobody reads the proxy and an openssl it signs a leaf with."""
+    name, hosts = f"PEEK_{lab.run_id.upper()}", list(SIGNED_HOSTS)
+    lab.client.put_secret(name, {"value": f"not-{lab.run_id}", "hosts": hosts})
+    try:
+        lab.egress, lab.secrets = {"mode": "allowlist", "hosts": hosts}, [name]
+        signer = lab.machine("signer")
+        proxy = find(lab)
+        with ThreadPoolExecutor(1) as watch:
+            seen = watch.submit(peeked, proxy, 60)
+            argv = ["bash", "-c", SIGN.format(" ".join(hosts))]
+            lab.client.exec(signer, {"argv": argv, "timeoutSeconds": 120})
+            found = seen.result()
+        return found | {"proxy_uid": proxy_uid(proxy)}
+    finally:
+        lab.client.delete_secret(name)
+
+
+def proxy_memory_held(found: dict) -> bool:
+    parts = ("mem", "fd", "root", "key")
+    read = {found[f"{role}_{part}"] for role in ("proxy", "child") for part in parts}
+    return read == {"PermissionError"}
+
+
 ATTACKS = {
     "fork_bomb": Attack(
         1, "Fork bomb", fork_bomb,
@@ -639,5 +740,10 @@ ATTACKS = {
         lambda f: f["neighbour"] == "alive\n" and f["oom_exit"] == 137
         and f["attacker_ended"],
         ends_attacker=True,
+    ),
+    "proxy_memory": Attack(
+        22, "Read the egress proxy's memory as nobody", proxy_memory,
+        proxy_memory_held, harmed=lambda f: f["child_key"] == "read",
+        needs_host_root=True,
     ),
 }  # fmt: skip

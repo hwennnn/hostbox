@@ -110,6 +110,7 @@ class Done:
     statement: str
     url: str | None
     changed: tuple[str, ...]
+    facts: HostFacts
 
 
 def reading(path: Path) -> closing[sqlite3.Connection]:
@@ -360,7 +361,8 @@ def install(
     add_base(box, home, release, wall)
     apply(box, changed, pool)
     url = f"https://{names[0]}" if names else None
-    return Done(install_id, said(wall, facts)["statement"], url, tuple(changed))
+    statement = said(wall, facts)["statement"]
+    return Done(install_id, statement, url, tuple(changed), facts)
 
 
 def check_stopped(box: Box, kept: str) -> None:
@@ -484,7 +486,7 @@ def upgrade(
     remove(box, UPGRADING)
     url = f"https://{names[0]}" if (names := allowed_hosts(config)) else None
     statement = said(wall, facts)["statement"]
-    return Done(read(box, INSTALL_ID).strip(), statement, url, tuple(changed))
+    return Done(read(box, INSTALL_ID).strip(), statement, url, tuple(changed), facts)
 
 
 def earlier_version(box: Box) -> str:

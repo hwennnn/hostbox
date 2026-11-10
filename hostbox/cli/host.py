@@ -118,7 +118,7 @@ def install(_: None, args) -> int:
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
-    noted(report(facts))
+    noted(report(done.facts))
     print(done.statement)
     user = os.environ.get("SUDO_USER", "root")
 

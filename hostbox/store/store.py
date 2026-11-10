@@ -2,7 +2,7 @@ import fcntl
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -31,7 +31,7 @@ ENDS_LEASES = (
     t.OperationType.STOP, t.OperationType.SUSPEND, t.OperationType.DELETE,
 )  # fmt: skip
 KEPT_FOR = timedelta(days=7)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 EXECS_KEPT = 200
 META = """CREATE TABLE IF NOT EXISTS meta (
     install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL
@@ -50,6 +50,27 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "DELETE FROM idempotency",
         "INSERT INTO idempotency SELECT * FROM moved",
         "DROP TABLE moved",
+    ),
+    2: (
+        # A rowid the purge frees can come back; an AUTOINCREMENT seq never does.
+        """CREATE TABLE machines_new (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL, state TEXT NOT NULL, desired_state TEXT NOT NULL,
+            revision INTEGER NOT NULL, template_id TEXT NOT NULL,
+            template_version TEXT NOT NULL, template_digest TEXT NOT NULL,
+            vcpus INTEGER NOT NULL, mem_mib INTEGER NOT NULL, disk_gib INTEGER NOT NULL,
+            priority TEXT NOT NULL, idle_action TEXT NOT NULL,
+            idle_after_seconds INTEGER NOT NULL, max_run_minutes INTEGER NOT NULL,
+            delete_at TEXT, egress_mode TEXT NOT NULL, egress_hosts TEXT NOT NULL,
+            secrets TEXT NOT NULL, metadata TEXT NOT NULL, env TEXT NOT NULL,
+            snapshot_id TEXT, instance_id TEXT, last_activity_at TEXT NOT NULL,
+            auto_stopped_at TEXT, run_started_at TEXT, ready_at TEXT,
+            last_error_code TEXT, last_error_message TEXT, last_error_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
+        ) STRICT""",
+        "INSERT INTO machines_new SELECT rowid, * FROM machines",
+        "DROP TABLE machines",
+        "ALTER TABLE machines_new RENAME TO machines",
     ),
 }
 
@@ -147,6 +168,35 @@ class Transaction:
     def machines(self) -> list[t.Machine]:
         """Every row, tombstones included, oldest first."""
         rows = self._conn.execute("SELECT * FROM machines ORDER BY id")
+        return [_load(t.Machine, r) for r in rows]
+
+    def live_machines(self) -> list[t.Machine]:
+        """Every row but tombstones, oldest first."""
+        sql = """SELECT * FROM machines INDEXED BY machines_live_name
+                 WHERE state <> 'deleted' ORDER BY id"""
+        rows = self._conn.execute(sql)
+        return [_load(t.Machine, r) for r in rows]
+
+    def machines_at_work(self) -> list[t.Machine]:
+        """Live rows, and the tombstones that hold a slot or an active operation."""
+        sql = f"""SELECT * FROM machines INDEXED BY machines_live_name
+                  WHERE state <> 'deleted'
+                  UNION SELECT * FROM machines WHERE id IN (
+                      SELECT machine_id FROM slots UNION
+                      SELECT machine_id FROM operations WHERE {ACTIVE})
+                  ORDER BY id"""
+        return [_load(t.Machine, r) for r in self._conn.execute(sql)]
+
+    def last_machine(self) -> int:
+        """The highest seq. A new row takes one above every seq ever given."""
+        sql = "SELECT coalesce(max(seq), 0) FROM machines"
+        return self._conn.execute(sql).fetchone()[0]
+
+    def tombstones(self, ids: Collection[str], made_by: int) -> list[t.Machine]:
+        """The tombstones among ids whose rows were made by made_by."""
+        sql = """SELECT m.* FROM json_each(?) AS j CROSS JOIN machines AS m
+                 ON m.id = j.value WHERE m.state = 'deleted' AND m.seq <= ?"""
+        rows = self._conn.execute(sql, (json.dumps(sorted(ids)), made_by))
         return [_load(t.Machine, r) for r in rows]
 
     def machine_by_ref(self, ref: str) -> t.Machine | None:

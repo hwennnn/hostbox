@@ -229,6 +229,12 @@ def _run(*argv: object) -> None:
         raise base.RuntimeUnavailable(f"{argv[0]}: {done.stderr.strip()[-300:]}")
 
 
+def _name(name: str) -> None:
+    _run(*net.on_host(["ip", "netns", "add", name]))
+    if step := net.recovered(NETNS, name):
+        _run(*step)
+
+
 @dataclass(frozen=True)
 class _Vm:
     instance_id: str
@@ -298,6 +304,7 @@ class FirecrackerRuntime:
         self.sent: tuple[int, dict] | None = None
         self.control = uid_claims.CLAIMS.parent / f"egress-{install_id}.sock"
         self.owner = str((root / "installs" / install_id).resolve())
+        self.egress_owner, self.proxy_uid = f"{self.owner}/egress", None
         self.jailer, self.firecracker = found(jailer), found(firecracker)
         if self.jailer is None or self.firecracker is None:
             raise base.RuntimeUnavailable(
@@ -318,6 +325,10 @@ class FirecrackerRuntime:
         ):  # fmt: skip
             folder.mkdir(parents=True, exist_ok=True)
         (self.jails / "firecracker").mkdir(parents=True, exist_ok=True)
+        names = [f"hostbox-{vm.uid}" for vm in self._vms()]
+        for name in (net.proxy_netns(install_id), *names):
+            if step := net.recovered(NETNS, name):
+                net.attempt(step)
         alive = []
         for vm in self._vms():
             uid_claims.claim(vm.uid, self.owner)
@@ -573,7 +584,7 @@ class FirecrackerRuntime:
             os.close(into)
         fsize = max(disk_bytes, spec.mem_mib * 2**20)
         vmm_args = () if spec.restore else ("--config-file", "vm.json")
-        _run("ip", "netns", "add", f"hostbox-{vm.uid}")
+        _name(f"hostbox-{vm.uid}")
         if vm.net is not None:
             self._join(vm)
         _run(*jailer_args(
@@ -588,12 +599,12 @@ class FirecrackerRuntime:
                 link = net.out_link(self.install_id)
                 if (net.HOST_LINKS / link).exists():
                     raise base.RuntimeUnavailable(f"{link} is another install's link")
+                _name(net.proxy_netns(self.install_id))
                 for step in net.made_proxy(
                     self.install_id, net.route_out(net.host_addresses())
                 ):
                     net.run(step)
-                load = ["ip", "netns", "exec", net.proxy_netns(self.install_id)]
-                net.run([*load, "nft", "-f", "-"], net.TABLE.format(**net.TABLE_VALUES))
+                net.load_table(self.install_id, self._proxy_uid())
                 net.run(["nft", "-f", "-"], net.nat(self.install_id))
                 net.FORWARDING.write_text("1")
             net.open_forward(self.install_id)
@@ -643,9 +654,35 @@ class FirecrackerRuntime:
         proxy is handed it, so nothing else on the host can send it a policy."""
         self._stop_proxy()
         self.control.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        proxy = net.start_proxy(self.install_id, self.control, net.code())
+        uid = self._proxy_uid()
+        net.load_table(self.install_id, uid)
+        proxy = net.start_proxy(self.install_id, self.control, net.code(), uid)
         self.proxy, self.sent = proxy, None
         threading.Thread(target=self._supervise, args=(proxy,), daemon=True).start()
+
+    def _proxy_uid(self) -> int:
+        """A uid from the guests' range, claimed as a guest's is but for the proxy,
+        so nothing else on the host runs as it. A restarted hostboxd finds it."""
+        if self.proxy_uid is None:
+            self.proxy_uid = self._proxy_claim() or self._claim_proxy_uid()
+        return self.proxy_uid
+
+    def _proxy_claim(self) -> int | None:
+        for link in _listed(uid_claims.CLAIMS, "[0-9]*"):
+            with suppress(OSError):
+                if os.readlink(link) == self.egress_owner:
+                    return int(link.name)
+        return None
+
+    def _claim_proxy_uid(self) -> int:
+        uid_claims.CLAIMS.mkdir(parents=True, exist_ok=True)
+        held = self._held_uids()
+        for uid in uid_claims.microvm_uids():
+            jailed = (self.jails / "firecracker" / str(uid)).exists()
+            if uid not in held and not jailed:
+                if uid_claims.claim(uid, self.egress_owner):
+                    return uid
+        raise base.RuntimeUnavailable("no uid is free for the proxy")
 
     def _supervise(self, proxy: subprocess.Popen) -> None:
         proxy.wait()
@@ -717,7 +754,11 @@ class FirecrackerRuntime:
             net.close_forward(self.install_id)
             net.attempt(["ip", "link", "delete", net.out_link(self.install_id)])
         if (NETNS / net.proxy_netns(self.install_id)).exists():
-            net.run(["ip", "netns", "delete", net.proxy_netns(self.install_id)])
+            proxy = net.proxy_netns(self.install_id)
+            net.run(net.on_host(["ip", "netns", "delete", proxy]))
+        if (uid := self._proxy_claim()) is not None:
+            uid_claims.release(uid)
+        self.proxy_uid = None
 
     def _free_net(self) -> int:
         taken = {vm.net for vm in self._vms()}
@@ -979,7 +1020,7 @@ class FirecrackerRuntime:
         if wired:
             self._leave(uid)
         if (NETNS / f"hostbox-{uid}").exists():
-            _run("ip", "netns", "delete", f"hostbox-{uid}")
+            _run(*net.on_host(["ip", "netns", "delete", f"hostbox-{uid}"]))
         if machine is not None:
             self._give_back(machine)
         uid_claims.release(uid)

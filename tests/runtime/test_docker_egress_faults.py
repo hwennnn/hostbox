@@ -43,7 +43,8 @@ class Engine:
         image = egress.tag()
         state = {"Running": True, "StartedAt": at}
         joined = {PROXY: {}, "hostbox-m-a": {"IPAddress": "10.201.0.2"}}
-        return {"Id": "p", "Config": {"Image": image}, "State": state,
+        config = {"Image": image, "User": "200003:200003"}
+        return {"Id": "p", "Config": config, "State": state,
                 "NetworkSettings": {"Networks": joined}}  # fmt: skip
 
     async def request(self, method, path, body=None, **options):

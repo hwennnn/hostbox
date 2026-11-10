@@ -13,7 +13,7 @@ from cli_rig import Rig
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
-from hostbox.dirs import NAMES
+from hostbox.dirs import INSTALL, NAMES
 from hostbox.isolation.lab import Lab
 from hostbox.runtime import microvm_net as net
 from hostbox.runtime.docker_socket import find_docker_socket
@@ -22,6 +22,7 @@ from hostbox.store.store import Store
 
 WEAKEN = Path(__file__).with_name("weaken.py")
 POOL = os.environ.get("HOSTBOX_ISOLATION_POOL")
+INSTALLED = os.environ.get("HOSTBOX_ISOLATION_INSTALLED") == "1"
 GUEST_ROOT = "/usr/local/bin/guest-root"
 RUNTIMES = {
     "docker": pytest.param("docker", marks=pytest.mark.isolation, id="docker"),
@@ -53,6 +54,7 @@ class IsolationRig(Rig):
     def __init__(self, home, weakening, **given):
         super().__init__(home, DOCKER_SOCKET=find_docker_socket(), **given)
         self.weakening = weakening
+        self.data = home / ".hostbox"
 
     def launch(self, *argv):
         return [sys.executable, str(WEAKEN), self.weakening, *argv]
@@ -80,6 +82,18 @@ class IsolationRig(Rig):
             docker("network", "rm", *networks)
         if weaken.can_load_firewall():
             weaken.load_firewall()
+
+
+class Installed:
+    """The hostboxd the installer laid down, reached as its owner, never weakened."""
+
+    data = INSTALL.data
+
+    def lab(self, template, **options):
+        return Lab(Client.from_env(), template, **options)
+
+    def clean(self):
+        pass
 
 
 def started(home, weakening, runtime, template, **given):
@@ -142,8 +156,13 @@ def runtime(request):
 
 
 @pytest.fixture(scope="session")
-def microvm_template(firecracker_template, tmp_path_factory):
-    source, digest = firecracker_template
+def microvm_template(request, tmp_path_factory):
+    """From the installed base template, when the suite runs against an install."""
+    if INSTALLED:
+        source = INSTALL.data
+        request.getfixturevalue("proxy_python")
+    else:
+        source = request.getfixturevalue("firecracker_template")[0]
     folder = tmp_path_factory.mktemp("isolation-templates")
     made = folder / "isolation-0.ext4"
     shutil.copy(next((source / "templates").glob("base-*.ext4")), made)
@@ -151,7 +170,13 @@ def microvm_template(firecracker_template, tmp_path_factory):
     found = hashlib.file_digest(made.open("rb"), "sha256").hexdigest()
     made.rename(folder / f"isolation-{found}.ext4")
     shutil.copy(next((source / "templates").glob("vmlinux-*")), folder / "vmlinux-test")
-    return "isolation", folder
+    added = INSTALL.data / "templates" / f"isolation-{found}.ext4"
+    if INSTALLED:
+        shutil.copy(folder / added.name, added.with_suffix(".new"))
+        added.with_suffix(".new").rename(added)
+    yield "isolation", folder
+    if INSTALLED:
+        added.unlink()
 
 
 @pytest.fixture(scope="session")
@@ -171,6 +196,9 @@ def template(request, runtime):
 
 @pytest.fixture(scope="module")
 def unweakened(tmp_path_factory, runtime, template):
+    if INSTALLED:
+        yield Installed()
+        return
     rig = started(tmp_path_factory.mktemp("isolation"), "nothing", runtime, template)
     yield rig
     rig.clean()
@@ -202,5 +230,5 @@ def weakened(tmp_path, runtime, template):
 def options(rig, runtime):
     given = json.loads(os.environ.get("HOSTBOX_ISOLATION_LAB", "{}"))
     if runtime == "firecracker":
-        given |= {"data": rig.home / ".hostbox", "guest_root": GUEST_ROOT}
+        given |= {"data": rig.data, "guest_root": GUEST_ROOT}
     return given

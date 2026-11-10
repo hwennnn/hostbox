@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 from secrets import token_hex
 from typing import Any
@@ -46,7 +47,7 @@ LOG_CAP = {"max-size": "1m", "max-file": "1", "compress": "false"}
 LAYERS = ("upper", "work", "lower")
 LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
-PROXY = "65534:65534"
+PROXY = ""  # an exec in the proxy runs as the proxy's own user
 BUNDLE, TRUST = base.BUNDLE, base.TRUST
 WRITE_BUNDLE = (
     "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done; "
@@ -210,6 +211,13 @@ async def helper_said(reader: asyncio.StreamReader) -> bytes:
     return kept
 
 
+def _links_to(link: Path, owner: str) -> bool:
+    try:
+        return os.readlink(link) == owner
+    except OSError:
+        return False
+
+
 def _started(inspected: dict[str, Any] | None) -> str | None:
     """A process's start time names it: a restart is a new one."""
     return ((inspected or {}).get("State") or {}).get("StartedAt")
@@ -352,6 +360,7 @@ class DockerRuntime:
         self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
         self.building = asyncio.Lock()
         self.proxy = f"{egress.NAME}-{install_id}"
+        self.egress_owner, self.proxy_uid = f"{install_id}/egress", None
         self.sent: tuple[str | None, bytes] = (None, b"")
         self.isolated: dict[str, str] = {}
         self.trusted: dict[str, str | None] = {}
@@ -818,11 +827,14 @@ class DockerRuntime:
         request, image = self.engine.request, egress.tag()
         path = f"/containers/{self.proxy}"
         found, proxy = await request("GET", f"{path}/json")
-        if found == 200 and proxy["Config"]["Image"] != image:
+        uid = self._proxy_uid()
+        user = f"{uid}:{uid}"
+        made = found == 200 and (proxy["Config"]["Image"], proxy["Config"]["User"])
+        if made and made != (image, user):
             found, _ = await request("DELETE", f"{path}?force=1")
         if found != 200:
             await self._ensure_image()
-            body = egress.create_body(self.install_id, image, out)
+            body = egress.create_body(self.install_id, image, out, user)
             await request("POST", f"/containers/create?name={self.proxy}", body)
             found, proxy = await request("GET", f"{path}/json")
             if found != 200:
@@ -831,6 +843,20 @@ class DockerRuntime:
             await request("POST", f"{path}/start")
             _, proxy = await request("GET", f"{path}/json")
         return proxy
+
+    def _proxy_uid(self) -> int:
+        """A uid from the microVMs' part of the guests' range, claimed by a link to
+        `<install id>/egress` as a microVM's is, so no other process on the host runs
+        as it. A restarted hostboxd finds it by the link."""
+        if self.proxy_uid is None:
+            owner, links = self.egress_owner, uid_claims.CLAIMS.glob("[0-9]*")
+            mine = (int(link.name) for link in links if _links_to(link, owner))
+            uids = uid_claims.microvm_uids()
+            free = (uid for uid in uids if uid_claims.claim(uid, owner))
+            self.proxy_uid = next(chain(mine, free), None)
+        if self.proxy_uid is None:
+            raise base.RuntimeUnavailable("no uid is free for the proxy")
+        return self.proxy_uid
 
     async def _deny_dns(self, guest: str) -> None:
         request, name = self.engine.request, f"{guest}-dns"
