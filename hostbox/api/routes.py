@@ -590,7 +590,7 @@ async def reap_now(request: Request) -> Response:
     state = request.app.state
     refuse_to_act(state.store)
     reaper = state.reaper.reap()
-    reconciler = await listing(state.reconciler.tick())
+    reconciler = await listing(state.reconciler.tick(measure=True))
     return JSONResponse({"reaper": reaper, "reconciler": reconciler})
 
 

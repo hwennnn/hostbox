@@ -14,6 +14,11 @@ QUICK = {
     "churn": ["minutes=0.05"],
     "queue": ["count=10", "interactive=3"],
 }
+PROVEN = {
+    "spike": ["queue_wait_p95_ms"],
+    "churn": ["disk_growth_gib"],
+    "queue": ["interactive_passed", "batch_out_of_order"],
+}
 
 
 @pytest.mark.parametrize("name", QUICK)
@@ -31,6 +36,7 @@ def test_make_load_writes_one_run_and_says_a_verdict_per_target(tmp_path, name):
     assert run["samples"] and run["host"]["cpus"]
     values = run["values"]
     assert values["errors"] == values["orphans"] == values["invariant_violations"] == 0
+    assert None not in [values[measure] for measure in PROVEN[name]], values
     said = [x for x in done.stdout.splitlines() if x.startswith(f"load: {name} ")]
     assert sorted(x.split()[2] for x in said) == sorted(values)
     assert done.returncode == (1 if any(x.endswith(" fail") for x in said) else 0)
@@ -56,18 +62,25 @@ def test_a_run_is_judged_only_against_promoted_runs(monkeypatch, tmp_path):
     assert [f.name for f in runs.iterdir()] == ["spike-fake-base.json"]
 
 
-def test_grant_order_is_judged_grant_by_grant():
+def test_grant_order_is_read_from_the_events_rows_in_seq_order():
+    """A machine waits from the row that says it joined the queue to its grant."""
     sent = [("b0", "batch"), ("b1", "batch"), ("b2", "batch"), ("i1", "interactive")]
-    assert order(sent, [["b0"], ["i1"], ["b1"], ["b2"]]) == (0, 0)
-    assert order(sent, [["b0"], ["b2"], ["b1"], ["i1"]]) == (2, 1)
-    assert order(sent, [["b0"], ["b1"], ["i1"], ["b2"]]) == (1, 0)
+    joined = {"b0": 1, "b1": 2, "b2": 3, "i1": 5}
+    assert order(sent, joined, g := {"b0": 4, "i1": 6, "b1": 7, "b2": 8}, g) == (0, 0)
+    assert order(sent, joined, g := {"b0": 4, "b2": 6, "b1": 7, "i1": 8}, g) == (2, 1)
+    assert order(sent, joined, g := {"b0": 4, "b1": 6, "i1": 7, "b2": 8}, g) == (1, 0)
+    assert order(sent, joined, g := {"b1": 4, "b0": 6, "i1": 7, "b2": 8}, g) == (1, 1)
+    assert order(sent, joined, g := {"b0": 4, "b1": 6, "b2": 7}, g) == (2, 0)
+    late = joined | {"b0": 9}
+    assert order(sent, late, g := {"b1": 4, "i1": 6, "b0": 10, "b2": 11}, g) == (0, 0)
 
 
-def test_two_grants_seen_in_one_round_leave_the_order_unproven():
-    sent = [("b0", "batch"), ("b1", "batch"), ("b2", "batch"), ("i1", "interactive")]
-    assert order(sent, [["b0"], ["b2", "b1", "i1"]]) is None
-    assert order(sent, [["b0", "b1"], ["i1"], ["b2"]]) == (0, 0)
-    assert order(sent, [["b0", "b2"], ["i1"], ["b1"]]) == (0, 1)
+def test_grant_order_is_unproven_when_the_log_lacks_a_joining_or_a_grant():
+    sent = [("b0", "batch"), ("i1", "interactive")]
+    said = "slot_wanted missing for 1 of 2 machines granted"
+    assert order(sent, {"b0": 1}, {"b0": 2, "i1": 3}, ["b0", "i1"]) == said
+    said = "slot_granted missing for 1 of 2 machines that ran"
+    assert order(sent, {"b0": 1, "i1": 2}, {"b0": 3}, ["b0", "i1"]) == said
     run = {"scenario": "queue", "runtime": {"kind": "fake"},
            "values": {"batch_out_of_order": None}}  # fmt: skip
     assert verdicts(run, {}) == [("batch_out_of_order none against 0 unproven", True)]

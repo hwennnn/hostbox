@@ -81,6 +81,7 @@ def pool(state) -> dict[str, object]:
         "disk": {
             "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
             "budgetGiB": state.host.disk_budget_gib,
+            "measuredAt": stamp(reconciler.measured_at),
         },
         "draining": state.converger.draining,
         "lastReconcileAt": stamp(reconciler.ticked_at),

@@ -395,8 +395,9 @@ TOOLS = (
         "get_pool",
         "See how full this host is right now. Use it after quota_exceeded or before a "
         "burst of machines; get_host has the fixed limits. Returns slots, queue, "
-        "machines, orphans, disk, and draining; read queue for how long a new machine "
-        "would wait, and invariantViolations, which must be 0. It only reads.",
+        "machines, orphans, disk with when it was measured, and draining; read queue "
+        "for how long a new machine would wait, and invariantViolations, which must "
+        "be 0. It only reads.",
         lambda client, _: client.pool(),
     ),
     Tool(

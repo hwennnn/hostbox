@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -168,3 +169,16 @@ def test_with_disk_limits_a_snapshot_holds_its_disk_size(limited):
     )
     poll(limited, gone.json()["id"], lambda op: op["state"] == "succeeded")
     assert sized(limited, 3, "e").status_code == 202
+
+
+def test_the_pool_says_when_the_disk_was_measured_and_a_reap_measures_now(served):
+    client, runtime = served
+    client.app.state.reconciler.measured_at = None
+    assert client.get("/v1/pool").json()["disk"]["measuredAt"] is None
+    measure(client)
+    using(runtime, 2**31)
+    asked = datetime.now(UTC).replace(microsecond=0)
+    assert client.post("/v1/admin/reap").status_code == 200
+    disk = client.get("/v1/pool").json()["disk"]
+    assert disk["usedGiB"] == 2.0
+    assert datetime.fromisoformat(disk["measuredAt"]) >= asked

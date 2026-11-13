@@ -1,9 +1,16 @@
 import asyncio
+import json
+import threading
 import time
 
 import pytest
-from test_lifecycle_contract import code, poll, serving
+from test_lifecycle_contract import TEMPLATES, code, poll, serving
 
+from hostbox.api.watch import frame
+from hostbox.bench.load import earliest, order
+from hostbox.domain.capabilities import Capabilities
+from hostbox.engine import converger
+from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store
 
 BIG = {"vcpus": 2, "memMiB": 2048}
@@ -318,3 +325,96 @@ def rested(client, name):
             return machine
         time.sleep(0.05)
     pytest.fail(f"machine did not rest: {machine}")
+
+
+def test_each_joining_and_grant_is_an_event_in_order_with_its_wait(store):
+    with serving(store, slots=1) as client:
+        ops = [post(client, name) for name in ("g0", "g1", "g2")]
+        for id in ops:
+            assert ended(client, id)["state"] == "succeeded"
+            machine = machine_id(store, id)
+            confirm = {"X-Confirm-Delete": machine}
+            assert client.delete(f"/v1/machines/{machine}", headers=confirm).is_success
+    with store.transaction() as tx:
+        rows = tx.events_after(0, 1000)
+    grants = [e for e in rows if e.kind == "slot_granted"]
+    joined = [e for e in rows if e.kind == "slot_wanted"]
+    assert sorted(e.operation_id for e in joined) == sorted(ops)
+    assert all({e.operation_id: e.seq for e in joined}[g.operation_id] < g.seq
+               for g in grants)  # fmt: skip
+    assert [e.operation_id for e in grants] == ops
+    assert [e.machine_id for e in grants] == [machine_id(store, id) for id in ops]
+    assert all(isinstance(e.data["waitMs"], int) for e in grants)
+    assert grants[2].data["waitMs"] >= grants[0].data["waitMs"]
+
+
+def test_an_operation_joins_the_queue_once_across_a_restart(store):
+    with serving(store, slots=1) as client:
+        done(client, post(client, "g0"))
+        waiter = post(client, "g1")
+        queued(client, waiter)
+    with serving(store, slots=1) as client:
+        ended(client, waiter)
+    with store.transaction() as tx:
+        rows = tx.events_after(0, 1000)
+    assert [e.operation_id for e in rows if e.kind == "slot_wanted"].count(waiter) == 1
+
+
+def judged(store, sent: list[tuple[str, str]]):
+    """Grant order as `make load-queue` reads it from `GET /v1/events/stream`."""
+    with store.transaction() as tx:
+        rows = [json.loads(frame(e).split("data: ")[1]) for e in tx.events_after(0, 99)]
+    seqs = [{id: e["seq"] for id, e in earliest(rows, k).items()}
+            for k in ("slot_wanted", "slot_granted")]  # fmt: skip
+    sent = [(machine_id(store, op), kind) for op, kind in sent]
+    return order(sent, *seqs, [id for id, _ in sent])
+
+
+def test_a_machine_still_making_its_disk_is_not_yet_waiting_for_a_slot(store):
+    runtime = FakeRuntime(Capabilities(False, False, False, False, 0),
+                          store.meta.install_id, templates=TEMPLATES)  # fmt: skip
+    make, blocked, release = runtime.ensure_disk, threading.Event(), threading.Event()
+
+    async def slow(id, size, source):
+        if not blocked.is_set():
+            blocked.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        await make(id, size, source)
+
+    runtime.ensure_disk = slow
+    with serving(store, runtime=runtime, slots=2) as client:
+        first = post(client, "slow")
+        assert blocked.wait(2)
+        second = post(client, "fast")
+        done(client, second)
+        assert client.get(f"/v1/operations/{first}").json()["phase"] == "making_disk"
+        release.set()
+        done(client, first)
+    assert judged(store, [(first, "batch"), (second, "batch")]) == (0, 0)
+
+
+def arrival_order(waiting, slots, budget):
+    """Grants in the order operations were sent, interactive or not."""
+    room = budget.max_instances - len(slots)
+    return sorted((w.operation for w in waiting), key=lambda o: o.enqueued_at)[:room]
+
+
+@pytest.mark.parametrize(("admit", "found"), [(None, (0, 0)), (arrival_order, (1, 0))])
+def test_a_batch_grant_while_an_interactive_one_waits_is_counted(
+    store, monkeypatch, admit, found
+):
+    if admit:
+        monkeypatch.setattr(converger, "admit", admit)
+    with serving(store, slots=1) as client:
+        held = post(client, "held")
+        done(client, held)
+        batch = post(client, "b")
+        interactive = post(client, "i", priority="interactive")
+        queued(client, batch), queued(client, interactive)
+        first, then = ("b", "i") if admit else ("i", "b")
+        for gone, granted in (("held", first), (first, then)):
+            client.delete(f"/v1/machines/{gone}", headers={"X-Confirm-Delete": gone})
+            done(client, {"b": batch, "i": interactive}[granted])
+    sent = [(held, "batch"), (batch, "batch"), (interactive, "interactive")]
+    assert judged(store, sent) == found

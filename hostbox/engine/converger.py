@@ -21,6 +21,7 @@ from hostbox.store.store import Store
 
 ATTEMPT_SECONDS = 120
 BACKOFF_CAP_SECONDS = 30
+MILLISECOND = timedelta(milliseconds=1)
 KEEPS_ITS_IMAGE = (S.SUSPENDING, S.SUSPENDED, S.RESUMING)
 ENDED = (OpState.SUCCEEDED, OpState.FAILED)
 ENDS_ONLY = (Egress.FAIL, Saving.FAIL)
@@ -281,6 +282,8 @@ class Converger:
         with self._store.transaction() as tx:
             if not tx.write_operation(op):
                 raise _Stale
+            if phase is Phase.WAITING_FOR_SLOT and step.operation.phase is not phase:
+                tx.append_event(at, "slot_wanted", {}, op.machine_id, op.id)
 
     def admit(self) -> None:
         """A kick after a grant is safe: a task parks only after reading its slot."""
@@ -302,6 +305,8 @@ class Converger:
                 )  # fmt: skip
                 tx.acquire_slot(slot, self._budget)
                 tx.write_machine(granted(tx.machine(id), at))
+                wait = {"waitMs": (at - operation.enqueued_at) // MILLISECOND}
+                tx.append_event(at, "slot_granted", wait, id, operation.id)
         for operation in chosen:
             waited = (at - operation.enqueued_at).total_seconds()
             self.metrics.queue_wait.labels(operation.priority).observe(waited)

@@ -9,6 +9,7 @@ from copy import copy
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
+from math import inf
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -20,6 +21,7 @@ from hostbox.bench.sides import Hostbox, runtime_view
 from hostbox.client.client import Client
 
 ROUND_SECONDS = 120
+DISK_SECONDS = 330
 KINDS = ("interactive", "batch")
 
 
@@ -28,6 +30,7 @@ class Mine:
 
     def __init__(self, client: Client) -> None:
         self.client, self.made, self.stopped = client, set(), None
+        self.ended, self.unproven = [], {}
 
     def stop(self, why: Exception) -> None:
         """The first failure outside a sample ends the test, and the run keeps it."""
@@ -44,10 +47,9 @@ class Mine:
 
 
 class Run(Hostbox):
-    def create(self, clock, nonce: str) -> dict:
-        machine = super().create(clock, nonce)
-        clock.phases["queue"] = waited(machine)
-        return machine
+    def delete(self, machine: dict) -> None:
+        gone = self.settled(self.client.delete(machine["id"], machine["id"]))
+        self.client.ended.append(gone.get("updatedAt"))
 
     def sweep(self) -> None:
         """Only by id: a host may hold other people's machines, whatever their names."""
@@ -71,14 +73,23 @@ def own(side: Hostbox) -> Hostbox:
     return mine
 
 
-def waited(machine: dict) -> float | None:
-    """Accepted to granted: `createdAt` to `runStartedAt`, which the API gives
-    in whole seconds, so the wait is whole seconds too."""
-    times = machine.get("createdAt"), machine.get("runStartedAt")
-    if None in times:
-        return None
-    began, granted = map(datetime.fromisoformat, times)
-    return (granted - began).total_seconds() * 1000
+def logged(client: Client, since: int) -> list[dict] | None:
+    """The rows of `events` after `since` that name this run's machines."""
+    rows = []
+    try:
+        while True:
+            got = client.wait_events(since, None, 0)
+            rows += [e for e in got["events"] if e["machineId"] in client.made]
+            if not got["events"]:
+                return rows
+            since = got["last"]
+    except FAILED as why:
+        client.stop(why)
+    return None
+
+
+def earliest(rows: list[dict], kind: str) -> dict[str, dict]:
+    return {e["machineId"]: e for e in reversed(rows) if e["kind"] == kind}
 
 
 def p95(values: list[float]) -> float | None:
@@ -86,6 +97,8 @@ def p95(values: list[float]) -> float | None:
 
 
 def spike(client: Client, side: Hostbox, count=20, seconds=30.0):
+    since = client.wait_events(None, None, 0)["last"]
+
     def one(i: int):
         sleep(i * seconds / count)
         return one_create(own(side))
@@ -93,7 +106,11 @@ def spike(client: Client, side: Hostbox, count=20, seconds=30.0):
     with ThreadPoolExecutor(count) as pool:
         taken = list(pool.map(one, range(count)))
     good = [s.phases for s in taken if s.error is None]
-    waits = [p["queue"] for p in good if p.get("queue") is not None]
+    grants = earliest(logged(client, since) or [], "slot_granted").values()
+    waits = [e["data"]["waitMs"] for e in grants]
+    if len(waits) < len(good):
+        said = f"{len(waits)} grants logged for {len(good)} creates"
+        waits, client.unproven["queue_wait_p95_ms"] = [], said
     return {
         "create_to_ready_p95_ms": p95([p["accept"] + p["converge"] for p in good]),
         "exec_p95_ms": p95([p["exec"] for p in good]),
@@ -102,10 +119,41 @@ def spike(client: Client, side: Hostbox, count=20, seconds=30.0):
     }, [asdict(s) for s in taken]
 
 
+def measured(client: Client, last: str, what: str) -> dict | None:
+    """The first disk measurement that began after the stamp `last`. Stamps are
+    whole seconds of one form, so text order is time order, and a second's sleep
+    puts the reap's measurement in a later second. A reap that cannot measure keeps
+    the old reading, and a hostboxd whose reap does not measure measures every 5
+    minutes."""
+    sleep(1)
+    deadline = monotonic() + DISK_SECONDS
+    client.reap()
+    while ((disk := client.pool()["disk"]).get("measuredAt") or "") <= last:
+        if monotonic() >= deadline:
+            said = f"no measurement began after {what} in {DISK_SECONDS} s"
+            client.unproven["disk_growth_gib"] = said
+            return None
+        sleep(5)
+    return disk
+
+
+def growth(client: Client, start: dict | None) -> float | None:
+    """From the first reading after the run began to the first after its last
+    delete ended."""
+    if start is None:
+        return None
+    if None in client.ended:
+        client.unproven["disk_growth_gib"] = "a delete did not say when it ended"
+        return None
+    disk = measured(client, max(client.ended, default=""), "the last delete")
+    return disk and round(disk["usedGiB"] - start["usedGiB"], 1)
+
+
 def churn(client: Client, side: Hostbox, minutes=60.0, workers=4):
-    """The windows are the first and last sixth: 10 minutes of 60. Disk growth is
-    left unmeasured: `/pool` gives the last disk measurement, up to 5 minutes old,
-    and not when it was made, so no reading is known to follow the last delete."""
+    """The windows are the first and last sixth: 10 minutes of 60."""
+    now = client.pool()
+    began = max(now["disk"].get("measuredAt") or "", now.get("lastReconcileAt") or "")
+    start = measured(client, began, "the run began")
     began, span = monotonic(), minutes * 60
 
     def loop(_):
@@ -122,31 +170,39 @@ def churn(client: Client, side: Hostbox, minutes=60.0, workers=4):
     good = [(at, s.ms) for at, s in taken if s.error is None]
     first = p95([ms for at, ms in good if at < span / 6])
     last = p95([ms for at, ms in good if at >= span * 5 / 6])
+    try:
+        grew = growth(client, start)
+    except FAILED as why:
+        grew = client.stop(why)
     return {
         "first_window_p95_ms": first, "last_window_p95_ms": last,
         "drift": round(last / first, 3) if first and last else None,
-        "disk_growth_gib": None,
+        "disk_growth_gib": grew,
         "errors": sum(s.error is not None for _, s in taken),
     }, [[at, s.ms, s.error] for at, s in taken]  # fmt: skip
 
 
-def order(sent: list[tuple[str, str]], rounds: list[list[str]]) -> tuple | None:
+def order(sent: list[tuple[str, str]], joined: dict, granted: dict, ran) -> tuple | str:
     """Batch grants made while an interactive one waited, and while an earlier
-    batch one waited. Round 0 is granted before any interactive one is sent and
-    while no one waits. None when a later round saw two grants, whose order
-    between them no one saw."""
-    if any(len(seen) > 1 for seen in rounds[1:]):
-        return None
-    kind, place = dict(sent), {id: i for i, (id, _) in enumerate(sent)}
-    done, passed, out_of_order = set(), 0, 0
-    for turn, seen in enumerate(rounds):
-        done |= set(seen)
-        waiting = [id for id, _ in sent if id not in done]
-        for id in (id for id in seen if kind[id] == "batch"):
-            passed += turn > 0 and any(kind[w] == "interactive" for w in waiting)
-            out_of_order += any(
-                kind[w] == "batch" and place[w] < place[id] for w in waiting
-            )
+    batch one waited. A machine waits from the `seq` of its `slot_wanted` row, when
+    its operation joined the queue, to that of its `slot_granted` row, or for good
+    without one. Why not, when the log lacks the grant of a machine that ran or the
+    joining of one granted, as an older hostboxd's does."""
+    if lost := len(set(ran) - granted.keys()):
+        return f"slot_granted missing for {lost} of {len(ran)} machines that ran"
+    if lost := len(granted.keys() - joined.keys()):
+        return f"slot_wanted missing for {lost} of {len(granted)} machines granted"
+    passed = out_of_order = 0
+    for place, (id, kind) in enumerate(sent):
+        if kind != "batch" or id not in granted:
+            continue
+        at = granted[id]
+        waiting = [
+            (i, k) for i, (w, k) in enumerate(sent)
+            if joined.get(w, inf) < at < granted.get(w, inf)
+        ]  # fmt: skip
+        passed += any(k == "interactive" for _, k in waiting)
+        out_of_order += any(k == "batch" and i < place for i, k in waiting)
     return passed, out_of_order
 
 
@@ -195,6 +251,7 @@ def queue(client: Client, side: Hostbox, count=1000, interactive=20):
     test reads the pool and waits for the grants to run: that is its own pacing,
     so the clock every wait is read on leaves it out."""
     began, paced, sent, before = monotonic(), 0.0, [], client.pool()
+    since = client.wait_events(None, None, 0)["last"]
     extra = {"templateId": side.template} if side.template else {}
 
     def clock() -> float:
@@ -242,7 +299,13 @@ def queue(client: Client, side: Hostbox, count=1000, interactive=20):
     for id, kind, at in sent:
         if id in seen:
             waits[kind].append(round((seen[id][1] - at) * 1000, 3))
-    judged = order([(id, kind) for id, kind, _ in sent], rounds) or (None, None)
+    rows = logged(client, since) or []
+    kinds = ("slot_wanted", "slot_granted")
+    seqs = [{id: e["seq"] for id, e in earliest(rows, k).items()} for k in kinds]
+    judged = order([(id, kind) for id, kind, _ in sent], *seqs, seen)
+    if isinstance(judged, str):
+        judged, why = (None, None), judged
+        client.unproven |= {"interactive_passed": why, "batch_out_of_order": why}
     return {
         "interactive_wait_p95_ms": p95(waits["interactive"]),
         "batch_wait_p95_ms": p95(waits["batch"]),
@@ -294,6 +357,7 @@ def measure(name: str, settings: dict) -> dict:
         "pool": about["pool"], "settings": settings, "values": values | {
             "orphans": orphans, "invariant_violations": broken,
         }, "samples": samples, "stopped": client.stopped,
+        "unproven": client.unproven,
     }  # fmt: skip
 
 
@@ -305,7 +369,8 @@ def verdicts(run: dict, targets: dict) -> list[tuple[str, bool]]:
         word = "no target yet" if limit is None else slo.verdict([value], limit)
         good = word != "fail"
         pair = f"{slo.figure(value)} against {slo.figure(limit)}"
-        said.append((f"{measure} {pair} {word}", good))
+        why = run.get("unproven", {}).get(measure)
+        said.append((f"{measure} {pair} {word}" + (f": {why}" if why else ""), good))
     return said
 
 

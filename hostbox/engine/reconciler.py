@@ -168,7 +168,7 @@ class Reconciler:
         before, after = self._with_tombstones(before, listed, self._read())
         return _Tick(before, listed, after)
 
-    async def tick(self) -> dict[str, object]:
+    async def tick(self, measure: bool = False) -> dict[str, object]:
         async with self._ticking:
             began = monotonic()
             guests = await self._runtime.list_instances()
@@ -184,7 +184,7 @@ class Reconciler:
                 self._converger.admit()
             repairs += await self._drop_stray_images(seen)
             await self.sweep_snapshots()
-            await self._measure(seen)
+            await self._measure(seen, measure)
             orphans = seen.orphans()
             self._log_once(orphans, seen.listed.foreign)
             counts = {kind: len(names) for kind, names in orphans.items()}
@@ -218,9 +218,9 @@ class Reconciler:
                 with self._store.transaction() as tx:
                     tx.drop_snapshot(id)
 
-    async def _measure(self, seen: _Tick) -> None:
+    async def _measure(self, seen: _Tick, asked: bool) -> None:
         now = self._now()
-        if self.measured_at and now < self.measured_at + MEASURE_EVERY:
+        if not asked and self.measured_at and now < self.measured_at + MEASURE_EVERY:
             return
         try:
             use = await self._runtime.measure_disks()
