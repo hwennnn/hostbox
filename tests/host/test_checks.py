@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from hostbox.cli.doctor import text
 from hostbox.cli.host import noted
 from hostbox.host.checks import Verdict, report
 from hostbox.host.plan import VmCheck
@@ -305,3 +306,32 @@ def test_a_pool_that_is_not_mounted_stops_and_still_sizes_the_pool_it_was_made_f
 def test_a_pool_too_small_for_a_default_disk_stops():
     disk = row(replace(INSTALLED, pool_gib=6, disk_free_gib=6), "Disk")
     assert disk.verdict is Verdict.STOP and "5 GiB" in disk.said
+
+
+APPLE = replace(READY, virt="apple", apple_vm=True)
+SIXTY = "This host stops every machine at its 60th microVM start"
+
+
+def test_doctor_in_apples_hypervisor_says_docker_and_why():
+    found = report(APPLE)
+    assert found.isolation["boundary"] == "shared_kernel"
+    assert "60th microVM" in found.isolation["statement"]
+    kvm = row(APPLE, "KVM")
+    assert kvm.verdict is Verdict.WARN
+    assert SIXTY.lower() in kvm.said.lower() and "--runtime firecracker" in kvm.said
+    assert SIXTY.lower() in text(found).lower()
+
+
+def test_doctor_on_a_firecracker_install_there_does_not_say_shared_kernel():
+    installed = replace(APPLE, install_id="i-1", runtime="firecracker")
+    found = report(installed)
+    assert found.isolation["boundary"] == "vm"
+    assert SIXTY in found.isolation["statement"]
+    assert "shared kernel" not in text(found).lower()
+    kvm = row(installed, "KVM")
+    assert kvm.verdict is Verdict.WARN
+    assert "runs Firecracker" in kvm.said and "So Docker" not in kvm.said
+    assert (
+        report(replace(installed, runtime="docker")).isolation["boundary"]
+        == "shared_kernel"
+    )

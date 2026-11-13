@@ -6,8 +6,10 @@ from hostbox.host.plan import (
     DEFAULT_MACHINE_DISK_GIB,
     DISK_LEFT_FREE_GIB,
     MIN_DISK_FREE_GIB,
+    SIXTY_LINE,
     Pool,
     Refused,
+    VirtualMachine,
     budget_in,
     isolation,
     pick_runtime,
@@ -78,6 +80,16 @@ def _sized(f: HostFacts, disk_free_gib: int) -> Pool:
 
 
 def _kvm(f: HostFacts) -> tuple[Verdict, str]:
+    if f.kvm_failed is None and f.apple_vm and f.runtime == "firecracker":
+        return (
+            Verdict.WARN,
+            f"/dev/kvm answers 12. This host runs Firecracker. {SIXTY_LINE}",
+        )
+    if f.kvm_failed is None and f.apple_vm:
+        return Verdict.WARN, (
+            f"/dev/kvm answers 12. On Firecracker: {SIXTY_LINE} So Docker, "
+            "unless --runtime firecracker"
+        )
     if f.kvm_failed is None:
         return Verdict.OK, "/dev/kvm answers 12; the installer boots a test microVM"
     if f.kvm_denied:
@@ -246,9 +258,13 @@ def _pool(f: HostFacts, rows: dict[str, tuple[Verdict, str]]) -> Pool | None:
 
 
 def _isolation(f: HostFacts) -> dict[str, object] | None:
-    if f.system != "Linux" or f.kvm_failed is None or f.kvm_denied:
+    if f.system != "Linux" or f.kvm_denied:
         return None
-    wall = pick_runtime(f.kvm_failed, False, f.virt)
+    if f.kvm_failed is None and not f.apple_vm:
+        return None
+    if f.apple_vm and f.kvm_failed is None and f.runtime == "firecracker":
+        return isolation(VirtualMachine(), f.virt != "none", apple_vm=True)
+    wall = pick_runtime(f.kvm_failed, False, f.virt, apple_vm=f.apple_vm)
     return isolation(wall, f.virt != "none", disk_limit=f.quota_mount)
 
 

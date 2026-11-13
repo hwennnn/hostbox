@@ -180,7 +180,7 @@ def test_unit_narrows_root_as_the_spec_says():
     assert unit["ReadWritePaths"] == ["/var/lib/hostbox /run/hostbox"]
     assert unit["RuntimeDirectory"] == ["hostbox"]
     assert unit["RequiresMountsFor"] == ["/var/lib/hostbox"]
-    assert unit["ExecStartPre"] == ["/usr/sbin/nft -f /etc/hostbox/firewall.nft"]
+    assert unit["ExecStartPre"] == ["+/usr/sbin/nft -f /etc/hostbox/firewall.nft"]
 
 
 @pytest.mark.parametrize("service", [SERVICE, FIRECRACKER_SERVICE])
@@ -229,3 +229,65 @@ def test_firecracker_host_opens_the_slice_controllers_to_its_jails():
     firecracker = directives(files["/etc/systemd/system/hostboxd.service"])
     assert "+memory +pids +cpu" not in " ".join(docker)
     assert "+memory +pids +cpu" in " ".join(firecracker["ExecStartPre"])
+
+
+DOCKER_POOL_SERVICE = render_units(POOL, SharedKernel("a", "b"), disk_limit=True)[
+    "/etc/systemd/system/hostboxd.service"
+]
+DOCKER_CAPS = {"CAP_DAC_OVERRIDE", "CAP_FOWNER"}
+FIRECRACKER_CAPS = DOCKER_CAPS | {
+    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_NET_ADMIN", "CAP_SETGID", "CAP_SETPCAP",
+    "CAP_SETUID", "CAP_SYS_ADMIN", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE",
+}  # fmt: skip
+
+
+def one(rendered, name):
+    values = directives(rendered)[name]
+    assert len(values) == 1, (name, values)
+    return values[0]
+
+
+@pytest.mark.parametrize(
+    ("rendered", "caps"),
+    [
+        (SERVICE, DOCKER_CAPS),
+        (DOCKER_POOL_SERVICE, DOCKER_CAPS | {"CAP_SYS_ADMIN"}),
+        (FIRECRACKER_SERVICE, FIRECRACKER_CAPS),
+    ],
+)
+def test_the_unit_bounds_root_to_the_capabilities_its_runtime_uses(rendered, caps):
+    assert set(one(rendered, "CapabilityBoundingSet").split()) == caps
+
+
+@pytest.mark.parametrize("unit", [SERVICE, DOCKER_POOL_SERVICE, FIRECRACKER_SERVICE])
+def test_the_unit_filters_syscalls_address_families_and_devices(unit):
+    assert one(unit, "SystemCallFilter").split()[0] == "@system-service"
+    assert one(unit, "SystemCallErrorNumber") == "EPERM"
+    families = set(one(unit, "RestrictAddressFamilies").split())
+    assert families == {"AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
+    assert one(unit, "ProtectProc") == "invisible"
+    assert one(unit, "DevicePolicy") == "closed"
+    assert one(unit, "MemoryDenyWriteExecute") == "yes"
+    assert one(unit, "RestrictRealtime") == "yes"
+    assert directives(unit)["ExecStartPre"][0].startswith("+/usr/sbin/nft -f ")
+
+
+def test_on_docker_the_unit_takes_no_namespace_device_tunable_or_cgroup():
+    for rendered in (SERVICE, DOCKER_POOL_SERVICE):
+        assert one(rendered, "RestrictNamespaces") == "yes"
+        assert one(rendered, "ProtectKernelTunables") == "yes"
+        assert one(rendered, "ProtectControlGroups") == "yes"
+        assert "DeviceAllow" not in directives(rendered)
+    assert one(SERVICE, "SystemCallFilter") == "@system-service"
+    assert one(DOCKER_POOL_SERVICE, "SystemCallFilter") == "@system-service quotactl"
+
+
+def test_on_firecracker_the_unit_gives_the_jailer_what_it_uses():
+    unit = directives(FIRECRACKER_SERVICE)
+    assert set(one(FIRECRACKER_SERVICE, "RestrictNamespaces").split()) == {
+        "mnt", "net", "pid",
+    }  # fmt: skip
+    assert unit["DeviceAllow"] == ["/dev/kvm rw", "/dev/net/tun rw"]
+    filters = one(FIRECRACKER_SERVICE, "SystemCallFilter").split()
+    assert filters == ["@system-service", "@mount", "seccomp"]
+    assert "ProtectKernelTunables" not in unit and "ProtectControlGroups" not in unit

@@ -1,0 +1,205 @@
+import json
+import re
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from hostbox.host.box import Failed
+from hostbox.host.plan import Refused
+from hostbox.host.probe import PORT
+from hostbox.runtime.uid_claims import UID_END, UID_FLOOR
+
+NAME = "hostbox"
+GIB = 2**30
+CLIENT = "--client still works, to reach a host elsewhere"
+MADE = "hostbox host install made this virtual machine, and it is the host.\n"
+GUEST = "/tmp/"
+LIST = ("limactl", "list", "--format", "json")
+SHELL = ("limactl", "shell", "--workdir", "/", NAME)
+STATUS = ("sudo", "hostbox", "host", "status", "--json")
+NOTHING = "Nothing was made"
+LEFT = (
+    f"The virtual machine {NAME} stays: hostbox host install again finishes it, "
+    f"and limactl delete {NAME} removes it"
+)
+NOBLE = "https://cloud-images.ubuntu.com/releases/noble/release-20260926"
+IMAGE = {
+    "location": f"{NOBLE}/ubuntu-24.04-server-cloudimg-arm64.img",
+    "arch": "aarch64",
+    "digest": "sha256:1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55",
+}
+MOVE = f"""#!/bin/sh
+set -eu
+for file in /etc/subuid /etc/subgid; do
+  [ -f "$file" ] || continue
+  awk -F: -v OFS=: -v user='{{{{.User}}}}' \\
+    '$1 == user && $2 < {UID_END} && $2 + $3 > {UID_FLOOR} {{ $2 = {UID_END} }} 1' \\
+    "$file" > "$file.hostbox"
+  cat "$file.hostbox" > "$file"
+  rm "$file.hostbox"
+done
+"""
+
+LOOPBACK = {"guestIP": "127.0.0.1", "hostIP": "127.0.0.1", "proto": "tcp"}
+REST = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any"}
+FORWARDS = [LOOPBACK | {"guestPort": PORT, "hostPort": PORT}, REST | {"ignore": True}]
+
+type Run = Callable[[Sequence[str]], str]
+type Saver = Callable[[str, str], None]
+
+
+@dataclass(frozen=True)
+class Vm:
+    cpus: int
+    memory_gib: int
+    disk_gib: int = 30
+
+
+def plan(cpus: int, memory_bytes: int, machine: str, macos: str) -> Vm:
+    if machine != "arm64":
+        raise Refused(f"an Intel Mac is not a host; {CLIENT}")
+    if (*map(int, re.findall(r"\d+", macos)[:2]), 0)[:2] < (13, 5):
+        raise Refused(f"macOS {macos} is not a host: Lima's vz needs 13.5; {CLIENT}")
+    return Vm(max(1, cpus // 2), min(16, max(4, memory_bytes // 4 // GIB)))
+
+
+def template(vm: Vm, nested: bool) -> str:
+    config = {
+        "vmType": "vz", "arch": "aarch64", "images": [IMAGE], "cpus": vm.cpus,
+        "memory": f"{vm.memory_gib}GiB", "disk": f"{vm.disk_gib}GiB", "mounts": [],
+        "nestedVirtualization": nested,
+        "containerd": {"system": False, "user": False},
+        "ssh": {"loadDotSSHPubKeys": False},
+        "portForwards": FORWARDS,
+        "provision": [{"mode": "system", "script": MOVE}],
+        "message": MADE,
+    }  # fmt: skip
+    return json.dumps(config, indent=2)
+
+
+def step(name: str, run: Run, argv: Sequence[str], left: str = LEFT) -> str:
+    try:
+        return run(argv)
+    except Failed as why:
+        raise Failed(f"{name} failed: {why}. {left}") from why
+
+
+def found(run: Run) -> dict | None:
+    said = step("listing Lima's virtual machines", run, LIST, NOTHING)
+    vms = (json.loads(line) for line in said.splitlines() if line.strip())
+    return next((vm for vm in vms if vm.get("name") == NAME), None)
+
+
+def created(run: Run, vm: Vm) -> None:
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / f"{NAME}.yaml"
+        for nested in (True, False):
+            path.write_text(template(vm, nested))
+            try:
+                run(("limactl", "create", "--tty=false", f"--name={NAME}", str(path)))
+                return
+            except Failed as why:
+                refused = why
+    raise Failed(f"creating the virtual machine failed: {refused}")
+
+
+def ours(vm: dict) -> dict:
+    config = vm.get("config") or {}
+    if config.get("message") != MADE:
+        raise Refused(
+            f"hostbox did not make the Lima virtual machine {NAME}; move it away first"
+        )
+    if config.get("mounts"):
+        raise Refused(
+            f"Lima's own config in ~/.lima/_config gave the virtual machine {NAME} "
+            f"the Mac's folders. {LEFT}"
+        )
+    # Lima puts its own config's forwards first, and the first rule to match wins.
+    rules = config.get("portForwards") or []
+    same = len(rules) == len(FORWARDS) and all(
+        want.items() <= rule.items() for want, rule in zip(FORWARDS, rules, strict=True)
+    )
+    if not same or (config.get("ssh") or {}).get("loadDotSSHPubKeys") is not False:
+        raise Refused(
+            f"Lima's own config in ~/.lima/_config changed which ports the virtual "
+            f"machine {NAME} forwards or gave it the Mac's SSH keys. {LEFT}"
+        )
+    return vm
+
+
+def handover(work: str, tarball: str, digest: str, flags=()) -> list[tuple]:
+    """install.sh's steps after its checks, the same argvs."""
+    venv = f"{work}/venv"
+    return [
+        ("tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball,
+         "-C", work, "--strip-components=1"),
+        (f"{work}/uv", "venv", "--quiet", "--python", f"{work}/python/bin/python3",
+         venv),
+        (f"{work}/uv", "pip", "install", "--quiet", "--python", f"{venv}/bin/python",
+         "--no-index", "--find-links", f"{work}/wheels", "hostbox"),
+        (f"{venv}/bin/hostbox", "host", "install", "--from", tarball,
+         "--sha256", digest, *flags),
+    ]  # fmt: skip
+
+
+HANDOVER = (
+    "unpacking the release", "making the venv", "installing the wheels",
+    "installing hostbox in it",
+)  # fmt: skip
+
+
+def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> None:
+    copy = ("limactl", "copy", str(tarball), f"{NAME}:{GUEST}")
+    step("copying the release in", run, copy)
+    folder = ("sudo", "mktemp", "-d", f"{GUEST}hostbox.XXXXXXXX")
+    work = step("making a root-only folder", run, (*SHELL, *folder)).strip()
+    if not re.fullmatch(rf"{GUEST}hostbox\.\w{{8}}", work):
+        raise Failed(f"making a root-only folder failed: mktemp said {work!r}. {LEFT}")
+    kept, check = f"{work}/{tarball.name}", "checking the release in it"
+    try:
+        step(check, run, (*SHELL, "sudo", "cp", f"{GUEST}{tarball.name}", kept))
+        said = step(check, run, (*SHELL, "sudo", "sha256sum", kept))
+        if said.split()[:1] != [digest]:
+            raise Failed(f"{check} failed: the copy is not {digest}. {LEFT}")
+        steps = zip(HANDOVER, handover(work, kept, digest, flags), strict=True)
+        for name, argv in steps:
+            step(name, run, (*SHELL, "sudo", *argv))
+    finally:
+        with suppress(Failed):
+            run((*SHELL, "sudo", "rm", "-rf", work, f"{GUEST}{tarball.name}"))
+
+
+def make(
+    run: Run, vm: Vm, tarball: Path, digest: str, save: Saver, *,
+    taken: Callable[[], str | None], ready: Callable[[], None],
+    flags: Sequence[str] = (),
+) -> dict:  # fmt: skip
+    said = step("finding limactl", run, ("limactl", "--version"), NOTHING)
+    if tuple(map(int, re.findall(r"\d+", said)[:1])) < (1,):
+        raise Refused(f"hostbox needs Lima 1.0 or newer, and found {said.strip()}")
+    there = found(run)
+    if (there is None or ours(there)["status"] != "Running") and (who := taken()):
+        raise Refused(
+            f"{who} already listens on 127.0.0.1:{PORT} on this Mac, so Lima cannot "
+            f"forward it and pairing would reach it: stop it (hostbox down stops a "
+            f"developer hostboxd, limactl stop another Lima virtual machine). {NOTHING}"
+        )
+    if there is None:
+        created(run, vm)
+        there = found(run)
+    if there is None:
+        raise Failed(f"Lima made no virtual machine {NAME}. {NOTHING}")
+    if ours(there)["status"] != "Running":
+        start = ("limactl", "start", "--tty=false", NAME)
+        step("starting the virtual machine", run, start)
+    bootstrap(run, tarball, digest, flags)
+    ready()
+    status = json.loads(step("reading the install", run, (*SHELL, *STATUS)))
+    code = step("pairing", run, (*SHELL, "sudo", "hostbox", "pair")).strip()
+    try:
+        save(code, status["installId"])
+    except (Failed, OSError, ValueError) as why:
+        raise Failed(f"saving the host local failed: {why}. {LEFT}") from why
+    return status

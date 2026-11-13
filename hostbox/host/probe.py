@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ METADATA = ("169.254.169.254", 80)
 HOSTBOXD = "hostboxd"
 DATA = "/var/lib/hostbox"
 LISTEN = "0A"
+APPLE_VM = ("Apple Inc.", "Apple Virtualization Generic Platform")
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,8 @@ class HostFacts:
     subgid: str = ""
     data_mounted: bool = False
     pool_gib: int = 0
+    apple_vm: bool = False
+    runtime: str = ""
 
 
 def command(argv: Sequence[str]) -> str:
@@ -104,7 +108,23 @@ def probe(
         subgid=_text(root / "etc/subgid"),
         data_mounted=bool(_mount_at_data(_text(proc / "self/mountinfo"))),
         pool_gib=_pool_gib(root),
+        apple_vm=in_apple_vm(root),
+        runtime=_installed_runtime(_text(root / "etc/hostbox/config.toml")),
     )
+
+
+def _installed_runtime(config: str) -> str:
+    """The runtime an install here runs, or nothing where none can be read."""
+    try:
+        return str(tomllib.loads(config).get("runtime", ""))
+    except tomllib.TOMLDecodeError:
+        return ""
+
+
+def in_apple_vm(root: Path = Path("/")) -> bool:
+    dmi = root / "sys/class/dmi/id"
+    found = (_text(dmi / "sys_vendor"), _text(dmi / "product_name"))
+    return tuple(text.strip() for text in found) == APPLE_VM
 
 
 def _mount_at_data(mountinfo: str) -> list[str]:

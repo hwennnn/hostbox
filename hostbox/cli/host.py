@@ -13,7 +13,7 @@ from time import monotonic, sleep
 from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
-from hostbox.client.client import Client
+from hostbox.client.client import Client, HostboxError
 from hostbox.host import install as host
 from hostbox.host.box import Box, Failed, read, strict
 from hostbox.host.checks import Report, Verdict, report
@@ -37,14 +37,17 @@ def as_root() -> None:
         raise Refused("this takes root on this host, so try sudo")
 
 
-def wait_for_hostboxd() -> None:
-    client, deadline = Client(URL, None), monotonic() + READY_SECONDS
-    while not answers(client):
-        if monotonic() > deadline:
-            raise Failed(
-                f"hostboxd did not answer at {URL}; try journalctl -u hostboxd"
-            )
-        sleep(POLL_SECONDS)
+def wait_for_hostboxd(
+    url: str = URL, hint: str = "try journalctl -u hostboxd", seconds=READY_SECONDS
+) -> None:
+    client, deadline = Client(url, None), monotonic() + seconds
+    while (left := deadline - monotonic()) > 0:
+        try:
+            client.request("GET", "/healthz", budget=0, timeout=left)
+            return
+        except HostboxError:
+            sleep(max(0, min(POLL_SECONDS, deadline - monotonic())))
+    raise Failed(f"hostboxd did not answer at {url}; {hint}")
 
 
 def exposed(config: Path) -> None:

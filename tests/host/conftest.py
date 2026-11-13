@@ -12,7 +12,8 @@ def machine(tmp_path):
 
 
 @pytest.fixture
-def box(machine):
+def box(machine, monkeypatch):
+    monkeypatch.setattr("hostbox.cli.parser.MAC", False)
     return Box(root=machine.root, run=machine, ready=lambda: None, gid=machine.gid)
 
 

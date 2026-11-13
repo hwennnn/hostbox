@@ -25,7 +25,8 @@ install)
     sudo env PATH="$PATH" HOME=/root HOSTBOX_KERNEL="$HOSTBOX_KERNEL" \
         HOSTBOX_AGENT="$HOSTBOX_AGENT" scripts/release.sh >out/release.log 2>&1 ||
         fail "the release failed: $(tail -n 5 out/release.log)"
-    sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz
+    # A Lima VM on a Mac is a guest of Apple's hypervisor, where the installer picks Docker.
+    sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz --runtime firecracker
     ;;
 suite)
     shift

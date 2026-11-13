@@ -175,6 +175,7 @@ class Reconciler:
             ready = [i.instance_id for i in guests if i.phase == "ready"]
             await asyncio.gather(*map(self._renew, ready))
             self._removed.clear()
+            looked = self._now()
             seen = await self._look()
             self.violations = seen.violations()
             destroyed = await self._destroy_orphans(seen)
@@ -184,7 +185,7 @@ class Reconciler:
                 self._converger.admit()
             repairs += await self._drop_stray_images(seen)
             await self.sweep_snapshots()
-            await self._measure(seen, measure)
+            await self._measure(seen, measure, looked)
             orphans = seen.orphans()
             self._log_once(orphans, seen.listed.foreign)
             counts = {kind: len(names) for kind, names in orphans.items()}
@@ -218,7 +219,8 @@ class Reconciler:
                 with self._store.transaction() as tx:
                     tx.drop_snapshot(id)
 
-    async def _measure(self, seen: _Tick, asked: bool) -> None:
+    async def _measure(self, seen: _Tick, asked: bool, looked: datetime) -> None:
+        """Snapshot sizes are the tick's listing, so the measurement began then."""
         now = self._now()
         if not asked and self.measured_at and now < self.measured_at + MEASURE_EVERY:
             return
@@ -227,7 +229,7 @@ class Reconciler:
         except base.RuntimeUnavailable as why:
             logging.warning("cannot measure the disks: %s", why)
             return
-        self.measured_at = now
+        self.measured_at = looked
         sizes = {s.snapshot_id: s.size_bytes for s in seen.listed.snapshots}
         self.disk_use = {k: v for k, v in use.items() if k not in self._removed}
         self.snapshot_use = {k: v for k, v in sizes.items() if k not in self._removed}

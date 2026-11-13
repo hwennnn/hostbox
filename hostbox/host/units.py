@@ -11,6 +11,21 @@ JAIL_CONTROLLERS = (
     'ExecStartPre=/bin/sh -c \'echo "+memory +pids +cpu" > '
     "/sys/fs/cgroup/hostbox.slice/cgroup.subtree_control'\n"
 )
+CAPS = ("CAP_DAC_OVERRIDE", "CAP_FOWNER")
+JAILER_CAPS = (
+    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_NET_ADMIN", "CAP_SETGID", "CAP_SETPCAP",
+    "CAP_SETUID", "CAP_SYS_ADMIN", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE",
+)  # fmt: skip
+SHARED_KERNEL = """\
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+"""
+JAILER = """\
+RestrictNamespaces=mnt net pid
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/net/tun rw
+"""
 
 SERVICE = """\
 [Unit]
@@ -23,7 +38,7 @@ RequiresMountsFor=/var/lib/hostbox
 Environment=HOSTBOX_CONFIG_DIR=/etc/hostbox
 Environment=HOSTBOX_DATA_DIR=/var/lib/hostbox
 Environment=HOSTBOX_RUN_DIR=/run/hostbox
-ExecStartPre=/usr/sbin/nft -f {firewall}
+ExecStartPre=+/usr/sbin/nft -f {firewall}
 {jail_controllers}ExecStart=/usr/local/bin/hostbox up
 KillMode=process
 Restart=on-failure
@@ -40,6 +55,14 @@ ProtectClock=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+CapabilityBoundingSet={caps}
+SystemCallFilter=@system-service{syscalls}
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+{runtime_sandbox}ProtectProc=invisible
+DevicePolicy=closed
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
 UMask=0077
 ReadWritePaths=/var/lib/hostbox {writable_run}
 
@@ -92,6 +115,10 @@ def render_units(
     pool: Pool, wall: VirtualMachine | SharedKernel, disk_limit: bool = False
 ) -> dict[str, str]:
     jailed = JAIL_CONTROLLERS if isinstance(wall, VirtualMachine) else ""
+    caps, syscalls = CAPS, " quotactl" if disk_limit else ""
+    caps += ("CAP_SYS_ADMIN",) if disk_limit else ()
+    if jailed:
+        caps, syscalls = CAPS + JAILER_CAPS, " @mount seccomp"
     run_directories = ("hostbox", "netns") if jailed else ("hostbox",)
     docker = f'cgroup_parent = "{GUEST_SLICE}"\n'
     docker += f'disk_pool = "{DISK_POOL}"\n' if disk_limit else ""
@@ -103,6 +130,8 @@ def render_units(
             firewall=FIREWALL_PATH, jail_controllers=jailed,
             run_directories=" ".join(run_directories),
             writable_run=" ".join(f"/run/{name}" for name in run_directories),
+            caps=" ".join(caps), syscalls=syscalls,
+            runtime_sandbox=JAILER if jailed else SHARED_KERNEL,
         ),  # fmt: skip
         "/etc/systemd/system/hostbox.slice": SLICE.format(
             memory_max_mib=pool.slice_memory_max_mib,

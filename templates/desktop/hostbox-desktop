@@ -1,0 +1,38 @@
+#!/bin/bash
+# Starts the screen as the desktop user: Xvnc on a Unix socket only, the window
+# manager, and Chromium. hostboxd runs it as desktop; nothing starts it at boot.
+set -eu
+width=${1:-1280} height=${2:-800} page=${3:-about:blank}
+run=/run/hostbox-desktop home=/data/desktop x11=/tmp/.X11-unix
+say() { echo "hostbox-desktop: $*" >&2; }
+[ "$(id -un)" = desktop ] || { say "run it as the desktop user"; exit 2; }
+umask 077
+[ ! -e /tmp/.X0-lock ] || { say "display :0 is taken: $(ls -l /tmp/.X0-lock)"; exit 3; }
+mkdir -p "$x11" "$home/chromium"
+for dir in "$run" "$home" "$x11"; do
+    [ "$(stat -c %U:%a "$dir")" = desktop:700 ] || { say "$dir is not desktop's alone"; exit 3; }
+done
+rm -f "$run/vnc.sock" "$x11/X0"
+export HOME=$home DISPLAY=:0 XAUTHORITY=$home/Xauthority
+: >"$XAUTHORITY"
+# The cookie goes through stdin: every user can read a process's arguments.
+echo "add :0 . $(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')" | xauth -q source -
+setsid Xvnc :0 -auth "$XAUTHORITY" -geometry "${width}x$height" -depth 24 \
+    -rfbunixpath "$run/vnc.sock" -rfbunixmode 0600 -rfbport -1 -SecurityTypes None \
+    -nolisten tcp -nolisten local -desktop hostbox </dev/null >"$home/xvnc.log" 2>&1 &
+for _ in $(seq 100); do
+    [ -S "$run/vnc.sock" ] && xdotool getdisplaygeometry >/dev/null 2>&1 && break
+    sleep 0.1
+done
+xdotool getdisplaygeometry >/dev/null || { say "Xvnc did not start: $(tail -3 "$home/xvnc.log")"; exit 1; }
+# Xvnc makes its socket folder 1777 and the socket 0777: until these two lines,
+# only the cookie keeps agent out. The socket's own mode also stops a descriptor
+# taken in that window.
+chmod 0600 "$x11/X0"
+chmod 0700 "$x11"
+setsid openbox </dev/null >"$home/openbox.log" 2>&1 &
+# --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
+# helper, and a machine allows neither (docs/spec/desktop.md).
+setsid chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
+    --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
+    --start-maximized -- "$page" </dev/null >"$home/chromium.log" 2>&1 &

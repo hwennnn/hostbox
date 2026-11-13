@@ -19,7 +19,7 @@ from hostbox.domain.capabilities import Capabilities
 from hostbox.engine.converger import network
 from hostbox.host.own import TOKEN_FORM
 from hostbox.host.plan import SharedKernel, VirtualMachine, isolation
-from hostbox.host.probe import PORT, command
+from hostbox.host.probe import PORT, command, in_apple_vm
 from hostbox.lock import claim, hold, holder
 from hostbox.mcp.server import remote
 from hostbox.runtime.base import ProxyOnly, Runtime, RuntimeUnavailable
@@ -118,7 +118,8 @@ def started_runtime(
             raise CannotStart(f"cannot run Firecracker: {why.reason}") from why
         virt = command(("systemd-detect-virt", "--vm")).strip()
         version = command((str(runtime.firecracker), "--version")).split("\n")[0]
-        wall = isolation(VirtualMachine(), nested=virt not in ("", "none"))
+        nested = virt not in ("", "none")
+        wall = isolation(VirtualMachine(), nested, apple_vm=in_apple_vm())
         return runtime, {"runtime_version": version, **wall}
     pool = DiskPool(Path(config["disk_pool"])) if "disk_pool" in config else None
     parent = config.get("cgroup_parent")

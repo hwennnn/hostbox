@@ -29,6 +29,15 @@ machine's kernel is still inside that virtual machine. To reach this host
 or another machine it needs a bug in KVM or in Firecracker."""
 
 NESTED_LINE = "This host is a virtual machine. Guests run nested: same wall, slower."
+APPLE_WHY = "Apple's hypervisor stops this virtual machine at its 60th microVM"
+APPLE_FIX = (
+    "use a Linux host with KVM, a VPS or a server, since no setting on the Mac "
+    "changes it"
+)
+SIXTY_LINE = (
+    "This host stops every machine at its 60th microVM start since the virtual "
+    "machine's boot."
+)
 
 SHARED_KERNEL_STATEMENT = """\
 Isolation: shared kernel.
@@ -102,10 +111,13 @@ def pick_runtime(
     virt: str = "none",
     override: str | None = None,
     require_vm: bool = False,
+    apple_vm: bool = False,
 ) -> VirtualMachine | SharedKernel:
     failed = kvm_failed or (None if test_vm_booted else VmCheck.TEST_VM)
     if override == "docker":
         wall = SharedKernel("--runtime docker was given", "leave out --runtime docker")
+    elif apple_vm and not kvm_failed and override != "firecracker":
+        wall = SharedKernel(APPLE_WHY, APPLE_FIX)
     elif failed is None:
         wall = VirtualMachine()
     else:
@@ -185,19 +197,30 @@ def saved_pool(pool: dict, limits: dict) -> Pool:
 
 
 def isolation_statement(
-    wall: VirtualMachine | SharedKernel, nested: bool, disk_limit: bool = False
+    wall: VirtualMachine | SharedKernel,
+    nested: bool,
+    disk_limit: bool = False,
+    apple_vm: bool = False,
 ) -> str:
     if isinstance(wall, SharedKernel):
         limits = LIMITS[disk_limit]
         return SHARED_KERNEL_STATEMENT.format(limits=limits, **vars(wall))
-    return f"{VM_STATEMENT}\n{NESTED_LINE}" if nested else VM_STATEMENT
+    lines = [VM_STATEMENT]
+    if nested:
+        lines.append(NESTED_LINE)
+    if apple_vm:
+        lines.append(SIXTY_LINE)
+    return "\n".join(lines)
 
 
 def isolation(
-    wall: VirtualMachine | SharedKernel, nested: bool, disk_limit: bool = False
+    wall: VirtualMachine | SharedKernel,
+    nested: bool,
+    disk_limit: bool = False,
+    apple_vm: bool = False,
 ) -> dict[str, object]:
     return {
         "boundary": wall.boundary,
         "nested": nested,
-        "statement": isolation_statement(wall, nested, disk_limit),
+        "statement": isolation_statement(wall, nested, disk_limit, apple_vm),
     }

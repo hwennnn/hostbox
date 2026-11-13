@@ -22,11 +22,14 @@ if refusal := os.environ.get("FAKE_SSH_REFUSES"):
     sys.exit(print(refusal, file=sys.stderr) or 255)
 if "-N" not in argv:
     url, home = os.environ["FAKE_SSH_URL"], os.environ["FAKE_SSH_HOME"]
-    there = {"HOME": home, "HOSTBOX_URL": url}
+    path = f"{os.environ['FAKE_SSH_BIN']}:/usr/bin:/bin"
+    there = {"HOME": home, "HOSTBOX_URL": url, "PATH": path}
     print("Welcome to the host")
-    pair = [sys.executable, "-m", "hostbox", "pair"]
-    done = subprocess.run(pair, env=there, capture_output=True, text=True)
+    # Like sshd: the words after the destination are joined and given to a shell.
+    shell = ["/bin/sh", "-c", " ".join(argv[1:])]
+    done = subprocess.run(shell, env=there, capture_output=True, text=True)
     sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
     sys.exit(done.returncode)
 
 

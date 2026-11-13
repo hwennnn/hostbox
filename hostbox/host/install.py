@@ -7,7 +7,7 @@ import tomllib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hostbox.host import boot
@@ -144,9 +144,10 @@ def preflight(found: Report, existing: bool, force: bool) -> None:
 
 
 def wall_for(facts: HostFacts, options: Options, release: Release) -> Wall:
-    wanted = options.runtime, options.require_vm
-    if options.runtime == "docker" or facts.kvm_failed:
-        return pick_runtime(facts.kvm_failed, False, facts.virt, *wanted)
+    wanted, apple = (options.runtime, options.require_vm), facts.apple_vm
+    no_boot = options.runtime == "docker" or (apple and options.runtime is None)
+    if no_boot or facts.kvm_failed:
+        return pick_runtime(facts.kvm_failed, False, facts.virt, *wanted, apple)
     if not release.vm:
         if options.require_vm or options.runtime == "firecracker":
             raise Refused(f"{NO_VM[0]}, so a virtual machine cannot be required")
@@ -154,7 +155,7 @@ def wall_for(facts: HostFacts, options: Options, release: Release) -> Wall:
     why = boot.failure(release)
     if why:
         print(f"The test microVM failed: {why}.")
-    return pick_runtime(None, why is None, facts.virt, *wanted)
+    return pick_runtime(None, why is None, facts.virt, *wanted, apple)
 
 
 def kept_wall(box: Box, facts: HostFacts, release: Release, options: Options) -> Wall:
@@ -256,7 +257,8 @@ def rendered(
 
 
 def said(wall: Wall, facts: HostFacts) -> dict[str, object]:
-    return isolation(wall, facts.virt != "none", disk_limit=facts.quota_mount)
+    nested, disk_limit = facts.virt != "none", facts.quota_mount
+    return isolation(wall, nested, disk_limit, facts.apple_vm)
 
 
 def saved_config(box: Box) -> dict:
@@ -362,6 +364,7 @@ def install(
     apply(box, changed, pool)
     url = f"https://{names[0]}" if names else None
     statement = said(wall, facts)["statement"]
+    facts = replace(facts, runtime=saved_config(box).get("runtime", ""))
     return Done(install_id, statement, url, tuple(changed), facts)
 
 

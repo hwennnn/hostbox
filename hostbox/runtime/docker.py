@@ -136,7 +136,7 @@ def create_body(
                 "EndpointsConfig": {name: {"IPAMConfig": {"IPv4Address": guest}}}
             },
         }
-    init = uid + USERS["init"]
+    init, desktop = uid + USERS["init"], uid + USERS["desktop"]
     parent = {"CgroupParent": cgroup_parent} if cgroup_parent else {}
     limits = io_limits(device) if device else {}
     return {
@@ -158,6 +158,8 @@ def create_body(
                 "/tmp": "rw,exec,nosuid,nodev,size=256m,nr_inodes=65536",
                 "/run": "rw,nosuid,nodev,noexec,size=16m,nr_inodes=4096,"
                 f"uid={init},gid={init},mode=0755",
+                "/run/hostbox-desktop": "rw,nosuid,nodev,noexec,size=1m,nr_inodes=64,"
+                f"uid={desktop},gid={desktop},mode=0700",
                 "/dev/shm": "rw,nosuid,nodev,noexec,size=64m,nr_inodes=4096",
             },
             "Mounts": [{"Type": "volume", "Source": disk, "Target": "/data"}],

@@ -114,13 +114,18 @@ def names(authority: str, host: str, port: int) -> bool:
         found[2] is None or int(found[2]) == port)  # fmt: skip
 
 
+def misaimed(text: str, host: str, secrets) -> bool:
+    """Whether text holds the placeholder of a secret that does not name host."""
+    return any(s.placeholder in text and host not in s.hosts for s in secrets)
+
+
 def rewritten(head: bytes, host: str, port: int, secrets):
     """The head with each placeholder swapped in its own header, whether one was,
     the length of the body that follows, and whether it is chunked. A head the
     proxy cannot vouch for raises ValueError, and so does one that a server
     could route anywhere but host and port: by its target or its Host."""
     text = head.decode("latin-1")
-    if any(s.placeholder in text and host not in s.hosts for s in secrets):
+    if misaimed(text, host, secrets):
         raise ValueError("a placeholder for another host")
     request, *lines = text.removesuffix("\r\n\r\n").split("\r\n")
     method, target, version = (request.split(" ") + ["", ""])[:3]
@@ -270,8 +275,8 @@ class Proxy:
         try:
             async with asyncio.timeout(TIMEOUT):
                 head = await reader.readuntil(b"\r\n\r\n")
-            line = head.split(b"\r\n")[0].decode("latin-1")
-            await self.tunnel(hosts, secrets, current, tally, line, reader, writer)
+            text = head.decode("latin-1")
+            await self.tunnel(hosts, secrets, current, tally, text, reader, writer)
         except (OSError, ValueError, EOFError, asyncio.LimitOverrunError):
             pass
         finally:
@@ -281,13 +286,17 @@ class Proxy:
                 del self.open_now[admits]
             writer.close()
 
-    async def tunnel(self, hosts, secrets, current, tally, line, reader, writer):
-        method, _, target = line.partition(" ")
+    async def tunnel(self, hosts, secrets, current, tally, head, reader, writer):
+        """The CONNECT head is the proxy's alone and goes no further: only bytes
+        after it reach the host."""
+        method, _, target = head.partition("\r\n")[0].partition(" ")
         target = target.partition(" ")[0]
         name, _, port = target.rpartition(":")
         plain = urlsplit(target).hostname or ""
         host = hostname(name if method == "CONNECT" else plain)
         if method != "CONNECT" or literal(host) or host not in hosts or not current():
+            return await self.refuse(writer, tally)
+        if misaimed(head, host, secrets):
             return await self.refuse(writer, tally)
         addresses = []
         with suppress(OSError):

@@ -1,4 +1,5 @@
 import re
+import sys
 from argparse import ArgumentParser, ArgumentTypeError
 from importlib.metadata import version
 from pathlib import Path
@@ -13,6 +14,7 @@ from hostbox.cli import (
     guest,
     host,
     jobs,
+    mac,
     port,
     secrets,
     service,
@@ -22,6 +24,7 @@ from hostbox.cli import (
 from hostbox.cli.terminal import inert
 from hostbox.mcp import server as mcp
 
+MAC = sys.platform == "darwin"
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
@@ -144,7 +147,8 @@ def add_host(add, plain: ArgumentParser) -> None:
         verb.set_defaults(run=run)
         return verb
 
-    setup = action("install", host.install, "make this machine a host, or repair it")
+    installs = mac.install if MAC else host.install
+    setup = action("install", installs, "make this machine a host, or repair it")
     released(setup, required=True)
     setup.add_argument("--force", action="store_true", help="on an untested system")
     setup.add_argument("--adopt", action="store_true", help="take over found data")

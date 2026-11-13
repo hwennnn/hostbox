@@ -1,6 +1,6 @@
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -182,3 +182,23 @@ def test_the_pool_says_when_the_disk_was_measured_and_a_reap_measures_now(served
     disk = client.get("/v1/pool").json()["disk"]
     assert disk["usedGiB"] == 2.0
     assert datetime.fromisoformat(disk["measuredAt"]) >= asked
+
+
+def test_the_measurement_began_before_the_snapshots_it_counts_were_listed(served):
+    """usedGiB adds the snapshots the tick listed, so a snapshot sealed after that
+    listing is not in it, and measuredAt must not be later than the listing."""
+    client, runtime = served
+    reconciler = client.app.state.reconciler
+    ticks = iter(range(1, 1000))
+    reconciler._now = lambda: (
+        datetime(2026, 11, 6, tzinfo=UTC) + timedelta(seconds=next(ticks))
+    )
+    listed, list_snapshots = [], runtime.list_snapshots
+
+    async def listing():
+        listed.append(reconciler._now())
+        return await list_snapshots()
+
+    runtime.list_snapshots = listing
+    assert client.post("/v1/admin/reap").status_code == 200
+    assert reconciler.measured_at < listed[-1]

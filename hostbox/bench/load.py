@@ -1,8 +1,11 @@
 """`make load-<name>`: the load tests of docs/spec/ops.md, on bench's plumbing."""
 
+import asyncio
 import json
 import os
+import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from copy import copy
@@ -11,14 +14,22 @@ from datetime import UTC, datetime
 from functools import partial
 from math import inf
 from pathlib import Path
+from threading import Thread
 from time import monotonic, sleep
+from urllib.parse import quote
 
 from hostbox.bench import slo
 from hostbox.bench.report import percentiles
-from hostbox.bench.run import commit, host_facts, own_hostboxd
+from hostbox.bench.run import CannotMeasure, commit, host_facts, listening, own_hostboxd
 from hostbox.bench.scenarios import FAILED, one_create, sample
 from hostbox.bench.sides import Hostbox, runtime_view
-from hostbox.client.client import Client
+from hostbox.client.client import Client, HostboxError
+from hostbox.dirs import NAMES
+from hostbox.domain.types import TRANSITIONAL_STATES
+from hostbox.lock import holder
+from hostbox.runtime.docker import INSTALL, INSTANCE
+from hostbox.runtime.docker_socket import Engine
+from hostbox.runtime.fake import TRAP_TERM, FakeRuntime
 
 ROUND_SECONDS = 120
 DISK_SECONDS = 330
@@ -44,6 +55,40 @@ class Mine:
 
     def __getattr__(self, name: str):
         return getattr(self.client, name)
+
+
+class Daemon:
+    """The run's own hostboxd. `kill` sends SIGKILL to the process id its pid file
+    names, and `start` runs it again on the same data folder and port."""
+
+    def __init__(self, kind: str, home: Path, url: str) -> None:
+        self.kind, self.home, self.process = kind, home, None
+        self.port = url.rsplit(":", 1)[1]
+
+    def kill(self) -> None:
+        if self.process is None:
+            if not (pid := holder(self.home / "hostboxd.pid")):
+                raise CannotMeasure("the run's hostboxd died before its kill")
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        else:
+            self.process.kill()
+            self.process.wait(30)
+
+    def start(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOSTBOX_")}
+        env |= dict.fromkeys(NAMES, str(self.home)) | {"HOSTBOX_PORT": self.port}
+        with (self.home / "out.log").open("a") as log:
+            argv = [sys.executable, "-m", "hostbox", "up", "--runtime", self.kind]
+            self.process = subprocess.Popen(
+                argv, cwd=slo.HERE, env=env, stdout=log, stderr=log
+            )
+        listening(self.process, self.home)
+
+    def stop(self) -> None:
+        if self.process:
+            self.process.terminate()
+            self.process.wait(30)
 
 
 class Run(Hostbox):
@@ -318,7 +363,187 @@ def gone(side: Hostbox, machine: dict):
     return sample(side, lambda _: side.delete(machine))
 
 
-SCENARIOS = {"spike": spike, "churn": churn, "queue": queue}
+def in_flight(client: Client) -> dict[str, int]:
+    """The run's active operations by type and phase: what a kill now cuts."""
+    ops = [o for s in ("queued", "running") for o in client.operations(state=s)]
+    mine = [f"{o['type']} {o['phase']}" for o in ops if o["machineId"] in client.made]
+    return dict(Counter(mine))
+
+
+def converged(client: Client, side: Hostbox, began: float, waits=True) -> float | None:
+    """Once slots equal instances and no operation of the run is active, but, if it
+    `waits`, a create waiting for a slot while every slot is held."""
+    allowed = {"create waiting_for_slot"} if waits else set()
+    while monotonic() < began + ROUND_SECONDS:
+        ops, pool = in_flight(client), client.pool()
+        listed = len(asyncio.run(side.views()().list_instances()))
+        held, full = pool["slots"]["held"], pool["slots"]["maxInstances"]
+        if set(ops) <= allowed and (held >= full or not ops) and held == listed:
+            return round((monotonic() - began) * 1000, 3)
+        sleep(0.05)
+    return None
+
+
+def known(client: Client, id: str) -> dict:
+    try:
+        return client.machine(id)
+    except HostboxError as why:
+        if why.code != "not_found":
+            raise
+        return {"state": None}
+
+
+def ended(client: Client, ids: set[str], failed: dict, last=False) -> None:
+    """Keeps each machine that has come to rest other than `running`, or at the
+    last reading has not come to `running`, before anything deletes it."""
+    for id in sorted(ids - failed.keys()):
+        machine = known(client, id)
+        if machine["state"] != "running" and (
+            last or machine["state"] not in TRANSITIONAL_STATES
+        ):
+            failed[id] = machine
+
+
+def paid(client: Client, side: Hostbox, deleted: set, failed: dict) -> float | None:
+    """A create not yet running is owed: deleting a machine of the run seen running
+    frees a slot for it, and it must run before a later round deletes it."""
+    began, ids = monotonic(), sorted(client.made - deleted - failed.keys())
+    owed = {id for id in ids if known(client, id)["state"] != "running"}
+    for id in [id for id in ids if id not in owed][: len(owed)]:
+        client.delete(id, id)
+        deleted.add(id)
+    while monotonic() < began + ROUND_SECONDS and any(
+        known(client, id)["state"] in TRANSITIONAL_STATES for id in owed
+    ):
+        sleep(0.05)
+    ended(client, owed, failed, last=True)
+    return converged(client, side, began, waits=False)
+
+
+def kill_api(client: Client, side: Hostbox, kills=3, count=None):
+    """Each round sends one create more than the pool's slots, deletes the last
+    round's machines, and kills hostboxd while that is in flight. A create still
+    waits for a slot then, and is paid a slot once hostboxd converges."""
+    extra = {"templateId": side.template} if side.template else {}
+    count = count or client.host()["pool"]["maxInstances"] + 1
+    deleted, taken, failed = set(), [], {}
+    for k in range(kills):
+        left = sorted(client.made - deleted)
+        for i in range(count):
+            client.create({"name": f"{side.prefix}-{k}-{i}"} | extra)
+        for id in left:
+            client.delete(id, id)
+            deleted.add(id)
+        cut = in_flight(client)
+        side.daemon.kill()
+        began = monotonic()
+        side.daemon.start()
+        took = converged(client, side, began)
+        ended(client, client.made - deleted, failed)
+        owed = paid(client, side, deleted, failed)
+        whole = None if None in (took, owed) else round((monotonic() - began) * 1000, 3)
+        taken.append({"inFlight": cut, "convergedMs": took, "paidMs": owed,
+                      "idleMs": whole})  # fmt: skip
+    unexplained = sorted(
+        {id for id in deleted if known(client, id)["state"] != "deleted"}
+        | {id for id, m in failed.items() if not (m.get("lastError") or {}).get("code")}
+    )
+    times = [k["idleMs"] for k in taken]
+    idle = [n for n, k in enumerate(taken, 1) if not k["inFlight"]]
+    if None in times:
+        said = f"{times.count(None)} kills did not converge in {ROUND_SECONDS} s"
+        client.unproven["converge_ms"] = said
+    elif idle:
+        client.unproven["converge_ms"] = f"kill {idle[0]} found no operation in flight"
+    elif not times:
+        client.unproven["converge_ms"] = "the run made no kill"
+    return {
+        "converge_ms": None if None in times or idle or not times else max(times),
+        "unconverged": sum((k["convergedMs"], k["paidMs"]).count(None) for k in taken),
+        "unexplained": len(unexplained), "errors": len(failed),
+    }, {"kills": taken, "unexplained": unexplained,
+        "failed": sorted(failed)}  # fmt: skip
+
+
+def started(client: Client, machine: str) -> bool:
+    began = monotonic()
+    while monotonic() < began + ROUND_SECONDS:
+        if not client.exec(machine, {"argv": ["cat", "/data/armed"]})["exitCode"]:
+            return True
+        sleep(0.05)
+    return False
+
+
+def lose_instances(client: Client, side: Hostbox, count=4):
+    """Kills every instance of the run's machines while an exec it saw start runs."""
+    extra = {"templateId": side.template} if side.template else {}
+    made = [side.settled(client.create({"name": f"{side.prefix}-{i}"} | extra))
+            for i in range(count)]  # fmt: skip
+    up, said = {m["id"] for m in made if m["state"] == "running"}, {}
+
+    def hold() -> None:
+        try:
+            got = client.exec(min(up), {"argv": ["bash", "-c", TRAP_TERM]})
+            said["exec"] = f"exit {got['exitCode']}"
+        except Exception as why:
+            said["exec"] = f"{type(why).__name__}: {why}"
+
+    (held := Thread(target=hold, daemon=True)).start() if up else None
+    ran = up and started(client, min(up))
+    if said:
+        early = f"ended before the kill: {said['exec']}"
+    else:
+        early = None if ran or not up else f"it did not start in {ROUND_SECONDS} s"
+    listed = asyncio.run(side.views()().list_instances())
+    if said and not early:  # it ended while the runtime was listed
+        early = f"ended before the kill: {said['exec']}"
+    began = monotonic()
+    side.lose([i.instance_id for i in listed if i.machine_id in up])
+    taken = {}
+    while len(taken) < len(up) and monotonic() < began + ROUND_SECONDS:
+        for m in client.machines():
+            code = (m.get("lastError") or {}).get("code")
+            if m["id"] in up and m["state"] == "stopped" and code == "instance_lost":
+                taken.setdefault(m["id"], round((monotonic() - began) * 1000, 3))
+        sleep(0.05)
+    if lost := len(up) - len(taken):
+        why = f"{lost} of {len(up)} not stopped with instance_lost in {ROUND_SECONDS} s"
+        client.unproven["instance_lost_ms"] = why
+    held.join(5) if up else None
+    exec = f"running at the kill, then {said.get('exec', 'still running')}"
+    if early or not up:
+        exec = f"not exercised: {early or 'no machine ran'}"
+    return {
+        "instance_lost_ms": None if lost or not up else max(taken.values()),
+        "unexplained": lost, "errors": count - len(up),
+    }, {"machines": taken, "exec": exec}  # fmt: skip
+
+
+async def docker_kill(install_id: str, instances: list[str]) -> None:
+    """`docker kill`, of this install's containers of these instances alone."""
+    engine = Engine()
+    for instance in instances:
+        labels = [f"{INSTALL}={install_id}", f"{INSTANCE}={instance}"]
+        query = quote(json.dumps({"label": labels}))
+        _, found = await engine.request("GET", f"/containers/json?filters={query}")
+        for container in found:
+            await engine.request("POST", f"/containers/{container['Id']}/kill")
+
+
+def lose(daemon, install_id: str, instances: list[str]) -> None:
+    """The fake's instances live in hostboxd, so it goes down while they are lost."""
+    if daemon.kind == "docker":
+        return asyncio.run(docker_kill(install_id, instances))
+    daemon.kill()
+    fake = FakeRuntime(None, install_id, state_dir=daemon.home / "fake")
+    for instance in instances:
+        fake.die(instance)
+    fake._save()
+    daemon.start()
+
+
+SCENARIOS = {"spike": spike, "churn": churn, "queue": queue, "kill-api": kill_api}
+SCENARIOS["lose-instances"] = lose_instances
 
 
 def counted(pool: dict) -> tuple[int, int]:
@@ -329,21 +554,26 @@ def counted(pool: dict) -> tuple[int, int]:
 def measure(name: str, settings: dict) -> dict:
     with ExitStack() as stack:
         if os.environ.get("HOSTBOX_URL"):
-            client, views = Mine(Client.from_env()), lambda: None
+            if name in ("kill-api", "lose-instances"):
+                sys.exit(f"load: {name} kills what it starts; unset HOSTBOX_URL")
+            client, views, daemon = Mine(Client.from_env()), lambda: None, None
             side = Remote(client, views)
             host = {"remote": True, "version": client.healthz()["version"]}
         else:
             kind = os.environ.get("HOSTBOX_LOAD_RUNTIME", "fake")
             hostboxd, data = stack.enter_context(own_hostboxd(kind))
-            client = Mine(hostboxd)
-            views = partial(runtime_view, kind, client.host()["installId"], data)
+            daemon, client = Daemon(kind, data, hostboxd.url), Mine(hostboxd)
+            stack.callback(daemon.stop)
+            install = client.host()["installId"]
+            views = partial(runtime_view, kind, install, data)
             side, host = Run(client, views()), host_facts()
-        side.views = views
+            side.lose = partial(lose, daemon, install)
+        side.views, side.daemon = views, daemon
         stack.callback(side.sweep)
         about, before = client.host(), counted(client.pool())
         try:
             values, samples = SCENARIOS[name](client, side, **settings)
-        except FAILED as why:
+        except (*FAILED, CannotMeasure) as why:
             values, samples = {"errors": 1}, client.stop(why) or []
         try:
             client.reap()

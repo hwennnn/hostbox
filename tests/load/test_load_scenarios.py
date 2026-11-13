@@ -13,11 +13,15 @@ QUICK = {
     "spike": ["count=3", "seconds=0.3"],
     "churn": ["minutes=0.05"],
     "queue": ["count=10", "interactive=3"],
+    "kill-api": ["kills=2"],
+    "lose-instances": ["count=2"],
 }
 PROVEN = {
     "spike": ["queue_wait_p95_ms"],
     "churn": ["disk_growth_gib"],
     "queue": ["interactive_passed", "batch_out_of_order"],
+    "kill-api": ["converge_ms"],
+    "lose-instances": ["instance_lost_ms"],
 }
 
 
@@ -40,6 +44,8 @@ def test_make_load_writes_one_run_and_says_a_verdict_per_target(tmp_path, name):
     said = [x for x in done.stdout.splitlines() if x.startswith(f"load: {name} ")]
     assert sorted(x.split()[2] for x in said) == sorted(values)
     assert done.returncode == (1 if any(x.endswith(" fail") for x in said) else 0)
+    if name == "lose-instances":
+        assert run["samples"]["exec"].startswith("running at the kill, then ")
 
 
 def test_a_run_is_judged_only_against_promoted_runs(monkeypatch, tmp_path):

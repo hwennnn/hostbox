@@ -70,7 +70,7 @@ def create_app(
     app.state.converger, app.state.reaper = converger, reaper
     app.state.reconciler, app.state.metrics = reconciler, converger.metrics
     app.state.sampler = sampler
-    app.state.host = host
+    app.state.host, app.state.now = host, now
     app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
     app.state.pairing, app.state.token = Pairing(), token
     app.state.token_file, app.state.token_seen = token_file, None

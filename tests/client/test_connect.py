@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -47,6 +48,13 @@ def ssh(remote, tmp_path_factory, monkeypatch):
     wrapper.write_text(f'#!/bin/sh\nexec {sys.executable} {FAKE_SSH} "$@"\n')
     wrapper.chmod(0o755)
     log = folder / "ssh.log"
+    there = tmp_path_factory.mktemp("host-bin")
+    (there / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    hostbox = f'#!/bin/sh\nexec {sys.executable} -m hostbox "$@"\n'
+    (there / "hostbox").write_text(hostbox)
+    for each in there.iterdir():
+        each.chmod(0o755)
+    monkeypatch.setenv("FAKE_SSH_BIN", str(there))
     monkeypatch.setenv("PATH", str(folder))
     monkeypatch.setenv("FAKE_SSH_LOG", str(log))
     monkeypatch.setenv("FAKE_SSH_URL", remote.url)
@@ -565,3 +573,71 @@ def test_two_connects_at_once_keep_both_hosts(home, monkeypatch):
     assert sorted(load(entry.stem)["install_id"] for entry in saved) == [
         "aaaaaaaa", "bbbbbbbb",
     ]  # fmt: skip
+
+
+VALUE = re.compile(r"hba_[A-Za-z0-9_-]{43}")
+
+
+def at_mcp(remote, value):
+    sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    bearer = {"Authorization": f"Bearer {value}"}
+    return httpx.post(f"{remote.url}/mcp", headers=bearer, json=sent).status_code
+
+
+def test_token_create_ls_and_revoke_run_on_the_host_over_ssh(owner, remote, ssh):
+    assert owner("connect", "ssh://user@host", "--name", "devbox").returncode == 0
+    made = owner("token", "create", "laptop", "--host", "devbox")
+    assert made.returncode == 0, made.stderr
+    (value,) = VALUE.findall(made.stdout + made.stderr)
+    assert made.stdout.startswith("Token laptop, scope own, 4 machines, expires ")
+    assert json.loads(made.stdout[made.stdout.index("{") :]) == {
+        "command": "hostbox", "args": ["mcp", "--host", "devbox"],
+        "env": {"HOSTBOX_TOKEN": value},
+    }  # fmt: skip
+    assert at_mcp(remote, value) == 200
+    asked = ran(ssh)[-1]["argv"]
+    assert asked[:6] == ["user@host", "sudo", "hostbox", "token", "create", "--json"]
+    assert asked[-2:] == ["--", "laptop"]
+    assert value not in ssh.read_text()
+    flags = ("--all", "--expires", "30d", "--host", "devbox", "--json")
+    wide = json.loads(owner("token", "create", "wide", *flags).stdout)
+    assert (wide["scope"], bool(VALUE.fullmatch(wide["token"]))) == ("all", True)
+    listed = owner("token", "ls", "--host", "devbox")
+    assert listed.returncode == 0, listed.stderr
+    assert listed.stdout.splitlines()[0].split()[:2] == ["NAME", "SCOPE"]
+    assert "laptop" in listed.stdout and "hba_" not in listed.stdout
+    ended = owner("token", "revoke", "laptop", "--host", "devbox")
+    assert (ended.returncode, ended.stdout) == (0, "laptop revoked\n"), ended.stderr
+    assert at_mcp(remote, value) == 401
+    rows = json.loads(owner("token", "ls", "--host", "devbox", "--json").stdout)
+    assert [x["name"] for x in rows["tokens"] if x["revokedAt"]] == ["laptop"]
+
+
+def test_a_hostile_token_name_reaches_the_host_as_one_word(owner, ssh, tmp_path):
+    assert owner("connect", "ssh://user@host", "--name", "devbox").returncode == 0
+    name = f"it's a; touch {tmp_path}/pwned"
+    made = owner("token", "create", "--host", "devbox", "--", name)
+    assert not (tmp_path / "pwned").exists()
+    asked = ran(ssh)[-1]["argv"]
+    assert shlex.split(" ".join(asked[1:]))[-1] == name
+    assert (made.returncode, "bad_request" in made.stderr) == (2, True), made.stderr
+
+
+def test_a_tailnet_host_says_to_make_the_token_on_the_host(owner, ssh, monkeypatch):
+    monkeypatch.setenv("HOME", str(owner.home))
+    save("tail", "https://box.tail1234.ts.net", TOKEN, "i")
+    for verb in (["create", "laptop"], ["ls"], ["revoke", "laptop"]):
+        refused = owner("token", *verb, "--host", "tail")
+        assert refused.returncode == 2
+        assert f"sudo hostbox token {' '.join(verb)}" in refused.stderr
+        assert len(refused.stderr.strip().splitlines()) == 1
+    assert not ssh.exists()
+
+
+def test_a_failed_token_command_on_the_host_says_why(owner, ssh, monkeypatch):
+    assert owner("connect", "ssh://user@host", "--name", "devbox").returncode == 0
+    monkeypatch.setenv("FAKE_SSH_REFUSES", "sudo: a terminal is required")
+    refused = owner("token", "create", "laptop", "--host", "devbox")
+    assert refused.returncode != 0
+    assert "sudo: a terminal is required" in refused.stderr
+    assert "sudo hostbox token create laptop" in refused.stderr

@@ -7,9 +7,11 @@ from dataclasses import replace
 import pytest
 from install_fakes import FACTS, tree, vm_release_at
 
+from hostbox.cli.host import noted
 from hostbox.host import boot
 from hostbox.host import install as host
 from hostbox.host.box import Failed
+from hostbox.host.checks import report
 from hostbox.host.install import Options
 from hostbox.host.plan import Refused
 from hostbox.host.release import sha256
@@ -229,3 +231,45 @@ def test_the_boot_check_shows_what_firecracker_printed_when_it_does_not_answer(
     assert why == (
         "it did not answer one exec within 0.5 seconds / KVM object: busy"
     )
+
+
+APPLE = replace(BARE, virt="apple", apple_vm=True)
+SIXTY = "This host stops every machine at its 60th microVM start"
+
+
+def no_boot(release):
+    raise AssertionError("a test microVM counts toward the 60")
+
+
+def test_a_guest_of_apples_hypervisor_gets_docker_without_a_test_boot(
+    box, machine, vm_release, monkeypatch
+):
+    monkeypatch.setattr(boot, "failure", no_boot)
+    done = host.install(box, vm_release, APPLE)
+    assert config(machine)["runtime"] == "docker"
+    assert "Why not a virtual machine: Apple's hypervisor" in done.statement
+
+
+def test_require_vm_stops_in_apples_hypervisor(box, machine, vm_release, monkeypatch):
+    monkeypatch.setattr(boot, "failure", no_boot)
+    with pytest.raises(Refused, match="Apple's hypervisor stops this virtual machine"):
+        host.install(box, vm_release, APPLE, Options(require_vm=True))
+    assert tree(machine.root) == {}
+
+
+def test_firecracker_by_flag_there_says_it_stops_at_the_60th_and_stays(
+    box, machine, vm_release, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(boot, "failure", lambda release: None)
+    done = host.install(box, vm_release, APPLE, Options(runtime="firecracker"))
+    assert config(machine)["runtime"] == "firecracker"
+    assert SIXTY in done.statement
+    assert SIXTY in config(machine)["isolation"]["statement"]
+    noted(report(done.facts))
+    out = capsys.readouterr().out
+    assert SIXTY.lower() in out.lower() and "So Docker" not in out
+    newer = vm_release_at(tmp_path / "newer", version="0.2.0")
+    for release in (vm_release, newer):
+        done = host.install(box, release, replace(APPLE, quota_mount=True))
+        assert config(machine)["runtime"] == "firecracker"
+        assert SIXTY in done.statement

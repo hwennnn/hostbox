@@ -561,7 +561,7 @@ def touched(machine: t.Machine, now: datetime) -> t.Machine:
 async def hold_lease(request: Request, id: str) -> Response:
     lease_id = wire.lease_id(request.path_params["leaseId"])
     ttl = wire.Lease.parse(await request.body()).ttlSeconds
-    now = datetime.now(UTC)
+    now = request.app.state.now()  # the reaper's clock judges when a lease ends
     ends = now + timedelta(seconds=ttl)
     with acting(request.app.state.store.transaction()) as tx:
         machine = find(tx, id)
@@ -573,7 +573,7 @@ async def hold_lease(request: Request, id: str) -> Response:
         if not tx.hold_lease(lease, now, MOST_LEASES):
             said = f"a machine has at most {MOST_LEASES} leases"
             raise ApiError(Http.QUOTA_EXCEEDED, said)
-        tx.write_machine(touched(machine, now))
+        tx.write_machine(touched(machine, datetime.now(UTC)))
     return JSONResponse({"leaseId": lease_id, "expiresAt": wire.stamp(ends)})
 
 

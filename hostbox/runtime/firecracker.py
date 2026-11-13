@@ -432,13 +432,12 @@ class FirecrackerRuntime:
     @_declared
     async def list_templates(self) -> list[Template]:
         files = sorted(_sized(self.templates, "*-*.ext4"), key=lambda f: f[1].st_mtime)
-        newest = dict(path.stem.rsplit("-", 1) for path, _ in files)
         return [
             Template(
                 id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
                 desktop=False, min_mem_mib=MIN_MEM_MIB,
             )
-            for id, hexdigest in newest.items()
+            for id, hexdigest in (path.stem.rsplit("-", 1) for path, _ in files)
         ]  # fmt: skip
 
     def _rootfs(self, digest: str) -> Path:

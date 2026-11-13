@@ -8,6 +8,7 @@ from hypothesis import strategies as st
 
 from hostbox.host.plan import (
     MIN_DISK_FREE_GIB,
+    NESTED_LINE,
     Refused,
     VmCheck,
     pick_runtime,
@@ -170,3 +171,31 @@ def test_the_pool_line_says_what_each_number_counts():
     assert "4 machines at once" in said
     assert "24 vCPUs shared on 3 CPUs" in said
     assert "20 GiB for all disks and snapshots" in said
+
+
+def apple_words():
+    found = re.search(
+        r"`<the check that failed>` reads `(.*?)` and `<what to change>` reads `(.*?)`"
+        r".*?gains the line `(.*?)`",
+        HOSTS.split("### The isolation statement")[1], re.S,
+    )  # fmt: skip
+    return found.groups()
+
+
+def test_a_guest_of_apples_hypervisor_picks_docker_even_where_kvm_works():
+    why_not, to_change, _ = apple_words()
+    wall = pick_runtime(None, True, apple_vm=True)
+    assert (wall.why_not, wall.to_change) == (why_not, to_change)
+    assert pick_runtime(None, True, override="firecracker", apple_vm=True) == Vm()
+    with pytest.raises(Refused, match=re.escape(why_not)):
+        pick_runtime(None, True, require_vm=True, apple_vm=True)
+    failed = pick_runtime(VmCheck.DEVICE, False, apple_vm=True)
+    assert failed.why_not == VmCheck.DEVICE.value
+
+
+def test_firecracker_there_says_it_stops_at_the_60th_microvm():
+    plain, nested = fenced_after("On Firecracker:"), NESTED_LINE
+    line = apple_words()[2]
+    assert line.startswith("This host stops every machine at its 60th microVM start")
+    assert statement(Vm(), nested=True, apple_vm=True) == f"{plain}\n{nested}\n{line}"
+    assert line not in statement(Vm(), nested=True)

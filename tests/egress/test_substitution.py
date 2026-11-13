@@ -5,7 +5,7 @@ from contextlib import suppress
 import pytest
 
 from hostbox.egress import authority
-from hostbox.egress.proxy import Proxy
+from hostbox.egress.proxy import Proxy, Secret, misaimed
 
 LOOP, NO = "127.0.0.1", b"HTTP/1.1 403 Forbidden"
 LISTED, OTHER, SECOND = "api.example", "other.example", "second.example"
@@ -40,10 +40,15 @@ CHUNKED = (b"POST / HTTP/1.1\r\nHost: api.example\r\nTransfer-Encoding: chunked\
            b"5\r\nhello\r\n0\r\n\r\n")  # fmt: skip
 
 
-def run(pki, scenario):
+def run(pki, scenario, policy=(ENTRY,), dialed=None):
     """A proxy on loopback, where 127.0.0.1 stands in for a public address, and
     an upstream that answers each request with the head it received."""
     ours, theirs = pki
+    dialed = [] if dialed is None else dialed
+
+    async def connect(*where):
+        dialed.append(where)
+        return await asyncio.open_connection(*where)
 
     async def main():
         heard = []
@@ -70,15 +75,15 @@ def run(pki, scenario):
         async def resolve(host):
             return [LOOP]
 
-        proxy = Proxy(port, resolve, lambda ip: False, trust=trust)
-        proxy.set_policy([ENTRY], ours)
+        proxy = Proxy(port, resolve, lambda ip: False, connect, trust)
+        proxy.set_policy(list(policy), ours)
         server = await asyncio.start_server(proxy.handle, LOOP, 0)
 
-        async def ask(host, *requests, trusting=ours, name=None):
+        async def ask(host, *requests, trusting=ours, name=None, fields=""):
             """CONNECT, then TLS that trusts one authority, then each request."""
             where = server.sockets[0].getsockname()
             reader, writer = await asyncio.open_connection(*where)
-            writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\n\r\n".encode())
+            writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\n{fields}\r\n".encode())
             status = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")[0]
             answers = []
             try:
@@ -188,6 +193,117 @@ def test_a_request_the_proxy_cannot_vouch_for_is_refused_and_counted(pki, bad):
         assert (heard, counts(proxy)) == ([], {("m_a", "refused"): 1})
 
     run(pki, scenario)
+
+
+def test_a_placeholder_tunneled_to_a_listed_host_no_secret_names_is_unseen(pki):
+    """The proxy opens no TLS for a host no selected secret names, so a placeholder
+    inside that tunnel reaches the host whole, and the connection counts allowed."""
+    sent = [ask_for(f"Host: {SECOND}\r\nAuthorization: Bearer {KEY}\r\n"),
+            ask_for(f"Host: {SECOND}\r\nX-Api-Key: {OTHER_KEY}\r\n")]  # fmt: skip
+
+    async def scenario(proxy, ask, heard):
+        _, answers = await ask(SECOND, *sent, trusting=pki[1])
+        assert all(a.startswith(b"HTTP/1.1 200 OK") for a in answers), answers
+        assert heard == sent
+        assert counts(proxy) == {("m_a", "allowed"): 1}
+
+    run(pki, scenario)
+
+
+def test_a_placeholder_in_a_body_is_not_read(pki):
+    """The proxy checks a request's head alone, so another secret's placeholder in a
+    body reaches the host whole, where the same placeholder in a header is refused."""
+    body = OTHER_KEY.encode()
+    sent = CHUNKED.replace(b"5\r\nhello", b"%x\r\n" % len(body) + body)
+
+    async def scenario(proxy, ask, heard):
+        _, answers = await ask(LISTED, sent)
+        assert answers[0].startswith(b"HTTP/1.1 200 OK"), answers
+        assert len(heard) == 1 and body in heard[0] and REAL.encode() in heard[0]
+        assert counts(proxy) == {("m_a", "substituted"): 1}
+
+    run(pki, scenario)
+
+
+IN_CONNECT = {
+    "a host the secret does not name": (SECOND, f"Proxy-Authorization: {KEY}\r\n"),
+    "the other secret's host": (OTHER, f"Proxy-Authorization: Bearer {KEY}\r\n"),
+    "a second placeholder, for another host": (LISTED, f"X-A: {KEY}{OTHER_KEY}\r\n"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", IN_CONNECT)
+def test_a_placeholder_in_a_connect_head_for_another_host_is_refused(pki, case):
+    """No resolve, no dial, no leaf: the proxy refuses before anything goes out."""
+    host, fields = IN_CONNECT[case]
+    dialed = []
+
+    async def scenario(proxy, ask, heard):
+        status, _ = await ask(host, get(KEY), fields=fields)
+        assert status == NO
+        assert (heard, dialed, proxy.leaves) == ([], [], {})
+        assert counts(proxy) == {("m_a", "refused"): 1}
+        status, answers = await ask(host, ask_for(f"Host: {host}\r\n"),
+                                    trusting=pki[host == SECOND], fields="X-A: b\r\n")
+        assert status.endswith(b" 200 Connection established"), answers
+        assert answers[0].startswith(b"HTTP/1.1 200 OK"), answers
+
+    run(pki, scenario, dialed=dialed)
+
+
+def test_a_placeholder_in_a_connect_head_for_its_host_goes_nowhere(pki):
+    """The CONNECT head is the proxy's alone: neither the placeholder in it nor the
+    real value reaches the host, and only a request inside the TLS is swapped."""
+    plain = ask_for(f"Host: {LISTED}\r\n")
+
+    async def scenario(proxy, ask, heard):
+        fields = f"Proxy-Authorization: Bearer {KEY}\r\n"
+        _, answers = await ask(LISTED, plain, fields=fields)
+        assert answers[0].startswith(b"HTTP/1.1 200 OK"), answers
+        assert heard == [plain]
+        assert counts(proxy) == {("m_a", "allowed"): 1}
+
+    run(pki, scenario)
+
+
+def test_another_machines_placeholder_in_a_connect_head_is_not_matched(pki):
+    """A guest's refusals answer only for its own placeholders, so it cannot learn
+    whether a string is another machine's."""
+    theirs = dict(ENTRY, machine="m_b", local="10.201.0.2", peer="10.201.0.3")
+    ours = dict(ENTRY, secrets=[])
+
+    async def scenario(proxy, ask, heard):
+        fields = f"Proxy-Authorization: Bearer {KEY}\r\nX-B: {OTHER_KEY}\r\n"
+        status, answers = await ask(SECOND, get(KEY), trusting=pki[1], fields=fields)
+        assert status.endswith(b" 200 Connection established")
+        assert heard == [get(KEY)]
+        assert counts(proxy) == {("m_a", "allowed"): 1}
+
+    run(pki, scenario, policy=(ours, theirs))
+
+
+def test_a_connect_head_past_64_kib_is_refused_unread(pki):
+    dialed = []
+
+    async def scenario(proxy, ask, heard):
+        with pytest.raises((asyncio.IncompleteReadError, ConnectionResetError)):
+            await ask(SECOND, fields=f"X-A: {KEY}{'a' * 65536}\r\n")
+        assert (heard, dialed) == ([], [])
+        assert counts(proxy) == {("m_a", "refused"): 1}
+
+    run(pki, scenario, dialed=dialed)
+
+
+class Unread(str):
+    def __contains__(self, _):
+        raise AssertionError("the head was scanned")
+
+
+def test_a_machine_with_no_secret_never_scans_a_connect_head():
+    head = Unread(f"CONNECT {LISTED}:443 HTTP/1.1\r\nX-A: {KEY}\r\n\r\n")
+    assert misaimed(head, SECOND, ()) is False
+    with pytest.raises(AssertionError, match="scanned"):
+        misaimed(head, SECOND, (Secret(KEY, frozenset([LISTED]), "x", REAL),))
 
 
 @pytest.mark.parametrize("good", GOOD)

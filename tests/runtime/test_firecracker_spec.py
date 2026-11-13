@@ -1,7 +1,9 @@
 import asyncio
+import os
 import threading
 from contextlib import suppress
 from pathlib import Path
+from time import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -159,3 +161,14 @@ def test_firecracker_is_found_beside_hostbox(tmp_path, monkeypatch):
     monkeypatch.setattr(fc.sys, "executable", str(tmp_path / "python"))
     monkeypatch.setenv("PATH", "")
     assert fc.found("jailer") == str(tmp_path / "jailer")
+
+
+def test_every_template_version_on_the_host_is_listed_newest_last(tmp_path):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime.templates.mkdir()
+    for age, hexdigest in ((200, "b" * 64), (100, "a" * 64)):
+        path = runtime.templates / f"base-{hexdigest}.ext4"
+        path.touch()
+        os.utime(path, (time() - age, time() - age))
+    listed = [(x.id, x.version) for x in asyncio.run(runtime.list_templates())]
+    assert listed == [("base", "b" * 12), ("base", "a" * 12)]

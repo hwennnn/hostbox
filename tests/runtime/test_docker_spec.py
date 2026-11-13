@@ -92,6 +92,8 @@ def test_create_body_has_every_isolation_setting():
                 "/tmp": "rw,exec,nosuid,nodev,size=256m,nr_inodes=65536",
                 "/run": "rw,nosuid,nodev,noexec,size=16m,nr_inodes=4096,"
                 "uid=201001,gid=201001,mode=0755",
+                "/run/hostbox-desktop": "rw,nosuid,nodev,noexec,size=1m,nr_inodes=64,"
+                "uid=201002,gid=201002,mode=0700",
                 "/dev/shm": "rw,nosuid,nodev,noexec,size=64m,nr_inodes=4096",
             },
             "Mounts": [
@@ -120,7 +122,7 @@ def test_create_body_has_no_host_path():
     assert [(m["Type"], m["Source"]) for m in host["Mounts"]] == [
         ("volume", "hostbox-disk-m-a")
     ]
-    assert set(host["Tmpfs"]) == {"/tmp", "/run", "/dev/shm"}
+    assert set(host["Tmpfs"]) == {"/tmp", "/run", "/run/hostbox-desktop", "/dev/shm"}
     assert not {"Binds", "Devices", "VolumesFrom", "Privileged"} & host.keys()
     assert not {"PortBindings", "PublishAllPorts", "PidMode", "IpcMode"} & host.keys()
 

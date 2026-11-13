@@ -1,4 +1,5 @@
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -46,17 +47,23 @@ def tunnel_command(ssh: Ssh, path: str) -> list[str]:
     return ssh.command("-N", "-L", f"{path}:{HOSTBOXD}", *OPTIONS)
 
 
-def fetch_code(ssh: Ssh) -> str:
-    command = [*ssh.command(), "sudo", "hostbox", "pair"]
+def on_host(ssh: Ssh, *words: str) -> tuple[int | None, str, str]:
+    """sshd joins the words after the destination and hands them to the
+    login shell, so each word is quoted to arrive as typed."""
+    command = [*ssh.command(), *map(shlex.quote, words)]
     try:
         done = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=OPEN_SECONDS,
         )  # fmt: skip
-        said, lines = done.stderr.strip(), done.stdout.split()
     except (OSError, subprocess.TimeoutExpired) as cause:
-        said, lines, done = str(cause), [], None
-    if done and done.returncode == 0 and lines:
+        return None, "", str(cause)
+    return done.returncode, done.stdout, done.stderr.strip()
+
+
+def fetch_code(ssh: Ssh) -> str:
+    status, out, said = on_host(ssh, "sudo", "hostbox", "pair")
+    if status == 0 and (lines := out.split()):
         return lines[-1]
     message = f"{said}; run sudo hostbox pair on the host and pass the code with --pair"
     raise HostboxError(made_here("host_unavailable", message, False))

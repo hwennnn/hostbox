@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import secrets
+import shlex
 import stat
 import tomllib
 from urllib.parse import urlsplit
@@ -13,9 +15,12 @@ from hostbox.client.client import (
     HostboxError,
     made_here,
 )
+from hostbox.client.hosts import load
+from hostbox.client.tunnel import on_host, parse_ssh
 from hostbox.dirs import dirs
 
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+STATUS = {2: 400, 3: 403, 4: 404, 5: 429}
 
 
 def day(stamp: str | None, otherwise: str) -> str:
@@ -83,21 +88,64 @@ def lines(url: str, value: str, host: str | None, reach: str | None) -> str:
     return json.dumps(entry)
 
 
+def chosen(args) -> str | None:
+    return args.host or os.environ.get("HOSTBOX_HOST") or None
+
+
+def answered(status: int | None, out: str) -> dict | None:
+    """What hostbox --json printed on the host, after anything a login
+    script printed first."""
+    start = re.search(r"^\{$", out, re.MULTILINE)
+    try:
+        answer = json.loads(out[start.start() :]) if start else None
+        if isinstance(answer, dict) and "error" in answer:
+            raise HostboxError(answer["error"], STATUS.get(status or 0))
+    except (ValueError, KeyError, TypeError):
+        return None
+    return answer if status == 0 and isinstance(answer, dict) else None
+
+
+def on_the_host(host: str | None, verb: str, flags=(), name=None) -> dict | None:
+    """Only the owner token makes, lists, and ends tokens, and it never leaves
+    the host. A host saved by ssh:// runs the command there, over SSH, as
+    connect runs hostbox pair."""
+    address = load(host)["address"] if host else ""
+    words = ["sudo", "hostbox", "token", verb]
+    named = ["--", name] if name is not None else []
+    typed = shlex.join(words + named[1:])
+    if address.startswith("https://"):
+        said = f"{host} holds no owner token: run {typed} on the host"
+        raise HostboxError(made_here("bad_request", said, False), 400)
+    if not address.startswith("ssh://"):
+        return None
+    status, out, said = on_host(parse_ssh(address), *words, "--json", *flags, *named)
+    if (answer := answered(status, out)) is not None:
+        return answer
+    why = said.splitlines()[-1] if said else f"ssh exited {status}"
+    message = f"{why}; run {typed} on the host"
+    raise HostboxError(made_here("host_unavailable", message, False))
+
+
 def create(client: Client, args) -> None:
     days = None if args.expires == "never" else int(args.expires.removesuffix("d"))
     body = given(
         name=args.name, scope="machine" if args.machine is not None else args.scope,
         machineId=args.machine, maxMachines=args.max_machines,
     ) | {"expiresInDays": days}  # fmt: skip
-    host = args.host or os.environ.get("HOSTBOX_HOST") or None
+    flags = ["--expires", args.expires]
+    flags += ["--machine", args.machine] if args.machine is not None else []
+    flags += ["--all"] if args.scope == "all" else []
+    flags += ["--max-machines", str(args.max_machines)] if args.max_machines else []
+    host = chosen(args)
     reach = None if args.json else address(client.url, host)
-    made = client.create_token(body)
+    made = on_the_host(host, "create", flags, args.name) or client.create_token(body)
     said = "" if args.json else lines(client.url, made["token"], host, reach)
     show(args, made, headline(made) + said)
 
 
 def ls(client: Client, args) -> None:
-    tokens = client.tokens()
+    there = on_the_host(chosen(args), "ls")
+    tokens = there["tokens"] if there else client.tokens()
     rows = [("NAME", "SCOPE", "MACHINES", "LAST USED", "EXPIRES", "ID")]
     rows += [
         (x["name"], x["scope"], str(x["machines"]), day(x["lastUsedAt"], "never"),
@@ -109,7 +157,9 @@ def ls(client: Client, args) -> None:
 
 
 def revoke(client: Client, args) -> None:
-    x = client.revoke_token(args.name, args.stop)
+    stop = ["--stop"] if args.stop else []
+    there = on_the_host(chosen(args), "revoke", stop, args.name)
+    x = there or client.revoke_token(args.name, args.stop)
     show(args, x, f"{x['name']} revoked")
 
 

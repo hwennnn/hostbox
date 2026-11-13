@@ -48,6 +48,9 @@ def test_every_image_has_a_digest():
     assert len(built) >= 4
     assert len(kernel) == 1
     for image in built + kernel:
+        own = image.removeprefix("hostbox-template-")
+        if own != image and (ROOT / "templates" / own / "Dockerfile").is_file():
+            continue  # built here from a Dockerfile this test checks
         assert DIGEST.fullmatch(image), image
 
 

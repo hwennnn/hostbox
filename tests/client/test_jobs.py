@@ -1,3 +1,4 @@
+from asyncio import Event
 from datetime import UTC, datetime, timedelta
 from time import sleep
 
@@ -11,6 +12,7 @@ from hostbox.client import jobs
 from hostbox.client.client import Client, HostboxError
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Budget, Template
+from hostbox.engine import reaper
 from hostbox.runtime.base import kill_by_token
 from hostbox.runtime.fake import COUNTER, FakeRuntime
 from hostbox.store.store import Store
@@ -42,6 +44,11 @@ def ahead():
 
 
 @pytest.fixture
+def eager(monkeypatch):
+    monkeypatch.setattr(reaper, "TICK_SECONDS", 0)
+
+
+@pytest.fixture
 def store(tmp_path):
     store = Store(tmp_path / "db")
     yield store
@@ -64,6 +71,8 @@ def served(store, runtime, ahead):
     app = create_app(
         store, runtime, host, "hbo_t", now=lambda: datetime.now(UTC) + ahead[0]
     )
+    # Its own loop would read the shifted clock between a test's steps.
+    app.state.reaper.run = Event().wait
     with TestClient(app, base_url=URL) as test_client:
         yield test_client._transport
 
@@ -98,6 +107,13 @@ def test_status_is_lost_after_stop(client):
     assert jobs.status(client, "t", ended)["status"] == "exited(1)"
 
 
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_only_the_test_reaps_on_its_shifted_clock(eager, client, ahead):
+    ahead[0] += PAST_IDLE
+    sleep(0.2)
+    assert [a["type"] for a in client.reap()["reaper"]["actions"]] == ["stop"]
+
+
 def test_wait_holds_a_lease(client, ahead, monkeypatch):
     job = jobs.start(client, "t", {"cmd": COUNTER})["id"]
 
@@ -110,6 +126,24 @@ def test_wait_holds_a_lease(client, ahead, monkeypatch):
     assert jobs.wait(client, "t", job)["status"] == "exited(143)"
     ahead[0] += PAST_IDLE
     assert [a["type"] for a in client.reap()["reaper"]["actions"]] == ["stop"]
+
+
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_a_renewed_lease_holds_however_long_the_job_takes_to_end(
+    client, ahead, monkeypatch
+):
+    job = jobs.start(client, "t", {"cmd": COUNTER})["id"]
+    naps = []
+
+    def nap(_):
+        naps.append(ahead)
+        ahead[0] += PAST_IDLE
+        assert client.reap()["reaper"]["actions"] == []
+        if len(naps) == 5:
+            jobs.kill(client, "t", job)
+
+    monkeypatch.setattr(jobs, "sleep", nap)
+    assert jobs.wait(client, "t", job)["status"] == "exited(143)"
 
 
 def test_follow_holds_a_lease_and_ends_with_the_job(client, ahead, monkeypatch):

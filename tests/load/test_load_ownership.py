@@ -1,7 +1,9 @@
 import json
+from contextlib import nullcontext
 from functools import partial
-from threading import Lock, Timer
-from time import monotonic
+from threading import Event, Lock, Timer
+from time import monotonic, sleep
+from types import SimpleNamespace
 
 import pytest
 
@@ -215,7 +217,6 @@ def test_queue_on_a_full_shared_pool_waits_for_a_slot_someone_else_frees(monkeyp
     assert (values["interactive_passed"], values["batch_out_of_order"]) == (0, 0)
 
 
-
 class Fifo(Remote):
     """Grants in arrival order, interactive or not, and logs no grant."""
 
@@ -291,3 +292,229 @@ def test_churn_measures_disk_growth_only_between_two_fresh_readings(
     run = load.measure("churn", QUICK["churn"])
     assert run["values"]["disk_growth_gib"] == grew
     assert run["unproven"].get("disk_growth_gib") == why
+
+
+class Owned(Remote):
+    """The run's own hostboxd, which it kills and starts, and its runtime's list."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.url, self.lost, self.kills = "http://127.0.0.1:1", [], 0
+        self.armed, self.cut = Event(), Event()
+
+    def host(self) -> dict:
+        return {"runtime": {"kind": "fake"}, "pool": {}, "installId": "in_1"}
+
+    def settle(self, answer: dict, seconds=None) -> dict:
+        return self.machine(answer.get("machineId") or answer["machine"]["id"])
+
+    def machine(self, machine: str) -> dict:
+        self.machines()
+        return dict(self.rows[machine])
+
+    def operations(self, machine=None, state=None) -> list[dict]:
+        rows = [r for r in self.machines() if r["state"] == "starting"]
+        rows = [r for r in rows if state != "running"]
+        return [{"machineId": r["id"], "type": "create", "state": "queued",
+                 "phase": "waiting_for_slot"} for r in rows]  # fmt: skip
+
+    def kill(self) -> None:
+        self.kills += 1
+
+    start = stop = lambda self: None
+
+    def exec(self, machine: str, body: dict) -> dict:
+        """Its exec blocks once armed, until the run kills its instance."""
+        if body["argv"][0] == "cat":
+            return {"exitCode": 0 if self.armed.is_set() else 1}
+        self.armed.set()
+        return {"exitCode": 137 if self.cut.wait(1) else 124}
+
+    def lose(self, instances: list[str]) -> None:
+        self.lost += instances
+        self.cut.set()
+        for id in [i[2:] for i in instances]:
+            self.rows[id] |= {"state": "stopped", "slotHeld": False, "lost": True,
+                              "lastError": {"code": "instance_lost"}}  # fmt: skip
+
+    async def list_instances(self) -> list:
+        rows = [r for r in self.rows.values() if r["slotHeld"] or r.get("kept")]
+        return [SimpleNamespace(instance_id=f"i_{r['id']}", machine_id=r["id"])
+                for r in rows if not r.get("lost")]  # fmt: skip
+
+
+class LosesASlot(Owned):
+    def start(self) -> None:
+        mine = [r for r in self.machines() if r["id"] != "m_theirs" and r["slotHeld"]]
+        self.rows[mine[0]["id"]] |= {"slotHeld": False, "kept": True}
+
+
+class LeavesAnOperation(Owned):
+    def operations(self, machine=None, state=None) -> list[dict]:
+        stuck = {"machineId": "m_1", "type": "create", "state": "running",
+                 "phase": "launching"}  # fmt: skip
+        return super().operations(machine, state) + [stuck] * self.kills
+
+
+class StaysRunning(Owned):
+    def lose(self, instances: list[str]) -> None:
+        self.lost += instances
+        for id in [i[2:] for i in instances]:
+            self.rows[id]["lost"] = True
+
+
+class StaysQueued(Owned):
+    """From the second restart, m_8's create stays queued for a slot, granted or not."""
+
+    def operations(self, machine=None, state=None) -> list[dict]:
+        ops = super().operations(machine, state)
+        stuck = {"machineId": "m_8", "type": "create", "state": "queued",
+                 "phase": "waiting_for_slot"}  # fmt: skip
+        late = self.kills >= 2 and state != "running" and stuck not in ops
+        return ops + [stuck] if late else ops
+
+
+class NeverGranted(Owned):
+    """m_4's create waits for a slot for ever, however many are free."""
+
+    def waiting(self) -> list[dict]:
+        return [r for r in super().waiting() if r["id"] != "m_4"]
+
+
+class EndsAtOnce(Owned):
+    """Its exec ends at once, as a command the runtime lacks does."""
+
+    def exec(self, machine: str, body: dict) -> dict:
+        return {"exitCode": 127}
+
+
+class FailsAfterRestart(Owned):
+    """At the first restart m_1 fails to start and gives its slot to m_4. The next
+    round deletes m_1."""
+
+    def start(self) -> None:
+        if self.kills == 1:
+            self.rows["m_1"] |= {"state": "error", "slotHeld": False,
+                                 "lastError": {"code": "start_failed"}}  # fmt: skip
+            self.grant()
+
+
+def owning(monkeypatch, stand_in: Owned) -> Owned:
+    monkeypatch.delenv("HOSTBOX_URL", raising=False)
+    monkeypatch.setattr(load, "own_hostboxd", lambda _: nullcontext((stand_in, None)))
+    monkeypatch.setattr(load, "Daemon", lambda *_: stand_in)
+    monkeypatch.setattr(load, "runtime_view", lambda *_: lambda: stand_in)
+    monkeypatch.setattr(load, "lose", lambda daemon, _, ids: daemon.lose(ids))
+    monkeypatch.setattr(load, "host_facts", lambda: {"cpus": 1})
+    monkeypatch.setattr(load, "ROUND_SECONDS", 0.3)
+    return stand_in
+
+
+CRASHES = {"kill-api": {"kills": 2, "count": 4}, "lose-instances": {"count": 2}}
+
+
+@pytest.mark.parametrize("name", CRASHES)
+def test_a_crash_run_kills_and_counts_only_what_it_made(monkeypatch, name):
+    owned = owning(monkeypatch, Owned())
+    run = load.measure(name, CRASHES[name])
+    assert "m_theirs" not in owned.deleted and "i_m_theirs" not in owned.lost
+    assert owned.rows["m_theirs"]["state"] == "running"
+    if name == "lose-instances":
+        assert sorted(owned.lost) == ["i_m_1", "i_m_2"]
+    else:
+        assert owned.kills == 2 and owned.lost == []
+        assert all(k["inFlight"] for k in run["samples"]["kills"])
+    values = run["values"]
+    assert values["unexplained"] == values["errors"] == 0, run
+    assert None not in values.values(), run
+
+
+@pytest.mark.parametrize(
+    ("stand_in", "name", "failed"),
+    [
+        (LosesASlot, "kill-api", "unconverged 4 against 0 fail"),
+        (LeavesAnOperation, "kill-api", "unconverged 4 against 0 fail"),
+        (StaysRunning, "lose-instances", "unexplained 2 against 0 fail"),
+    ],
+)
+def test_a_crash_run_fails_on_what_hostboxd_got_wrong_after(
+    monkeypatch, tmp_path, capsys, stand_in, name, failed
+):
+    owning(monkeypatch, stand_in())
+    pairs = [f"{k}={v}" for k, v in CRASHES[name].items()]
+    assert load.main([name, *pairs, f"out={tmp_path}"]) == 1
+    said = capsys.readouterr().out
+    assert f"load: {name} {failed}\n" in said
+    measure = "converge_ms" if name == "kill-api" else "instance_lost_ms"
+    assert f"load: {name} {measure} none against" in said
+
+
+@pytest.mark.parametrize(
+    ("stand_in", "failed"),
+    [
+        (StaysQueued, "unconverged 1"),
+        (FailsAfterRestart, "errors 1"),
+        (NeverGranted, "unexplained 1"),
+    ],
+)
+def test_kill_api_keeps_a_fault_it_saw_until_the_verdict(
+    monkeypatch, tmp_path, capsys, stand_in, failed
+):
+    owned = owning(monkeypatch, stand_in())
+    pairs = [f"{k}={v}" for k, v in CRASHES["kill-api"].items()]
+    assert load.main(["kill-api", *pairs, f"out={tmp_path}"]) == 1
+    assert f"load: kill-api {failed} against 0 fail\n" in capsys.readouterr().out
+    assert "m_1" in owned.deleted
+
+
+@pytest.mark.parametrize(
+    ("stand_in", "exec"),
+    [
+        (Owned, "running at the kill, then exit 137"),
+        (EndsAtOnce, "not exercised: ended before the kill: exit 127"),
+    ],
+)
+def test_lose_instances_says_whether_its_exec_was_running_at_the_kill(
+    monkeypatch, stand_in, exec
+):
+    owning(monkeypatch, stand_in())
+    run = load.measure("lose-instances", CRASHES["lose-instances"])
+    assert run["samples"]["exec"] == exec
+
+
+@pytest.mark.parametrize("name", CRASHES)
+def test_a_crash_run_refuses_a_hostboxd_it_did_not_start(monkeypatch, name):
+    remote = Remote()
+    monkeypatch.setenv("HOSTBOX_URL", "http://remote.invalid")
+    monkeypatch.setattr(load.Client, "from_env", lambda: remote)
+    with pytest.raises(SystemExit, match=f"load: {name} .*HOSTBOX_URL"):
+        load.measure(name, CRASHES[name])
+    assert remote.made == 0 and remote.deleted == []
+
+
+def test_kill_api_times_until_no_operation_is_active(monkeypatch):
+    """A create that waited for a slot runs after hostboxd first converges: the time
+    it takes to run is in the measure, and not beside it."""
+
+    class SlowToRun(Owned):
+        def start(self) -> None:
+            self.boot = 0.15
+
+    owning(monkeypatch, SlowToRun())
+    run = load.measure("kill-api", {"kills": 1, "count": 4})
+    kill = run["samples"]["kills"][0]
+    assert kill["idleMs"] >= kill["convergedMs"] + kill["paidMs"] >= 150
+    assert run["values"]["converge_ms"] == kill["idleMs"]
+
+
+def test_an_exec_that_ends_while_the_runtime_is_listed_was_not_running_at_the_kill(
+    monkeypatch,
+):
+    class SlowToList(Owned):
+        async def list_instances(self) -> list:
+            sleep(1.1)
+            return await super().list_instances()
+
+    owning(monkeypatch, SlowToList())
+    run = load.measure("lose-instances", CRASHES["lose-instances"])
+    assert run["samples"]["exec"] == "not exercised: ended before the kill: exit 124"

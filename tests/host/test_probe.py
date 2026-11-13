@@ -257,3 +257,34 @@ def test_probe_reads_the_size_of_hostboxs_own_pool(tmp_path, closed_port):
     assert facts(tmp_path, closed_port).pool_gib == 0
     write(tmp_path, "etc/systemd/system/hostbox-pool.service", "")
     assert facts(tmp_path, closed_port).pool_gib == 8
+
+
+@pytest.mark.parametrize(
+    ("vendor", "product", "apple"),
+    [
+        ("Apple Inc.\n", "Apple Virtualization Generic Platform\n", True),
+        ("QEMU\n", "Standard PC (Q35 + ICH9, 2009)\n", False),
+        ("Apple Inc.\n", "Mac14,3\n", False),
+        (None, None, False),
+    ],
+)
+def test_the_probe_knows_a_guest_of_apples_hypervisor(
+    tmp_path, closed_port, vendor, product, apple
+):
+    if vendor is not None:
+        write(tmp_path, "sys/class/dmi/id/sys_vendor", vendor)
+        write(tmp_path, "sys/class/dmi/id/product_name", product)
+    assert facts(tmp_path, closed_port).apple_vm is apple
+
+
+@pytest.mark.parametrize(
+    ("config", "runtime"),
+    [('runtime = "firecracker"\n', "firecracker"), ("runtime = [", ""), (None, "")],
+)
+def test_the_probe_reads_the_runtime_an_install_runs(
+    tmp_path, closed_port, config, runtime
+):
+    if config is not None:
+        (tmp_path / "etc/hostbox").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "etc/hostbox/config.toml").write_text(config)
+    assert facts(tmp_path, closed_port).runtime == runtime
