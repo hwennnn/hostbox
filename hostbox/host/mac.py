@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,7 +19,8 @@ MADE = "hostbox host install made this virtual machine, and it is the host.\n"
 GUEST = "/tmp/"
 LIST = ("limactl", "list", "--format", "json")
 SHELL = ("limactl", "shell", "--workdir", "/", NAME)
-STATUS = ("sudo", "hostbox", "host", "status", "--json")
+STATUS = ("sudo", "hostbox", "host", "status")
+START = ("limactl", "start", "--tty=false")
 NOTHING = "Nothing was made"
 LEFT = (
     f"The virtual machine {NAME} stays: hostbox host install again finishes it, "
@@ -57,12 +59,13 @@ class Vm:
     disk_gib: int = 30
 
 
-def plan(cpus: int, memory_bytes: int, machine: str, macos: str) -> Vm:
+def plan(cpus: int, memory_bytes: int, machine: str, macos: str, disk=0) -> Vm:
     if machine != "arm64":
         raise Refused(f"an Intel Mac is not a host; {CLIENT}")
     if (*map(int, re.findall(r"\d+", macos)[:2]), 0)[:2] < (13, 5):
         raise Refused(f"macOS {macos} is not a host: Lima's vz needs 13.5; {CLIENT}")
-    return Vm(max(1, cpus // 2), min(16, max(4, memory_bytes // 4 // GIB)))
+    memory_gib = min(16, max(4, memory_bytes // 4 // GIB))
+    return Vm(max(1, cpus // 2), memory_gib, min(100, max(30, disk // 2 // GIB)))
 
 
 def template(vm: Vm, nested: bool) -> str:
@@ -80,10 +83,11 @@ def template(vm: Vm, nested: bool) -> str:
 
 
 def step(name: str, run: Run, argv: Sequence[str], left: str = LEFT) -> str:
+    print(f"hostbox: {name} ...", file=sys.stderr)
     try:
         return run(argv)
     except Failed as why:
-        raise Failed(f"{name} failed: {why}. {left}") from why
+        raise Failed(f"{name} failed: {why}. {left}".rstrip(". ")) from why
 
 
 def found(run: Run) -> dict | None:
@@ -93,6 +97,7 @@ def found(run: Run) -> dict | None:
 
 
 def created(run: Run, vm: Vm) -> None:
+    print(f"hostbox: making the virtual machine {NAME} ...", file=sys.stderr)
     with TemporaryDirectory() as folder:
         path = Path(folder) / f"{NAME}.yaml"
         for nested in (True, False):
@@ -105,12 +110,14 @@ def created(run: Run, vm: Vm) -> None:
     raise Failed(f"creating the virtual machine failed: {refused}")
 
 
-def ours(vm: dict) -> dict:
+def ours(vm: dict, checked: bool = True) -> dict:
     config = vm.get("config") or {}
     if config.get("message") != MADE:
         raise Refused(
             f"hostbox did not make the Lima virtual machine {NAME}; move it away first"
         )
+    if not checked:
+        return vm
     if config.get("mounts"):
         raise Refused(
             f"Lima's own config in ~/.lima/_config gave the virtual machine {NAME} "
@@ -159,7 +166,8 @@ def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> Non
         raise Failed(f"making a root-only folder failed: mktemp said {work!r}. {LEFT}")
     kept, check = f"{work}/{tarball.name}", "checking the release in it"
     try:
-        step(check, run, (*SHELL, "sudo", "cp", f"{GUEST}{tarball.name}", kept))
+        copy = (*SHELL, "sudo", "cp", f"{GUEST}{tarball.name}", kept)
+        step("copying it to the root-only folder", run, copy)
         said = step(check, run, (*SHELL, "sudo", "sha256sum", kept))
         if said.split()[:1] != [digest]:
             raise Failed(f"{check} failed: the copy is not {digest}. {LEFT}")
@@ -192,12 +200,13 @@ def make(
     if there is None:
         raise Failed(f"Lima made no virtual machine {NAME}. {NOTHING}")
     if ours(there)["status"] != "Running":
-        start = ("limactl", "start", "--tty=false", NAME)
-        step("starting the virtual machine", run, start)
+        step("starting the virtual machine", run, (*START, NAME))
     bootstrap(run, tarball, digest, flags)
     ready()
-    status = json.loads(step("reading the install", run, (*SHELL, *STATUS)))
-    code = step("pairing", run, (*SHELL, "sudo", "hostbox", "pair")).strip()
+    status = json.loads(step("reading the install", run, (*SHELL, *STATUS, "--json")))
+    lines = step("reading the pool", run, (*SHELL, *STATUS)).splitlines()
+    status["pool"] = next((x for x in lines if x.startswith("Pool: ")), "")
+    code = step("pairing", run, (*SHELL, "sudo", "hostbox", "pair", "--host=.")).strip()
     try:
         save(code, status["installId"])
     except (Failed, OSError, ValueError) as why:

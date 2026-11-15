@@ -5,6 +5,9 @@ import posixpath
 import shlex
 import signal
 import socket
+import struct
+import time
+import zlib
 from base64 import b64encode
 from collections.abc import AsyncIterator, Callable, Iterable
 from copy import deepcopy
@@ -48,6 +51,20 @@ MOD_TIME = 1_800_000_000
 JOBS = "/data/.hostbox/jobs"
 JOB_LOG_PAGE = 768 * 2**10
 FILE_TYPE, DIR_BITS = 0o100000, 0o40755
+SCREEN = "/run/hostbox-desktop/size"
+
+
+def _png(size: bytes) -> bytes:
+    width, height = map(int, size.split())
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(bytes((width + 1) * height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
 
 
 class Crashed(Exception):
@@ -150,6 +167,8 @@ class _Memory:
     tokens: dict[int, str | None] = field(default_factory=dict)
     tmp: dict[str, bytes] = field(default_factory=dict)
     jobs: dict[str, int] = field(default_factory=dict)
+    clock_behind: float = 0.0
+    clock_stopped_at: float | None = None
 
 
 @dataclass
@@ -184,7 +203,8 @@ def _with_faults(cls: type) -> type:
             bound = signature.bind(self, *args, **kwargs)
             bound.apply_defaults()
             received = {k: v for k, v in bound.arguments.items() if k != "self"}
-            self.calls.append((name, received))
+            if self.recording:
+                self.calls.append((name, received))
             if self.faults.unavailable is not None:
                 raise base.RuntimeUnavailable(self.faults.unavailable)
             if name in self.faults.fail_next:
@@ -218,10 +238,12 @@ class FakeRuntime:
         host: FakeHost | None = None,
         templates: Iterable[Template] = (),
         state_dir: Path | None = None,
+        recording: bool = True,
     ) -> None:
         self.install_id = install_id
         self.faults = FaultPlan()
         self.calls: list[tuple[str, dict[str, object]]] = []
+        self.recording = recording
         self._capabilities = capabilities
         self._state = state_dir and state_dir / "host.pickle"
         self._host = host or self._load()
@@ -330,6 +352,9 @@ class FakeRuntime:
                 spec.instance_id, spec.machine_id, phase, None, datetime.now(UTC)
             )
             memory = deepcopy(image.memory) if spec.restore else _Memory()
+            if memory.clock_stopped_at is not None:
+                memory.clock_behind += time.time() - memory.clock_stopped_at
+                memory.clock_stopped_at = None
             instance = _Instance(self.install_id, spec, status, memory)
             instances[spec.instance_id] = instance
             if spec.restore:
@@ -339,6 +364,7 @@ class FakeRuntime:
             if spec.machine_id in self._mine(self._host.images):
                 del self._host.images[spec.machine_id]
             self.faults.reach("removal")
+            instance.memory.clock_behind = 0.0
             instance.status = replace(instance.status, phase="ready")
             self._tick(instance)
         self._send_policy()
@@ -371,6 +397,9 @@ class FakeRuntime:
             if isinstance(i.spec.network, base.ProxyOnly)
         ])  # fmt: skip
 
+    async def set_clocks(self) -> None:
+        """A fake guest's clock is set before it is ready, and the set never fails."""
+
     async def egress_counts(self) -> dict[tuple[str, str], int]:
         self._send_policy()
         return {(c["machine"], c["result"]): c["count"] for c in self.proxy.counts()}
@@ -385,8 +414,9 @@ class FakeRuntime:
         if instance is not None:
             self._refuse_foreign(instance.spec.machine_id)
             instance.status = replace(instance.status, phase="exited")
+            memory = replace(deepcopy(instance.memory), clock_stopped_at=time.time())
             self._host.images[instance.spec.machine_id] = replace(
-                instance, memory=deepcopy(instance.memory), processes=[]
+                instance, memory=memory, processes=[]
             )
 
     async def remove_image(self, machine_id: str) -> None:
@@ -532,6 +562,8 @@ class FakeRuntime:
                 return self._file_helper(instance, spec, op, args)
             case ["hostbox-job", *job_words]:
                 return self._job_helper(instance, spec, job_words)
+            case ["hostbox-desktop", *args]:
+                return self._desktop(instance.memory.tmp, spec, args)
             case [*_, base.KILL_BY_TOKEN, token]:
                 memory = instance.memory
                 for pid in [p for p, t in memory.tokens.items() if t == token]:
@@ -572,16 +604,36 @@ class FakeRuntime:
             case ["fallocate", "-l", size, path] if _is_mib(size):
                 data = bytes(int(size[:-1]) * 2**20)
                 return self._write(instance, _at(spec, path), data)
+            case ["date", "+%s.%N"]:
+                now = time.time() - instance.memory.clock_behind
+                return _finished(0, f"{now:.9f}\n".encode())
             case ["pwd"]:
                 return _finished(0, f"{spec.cwd}\n".encode())
             case ["id", "-un"]:
                 return _finished(0, f"{spec.user}\n".encode())
             case ["printenv", name]:
-                value = (instance.spec.env | spec.env).get(name)
+                machine = instance.spec.env if spec.user == "agent" else {}
+                value = (machine | spec.env).get(name)
                 found = value is not None
                 return _finished(0, f"{value}\n".encode()) if found else _finished(1)
             case _:
                 return _finished(127, stderr=b"command not found")
+
+    def _desktop(self, tmp: dict, spec: base.ExecSpec, args: list[str]) -> _Process:
+        if spec.user != "desktop":
+            return _finished(2, stderr=b"hostbox-desktop: run it as desktop\n")
+        match args, SCREEN in tmp:
+            case ["status"], True:
+                return _finished(0, tmp[SCREEN])
+            case ["screenshot"], True:
+                return _finished(0, _png(tmp[SCREEN]))
+            case ["stop"], _:
+                tmp.pop(SCREEN, None)
+                return _finished(0)
+            case [width, height], False:
+                tmp[SCREEN] = f"{width} {height}\n".encode()
+                return _finished(0)
+        return _finished(3 if SCREEN in tmp else 1, stderr=b"hostbox-desktop: no\n")
 
     def _links(self, instance: _Instance) -> dict[str, str]:
         return self._host.disks[instance.spec.machine_id].links

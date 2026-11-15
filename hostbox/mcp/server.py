@@ -2,7 +2,7 @@ import json
 import logging
 import secrets
 import sys
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from collections.abc import Iterable
 from contextlib import suppress
 from importlib.metadata import version
@@ -28,11 +28,15 @@ VERSION, CAPABILITIES, SERVER_INFO = (
     f"io.modelcontextprotocol/{key}"
     for key in ("protocolVersion", "clientCapabilities", "serverInfo")
 )
+PNG = "image/png"
 NAMED = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
 DRAIN_SECONDS = 10
 
 
-def tool_result(value: dict, failed: bool) -> dict:
+def tool_result(value: dict | bytes, failed: bool) -> dict:
+    if isinstance(value, bytes):
+        image = {"type": "image", "data": b64encode(value).decode(), "mimeType": PNG}
+        return {"content": [image], "isError": failed}
     text = json.dumps(value, ensure_ascii=False)
     return {"content": [{"type": "text", "text": text}], "isError": failed}
 

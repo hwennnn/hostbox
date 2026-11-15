@@ -134,6 +134,24 @@ def test_the_statement_claims_a_disk_limit_only_on_a_mount_that_qualifies():
     assert "disk hold" in report(host).isolation["statement"]
 
 
+# A rented amd64 VPS that already runs 34 containers, with no /var/lib/hostbox.
+VPS = replace(
+    READY, mem_total_mib=11914, mem_available_mib=6016, cpus=6, disk_free_gib=42,
+    virt="kvm", docker_version="29.1.3", tailscale_running=False, quota_mount=False,
+    data_empty=True,
+)  # fmt: skip
+
+
+def test_a_host_with_no_hostbox_folder_is_told_the_pool_it_gets():
+    found = row(VPS, "Disk limit")
+    assert found.verdict is Verdict.OK
+    assert "21 GiB" in found.said and "/var/lib/hostbox-pool.img" in found.said
+    statement = report(replace(VPS, kvm_failed=VmCheck.DEVICE)).isolation["statement"]
+    assert "disk hold" in statement
+    for kept in ({"data_empty": False}, {"data_mounted": True}):
+        assert row(replace(VPS, **kept), "Disk limit").verdict is Verdict.NOTE
+
+
 def test_the_install_output_says_so_in_one_line(capsys):
     noted(report(replace(READY, quota_mount=False)))
     lines = capsys.readouterr().out.splitlines()

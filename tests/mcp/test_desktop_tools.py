@@ -1,0 +1,83 @@
+import json
+import struct
+from base64 import b64decode
+
+from hostbox.client.client import Client, HostboxError
+
+ON_D = {"machine": "d"}
+PNG = b"\x89PNG\r\n\x1a\n"
+OFF = {
+    "running": False, "width": None, "height": None, "controller": "agent",
+    "controllerSince": None, "yours": False, "viewers": 0, "humanRequested": None,
+}  # fmt: skip
+
+
+def owner(hostbox):
+    return Client(hostbox.url, (hostbox.home / ".hostbox" / "token").read_text())
+
+
+def refused(call):
+    try:
+        call()
+    except HostboxError as error:
+        return error.error["code"]
+    raise AssertionError("not refused")
+
+
+def test_an_agent_starts_a_desktop_and_stops_it(hostbox, agent):
+    listed = {x["id"]: x for x in agent.tool("list_templates")["templates"]}
+    assert {"desktop": True, "minMemMiB": 2048}.items() <= listed["desktop"].items()
+    small = agent.refusal("create_machine", templateId="desktop", memMiB=1024)
+    assert small["code"] == "bad_request" and "2048" in small["message"]
+    made = agent.tool("create_machine", name="d", templateId="desktop")
+    assert (made["capabilities"]["desktop"], made["spec"]["memMiB"]) == (True, 2048)
+    assert agent.tool("desktop_status", machine="d") == OFF
+    blind = agent.refusal("desktop_screenshot", machine="d")
+    assert blind["code"] == "desktop_not_running" and "desktop_start" in blind["next"]
+    on = agent.tool("desktop_start", machine="d", width=1024, height=768)
+    assert (on["running"], on["width"], on["height"]) == (True, 1024, 768)
+    assert (on["controller"], on["viewers"], on["yours"]) == ("agent", 0, False)
+    assert on["controllerSince"]
+    assert agent.tool("desktop_start", machine="d") == on
+    seen = agent.ask("tools/call", name="desktop_screenshot", arguments=ON_D)
+    image = seen["result"]["content"][0]
+    assert (image["type"], image["mimeType"]) == ("image", "image/png")
+    assert b64decode(image["data"]).startswith(PNG)
+    assert struct.unpack(">II", b64decode(image["data"])[16:24]) == (1024, 768)
+    assert owner(hostbox).screenshot("d").startswith(PNG)
+    saved = hostbox.home / "screen.png"
+    assert hostbox("desktop", "screenshot", "d", "-o", str(saved)).returncode == 0
+    assert saved.read_bytes().startswith(PNG)
+    shown = hostbox("desktop", "status", "d", "--json")
+    assert json.loads(shown.stdout) == on, shown.stderr
+    assert json.loads(hostbox("desktop", "stop", "d", "--json").stdout) == OFF
+    assert agent.tool("desktop_status", machine="d") == OFF
+    again = json.loads(hostbox("desktop", "start", "d", "--json").stdout)
+    assert (again["running"], again["width"], again["height"]) == (True, 1280, 800)
+    assert again["humanRequested"] is None
+    agent.tool("stop_machine", machine="d")
+    agent.tool("start_machine", machine="d")
+    assert agent.tool("desktop_status", machine="d") == OFF
+
+
+def test_a_machine_without_a_desktop_says_so(hostbox, agent):
+    agent.tool("create_machine", name="b")
+    said = agent.refusal("desktop_start", machine="b")
+    assert (said["code"], said["capability"]) == ("unsupported_on_runtime", "desktop")
+    agent.tool("create_machine", name="parked", templateId="desktop",
+               desiredState="stopped")  # fmt: skip
+    said = agent.refusal("desktop_status", machine="parked")
+    assert said["code"] == "machine_not_running"
+
+
+def test_an_own_token_uses_the_desktop_of_its_own_machine_alone(hostbox):
+    boss = owner(hostbox)
+    theirs = {"name": "theirs", "templateId": "desktop", "desiredState": "stopped"}
+    boss.settle(boss.create(theirs))
+    mine = Client(hostbox.url, boss.create_token({"name": "a"})["token"])
+    mine.settle(mine.create({"name": "mine", "templateId": "desktop"}))
+    assert mine.desktop("mine", {"action": "start"})["running"] is True
+    assert refused(lambda: mine.desktop("theirs", {"action": "start"})) == "not_found"
+    for action in ("takeover", "handback", "request_human", "clear_request"):
+        taken = refused(lambda action=action: mine.desktop("mine", {"action": action}))
+        assert taken == "feature_disabled"

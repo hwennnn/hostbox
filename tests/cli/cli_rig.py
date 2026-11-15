@@ -26,6 +26,10 @@ daemon.create_app = partial(daemon.create_app, now=ahead)
 raise SystemExit(main({argv!r}))
 """
 CLOSED = "http://127.0.0.1:9"
+FIRST_RUN = (
+    ("ls",), ("token", "create", "laptop"), ("token", "ls"),
+    ("token", "revoke", "laptop"),
+)  # fmt: skip
 TTY_SECONDS = 60
 
 

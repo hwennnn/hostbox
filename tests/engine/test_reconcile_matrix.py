@@ -1,4 +1,7 @@
 import asyncio
+import socket
+import threading
+import tracemalloc
 from dataclasses import replace
 
 import pytest
@@ -9,8 +12,10 @@ from hostbox.domain.errors import MachineErrorCode as Why
 from hostbox.domain.types import DesiredState as Want
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as T
+from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base
-from hostbox.runtime.fake import FakeRuntime
+from hostbox.runtime.fake import FakeRuntime, _finished
+from hostbox.runtime.firecracker import _Exec
 
 
 @pytest.fixture
@@ -484,6 +489,7 @@ async def test_every_tick_renews_each_running_guests_lease_as_init(rig):
     assert (args["spec"].argv, args["spec"].user) == (
         ["/usr/bin/touch", "/run/hostbox/lease"], "init",
     )  # fmt: skip
+    assert len(calls(rig, "set_clocks")) == 1
 
 
 @bounded
@@ -502,3 +508,81 @@ async def test_an_exited_guest_is_not_touched(rig):
     rig.runtime.die(rig.machine().instance_id)
     await rig.tick()
     assert calls(rig, "exec") == []
+
+
+def lease_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if "lease" in r.getMessage()]
+
+
+@pytest.mark.parametrize("leaving", ["suspend_instance", "destroy_instance"])
+@bounded
+async def test_a_guest_that_leaves_ready_as_its_lease_renews_logs_nothing(
+    rig, caplog, leaving
+):
+    await rig.play(T.CREATE)
+    runtime, exec = rig.runtime, rig.runtime.exec
+
+    async def racing(instance_id, spec):
+        await getattr(runtime, leaving)(instance_id)
+        return await exec(instance_id, spec)
+
+    runtime.exec = racing
+    await rig.tick()
+    assert lease_warnings(caplog) == []
+
+
+@bounded
+async def test_a_running_guest_whose_lease_fails_warns_once_per_cause(rig, caplog):
+    await rig.play(T.CREATE)
+    runtime, exec, id = rig.runtime, rig.runtime.exec, rig.machine().instance_id
+    said = b"touch: cannot touch '/run/hostbox/lease': No such file or directory\n"
+
+    async def failing(instance_id, spec):
+        return _finished(1, stderr=said)
+
+    runtime.exec = failing
+    for _ in range(3):
+        await rig.tick()
+    assert lease_warnings(caplog) == [
+        f"{id}: renewing the lease exited 1: {said.decode().strip()}"
+    ]
+    runtime.exec = exec
+    await rig.tick()
+    runtime.faults.fail_next.add("exec")
+    await rig.tick()
+    runtime.exec = failing
+    await rig.tick()
+    assert lease_warnings(caplog)[1:] == [
+        f"{id}: cannot renew the lease: fault plan failed exec",
+        f"{id}: renewing the lease exited 1: {said.decode().strip()}",
+    ]
+
+
+@bounded
+async def test_a_guest_that_floods_its_renewal_with_stderr_costs_the_host_little(
+    rig, caplog
+):
+    await rig.play(T.CREATE)
+    guest, host = socket.socketpair()
+    flood = wire.frame(wire.STDERR, b"x" * wire.MAX_PAYLOAD)
+
+    def send() -> None:
+        for _ in range(64):
+            guest.sendall(flood)
+        guest.sendall(
+            wire.frame(wire.STDERR, b" the end\n") + wire.frame(wire.EXIT, b"\1\0\0")
+        )
+        guest.close()
+
+    async def flooded(instance_id, spec):
+        reader, writer = await asyncio.open_unix_connection(sock=host)
+        return _Exec(reader, writer, spec.timeout_seconds)
+
+    rig.runtime.exec = flooded
+    tracemalloc.start()
+    threading.Thread(target=send).start()
+    await rig.tick()
+    assert tracemalloc.get_traced_memory()[1] < 8 * 2**20
+    tracemalloc.stop()
+    (said,) = lease_warnings(caplog)
+    assert said.endswith("x the end") and len(said) < 400

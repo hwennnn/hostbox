@@ -8,6 +8,7 @@ from hostbox.cli import (
     bench,
     commands,
     connect,
+    desktop,
     doctor,
     expose,
     files,
@@ -163,7 +164,8 @@ def add_host(add, plain: ArgumentParser) -> None:
     newer.add_argument(
         "--rollback", action="store_true", help="go back to the previous version"
     )
-    leave = action("uninstall", host.uninstall, "remove hostbox and keep the data")
+    leaves = mac.uninstall if MAC else host.uninstall
+    leave = action("uninstall", leaves, "remove hostbox and keep the data")
     leave.add_argument("--purge", action="store_true", help="delete the data too")
     leave.add_argument(
         "--confirm", metavar="HOSTNAME", help="what --purge asks for, off a terminal"
@@ -171,7 +173,8 @@ def add_host(add, plain: ArgumentParser) -> None:
     action("resize", host.resize, "size the pool again").add_argument(
         "--yes", action="store_true", help="do not ask first"
     )
-    action("status", host.status, "show the version, the pool, and the wall")
+    shows = mac.inside(("host", "status"), host.status) if MAC else host.status
+    action("status", shows, "show the version, the pool, and the wall")
     said = "publish hostboxd inside your tailnet with tailscale serve"
     action("expose", expose.run, said)
 
@@ -294,6 +297,19 @@ def add_jobs(verbs, common: ArgumentParser) -> None:
     kill.add_argument("--signal", default="TERM", metavar="SIG", help="such as KILL")
 
 
+def add_desktop(verbs, common: ArgumentParser) -> None:
+    verb = group(verbs, common, "desktop", "start, stop, or look at a machine's screen")
+    for name, said in (
+        ("start", "start the screen"), ("stop", "end the screen and its programs"),
+        ("status", "say whether the screen runs"),
+        ("screenshot", "save the screen as a PNG"),
+    ):  # fmt: skip
+        run = desktop.screenshot if name == "screenshot" else desktop.action(name)
+        parser = verb(name, run, said)
+        parser.add_argument("machine", help="id or name")
+    parser.add_argument("-o", dest="output", metavar="FILE", help="default MACHINE.png")
+
+
 def add_admin(verbs, common: ArgumentParser) -> None:
     verb = group(verbs, common, "admin", "reap, reconcile, or drain this host")
     verb("reap", commands.reap, "apply the idle, run, and delete rules now")
@@ -398,14 +414,14 @@ def build() -> ArgumentParser:
         verb.set_defaults(run=run, parser=verb, here=here)
         return verb
 
-    start = add("up", service.up, "start hostboxd", here=True)
+    start = add("up", mac.up if MAC else service.up, "start hostboxd", here=True)
     start.add_argument(
         "--runtime", choices=["docker", "fake", "firecracker"],
         help="the runtime for this host; without it, the config's",
     )  # fmt: skip
     start.add_argument("--detach", action="store_true", help="run in the background")
     said = "stop every machine, then hostboxd"
-    add("down", service.down, said, here=True).add_argument(
+    add("down", mac.down if MAC else service.down, said, here=True).add_argument(
         "--keep", action="store_true", help="leave the machines as they are"
     )
     joining = add("connect", connect.connect, "pair with a host and save it", here=True)
@@ -423,10 +439,16 @@ def build() -> ArgumentParser:
         help="save a token that reaches only this machine",
     )
     add_host(add, plain)
+    saved = group(verbs, plain, "hosts", "the hosts connect saved; * is the default")
+    saved("ls", connect.hosts, "each saved host").set_defaults(here=True)
+    picked = saved("use", connect.use, "make a saved host the default")
+    picked.set_defaults(here=True)
+    picked.add_argument("name", type=connect.host_name, help="a saved host")
     add("pair", connect.pair, "print a one-use pairing code for a new client")
     add("open", connect.open_page, "open the dashboard in a browser, signed in")
     said = "probe this host and say what would stop an install"
-    add("doctor", doctor.run, said, here=True).add_argument(
+    checks = mac.inside(("doctor",), doctor.run) if MAC else doctor.run
+    add("doctor", checks, said, here=True).add_argument(
         "--isolation", action="store_true",
         help="run the contained attacks on this install, with machines of its own",
     )  # fmt: skip
@@ -463,10 +485,12 @@ def build() -> ArgumentParser:
     add_snapshot(add, verbs, common)
     add_jobs(verbs, common)
     add_admin(verbs, common)
+    add_desktop(verbs, common)
     add_tokens(verbs, common)
     add_secrets(verbs, common, plain)
     add_bench(add)
     server = add("mcp", mcp.run, "serve every control as an MCP tool on stdio")
+    server.set_defaults(agent=True)
     reach = server.add_mutually_exclusive_group()
     reach.add_argument(
         "--machine", type=machine, metavar="NAME",

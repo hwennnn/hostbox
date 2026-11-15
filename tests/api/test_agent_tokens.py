@@ -23,7 +23,8 @@ BY_MACHINE = (
     ("GET", "", None), ("PATCH", "", {}), ("DELETE", "", None), ("POST", "/stop", {}),
     ("POST", "/exec", {"cmd": "true"}), ("GET", "/files", None),
     ("GET", "/metrics", None), ("PUT", "/activity-leases/a", {}),
-    ("POST", "/snapshots", {"name": "s"}),
+    ("POST", "/snapshots", {"name": "s"}), ("POST", "/desktop", {}),
+    ("GET", "/desktop/screenshot", None),
 )  # fmt: skip
 
 

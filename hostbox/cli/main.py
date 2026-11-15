@@ -1,17 +1,18 @@
 import json
-import os
+import shlex
 import signal
 import sys
 
 from hostbox.cli.parser import build
 from hostbox.cli.terminal import inert
 from hostbox.client.client import HostboxError, made_here
-from hostbox.client.hosts import reach
+from hostbox.client.hosts import chosen, reach, saved
 from hostbox.dirs import dirs
 
 NO_TOKEN = (
     "no token: run hostbox connect, set HOSTBOX_TOKEN, or run hostbox up to make {}"
 )
+CONNECT = "; or run hostbox connect to save a host"
 NO_ACCESS = "no access to {}: this takes root on this host, so try sudo"
 USAGE, AUTH, NOT_FOUND, LIMIT, RETRYABLE = 2, 3, 4, 5, 75
 
@@ -48,18 +49,34 @@ def failed(error: HostboxError, args) -> int:
     return exit_code(error)
 
 
+def as_root(argv: list[str], host: str | None) -> str:
+    """The command again under sudo, where HOME holds no saved host."""
+    kept: list[str] = []
+    for word in argv:
+        if host and word == host and kept[-1:] == ["--host"]:
+            kept.pop()
+        elif word != f"--host={host}":
+            kept.append(word)
+    return shlex.join(["sudo", "hostbox", *kept])
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     args = build().parse_args(argv)
     try:
         if args.here:
             return args.run(None, args) or 0
-        host = args.host or os.environ.get("HOSTBOX_HOST") or None
+        # Read once: a command that asked again could be answered about another host.
+        host = args.chosen = chosen(args.host)
         if host:
             signal.signal(signal.SIGTERM, leave)
             signal.signal(signal.SIGHUP, leave)
-        with reach(host) as client:
+        typed, agent = as_root(argv, args.host), getattr(args, "agent", False)
+        with reach(host, typed, agent) as client:
             return args.run(client, args) or 0
     except HostboxError as error:
+        if error.code == "host_unavailable" and not args.here and not saved():
+            error.message = error.error["message"] = error.message + CONNECT
         return failed(error, args)
     except PermissionError as why:
         said = made_here("permission_denied", NO_ACCESS.format(why.filename), False)

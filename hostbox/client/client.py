@@ -116,6 +116,8 @@ class Client:
             raise HostboxError(made_here("host_unavailable", said, safe)) from cause
         if response.status_code == NO_CONTENT:
             return {}
+        if response.headers.get("content-type") == "image/png":
+            return response.content
         if response.is_success:
             return response.json()
         raise refused(response)
@@ -298,6 +300,12 @@ class Client:
 
     def release_lease(self, machine: str, lease: str) -> None:
         self.request("DELETE", lease_path(machine, lease))
+
+    def desktop(self, machine: str, body: dict) -> dict:
+        return self.request("POST", f"{machine_path(machine)}/desktop", body=body)
+
+    def screenshot(self, machine: str) -> bytes:
+        return self.request("GET", f"{machine_path(machine)}/desktop/screenshot")
 
     def reap(self) -> dict:
         return self.request("POST", "/v1/admin/reap")

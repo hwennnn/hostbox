@@ -3,11 +3,13 @@ import os
 import stat
 import subprocess
 import sys
+from argparse import Namespace
 from time import monotonic, sleep
 
 import pytest
 from cli_rig import CLOSED, Rig
 
+from hostbox.cli.service import status
 from hostbox.daemon import CannotStart, owner_token, up
 from hostbox.dirs import NAMES, Dirs
 from hostbox.lock import hold, holder
@@ -245,3 +247,16 @@ raise SystemExit(main(["up", "--runtime", "fake"]))
     )  # fmt: skip
     assert taken.returncode == 1
     assert "cannot listen" in taken.stderr
+
+
+def test_status_gives_the_wall_its_first_line(capsys):
+    statement = "Isolation: shared kernel.\nEvery machine shares this host's kernel."
+    slots = {"held": 0, "maxInstances": 1, "memReservedMiB": 0, "memBudgetMiB": 512}
+    slots |= {"vcpusReserved": 0, "vcpuBudget": 8}
+    host = {"hostname": "lima-hostbox", "arch": "arm64", "runtime": {"kind": "docker"}}
+    pool = {"slots": slots, "queue": {"interactive": 0, "batch": 0}, "draining": False}
+    there = Namespace(url="http://127.0.0.1:8817", healthz=lambda: {"version": "0.1.0"},
+                      host=lambda: host | {"isolation": {"statement": statement}},
+                      pool=lambda: pool)  # fmt: skip
+    status(there, Namespace(json=False))
+    assert "isolation:  shared kernel.\npool:" in capsys.readouterr().out

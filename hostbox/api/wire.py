@@ -188,6 +188,14 @@ class Lease(Body):
     ttlSeconds: int = Field(300, ge=30, le=3600)
 
 
+class Desktop(Body):
+    action: Literal["status", "start", "stop", "takeover", "handback",
+                    "request_human", "clear_request"] = "status"  # fmt: skip
+    width: int = Field(1280, ge=320, le=3840)
+    height: int = Field(800, ge=240, le=2160)
+    reason: str | None = Field(None, min_length=1, max_length=256)
+
+
 class Drain(Body):
     resume: bool = False
 
@@ -312,12 +320,15 @@ def host(state) -> dict[str, object]:
     }  # fmt: skip
 
 
-def machine(state, tx, m: t.Machine) -> dict[str, object]:
-    caps, active = state.runtime.capabilities(), tx.active_operation(m.id)
-    desktop = any(
+def has_desktop(state, m: t.Machine) -> bool:
+    return any(
         x.desktop for x in state.templates
         if (x.id, x.version) == (m.template_id, m.template_version)
     )  # fmt: skip
+
+
+def machine(state, tx, m: t.Machine) -> dict[str, object]:
+    caps, active = state.runtime.capabilities(), tx.active_operation(m.id)
     error = m.last_error_code
     running = m.state is t.MachineState.RUNNING
     preserved = running and tx.last_run(m.id).type is t.OperationType.RESUME
@@ -332,7 +343,7 @@ def machine(state, tx, m: t.Machine) -> dict[str, object]:
                     "limitEnforced": caps.disk_limit, "usedBytes": None},
         "runtime": {"kind": state.runtime.kind, "ready": running,
                     "instanceId": m.instance_id, "processesPreserved": preserved},
-        "capabilities": capabilities(caps) | {"desktop": desktop},
+        "capabilities": capabilities(caps) | {"desktop": has_desktop(state, m)},
         "slotHeld": m.instance_id is not None, "priority": m.priority,
         "idleAction": m.idle_action, "idleAfterSeconds": m.idle_after_seconds,
         "maxRunMinutes": m.max_run_minutes, "deleteAt": stamp(m.delete_at),

@@ -1,5 +1,6 @@
 import asyncio
 
+from hostbox.daemon import started_runtime
 from hostbox.domain.capabilities import Capabilities
 from hostbox.runtime import base
 from hostbox.runtime.fake import COUNTER, FakeRuntime
@@ -50,3 +51,17 @@ def test_a_command_that_ended_is_not_running_when_reloaded(tmp_path):
         assert again._host.instances["i-a"].memory.running == {}
 
     asyncio.run(scenario())
+
+
+def test_hostboxds_fake_keeps_no_record_of_its_calls(tmp_path, monkeypatch):
+    """Only a test reads the record, and in hostboxd it grew with every call."""
+    monkeypatch.setenv("HOSTBOX_DATA_DIR", str(tmp_path))
+    runtime, _ = started_runtime("fake", {}, "ours")
+
+    async def churn():
+        for n in range(3):
+            await runtime.ensure_disk(f"m-{n}", 1, None)
+            await runtime.remove_disk(f"m-{n}")
+
+    asyncio.run(churn())
+    assert runtime.calls == []

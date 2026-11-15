@@ -84,7 +84,10 @@ def started(tmp_path):
     process.wait(10)
 
 
-def test_exec_start_is_the_installed_entry_point_and_the_parser_takes_it():
+def test_exec_start_is_the_installed_entry_point_and_the_parser_takes_it(
+    monkeypatch,
+):
+    monkeypatch.setattr("hostbox.cli.parser.MAC", False)
     command, *rest = rendered_argv()
     scripts = tomllib.loads(PYPROJECT.read_text())["project"]["scripts"]
     assert scripts[Path(command).name] == "hostbox.cli.main:main"

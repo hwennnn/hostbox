@@ -1,6 +1,7 @@
 import asyncio
-from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections import Counter
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -95,7 +96,8 @@ class Converger:
         self._now = now
         self._sleep = sleep
         self._tasks: dict[t.MachineId, asyncio.Task[None]] = {}
-        self._images: defaultdict[t.MachineId, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._images: dict[t.MachineId, asyncio.Lock] = {}
+        self._image_users: Counter[t.MachineId] = Counter()
         self.draining = False
         self.saving: set[t.SnapshotId] = set()
         self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
@@ -139,7 +141,7 @@ class Converger:
                 return
             now = self._now()
             try:
-                async with self._images[machine_id]:
+                async with self._image(machine_id):
                     seen, listed = await self._observe(machine, now), True
             except base.RuntimeUnavailable:
                 seen, listed = _assumed(machine, now), False
@@ -165,10 +167,23 @@ class Converger:
             except (base.RuntimeUnavailable, base.DiskBusy, base.ImageMissing):
                 await self._sleep(attempt.next_delay(now))
 
+    @asynccontextmanager
+    async def _image(self, machine_id: t.MachineId) -> AsyncIterator[None]:
+        """The machine's image lock, kept only while someone holds or waits for it."""
+        lock = self._images.setdefault(machine_id, asyncio.Lock())
+        self._image_users[machine_id] += 1
+        try:
+            async with lock:
+                yield
+        finally:
+            self._image_users[machine_id] -= 1
+            if not self._image_users[machine_id]:
+                del self._image_users[machine_id], self._images[machine_id]
+
     async def drop_stray_image(self, machine_id: t.MachineId) -> bool:
         """Decides on the rows of this moment. An operation that begins after that
         observes after the lock, so it never takes the doomed image for its own."""
-        async with self._images[machine_id]:
+        async with self._image(machine_id):
             with self._store.transaction() as tx:
                 row, active = tx.machine(machine_id), tx.active_operation(machine_id)
             if active or (row and row.state in KEEPS_ITS_IMAGE):

@@ -2,11 +2,12 @@ import asyncio
 import dataclasses
 import json
 import struct
+import time
 
 from hostbox.runtime import base
 
-EXEC, STDIN, KILL, OPEN_STREAM, STATS = 1, 2, 3, 4, 5
-STDOUT, STDERR, EXIT, STREAM_OPEN, STATS_RESULT = 16, 17, 18, 19, 20
+EXEC, STDIN, KILL, OPEN_STREAM, STATS, CLOCK = 1, 2, 3, 4, 5, 6
+STDOUT, STDERR, EXIT, STREAM_OPEN, STATS_RESULT, CLOCK_SET = 16, 17, 18, 19, 20, 21
 HEADER = struct.Struct(">BI")
 STATS_BODY = struct.Struct(">5q")
 MAX_PAYLOAD = 1 << 20
@@ -66,3 +67,25 @@ async def open_stream(
 
 async def stats(connection: base.ByteStream, seconds: float = 5) -> base.Stats:
     return parse_stats(await call(connection, frame(STATS), STATS_RESULT, seconds))
+
+
+class NoClock(base.RuntimeUnavailable):
+    """An agent that predates the clock frame closes on it without a word, and one that
+    knows it always answers."""
+
+
+async def set_clock(connection: base.ByteStream, seconds: float = 5) -> int | None:
+    """None once the guest's clock is set, or the guest's own clock in nanoseconds
+    when its kernel refused the set."""
+    request = frame(CLOCK, struct.pack(">q", time.time_ns()))
+    try:
+        reply = await call(connection, request, CLOCK_SET, seconds)
+    except base.RuntimeUnavailable as error:
+        ended = error.__cause__
+        silent = isinstance(ended, asyncio.IncompleteReadError) and not ended.partial
+        if silent and ended.expected == HEADER.size:
+            raise NoClock("the guest agent predates the clock frame") from error
+        raise
+    if len(reply) not in (0, 8):
+        raise base.RuntimeUnavailable("guest agent sent a bad clock frame")
+    return struct.unpack(">q", reply)[0] if reply else None

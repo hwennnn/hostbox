@@ -27,6 +27,13 @@ def test_the_plan_takes_half_the_cpus_and_a_quarter_of_the_memory(
     assert made.disk_gib == 30
 
 
+@pytest.mark.parametrize(("free_gib", "disk_gib"), [(26, 30), (120, 60), (500, 100)])
+def test_the_sparse_disk_is_half_the_macs_free_space_from_30_to_100_gib(
+    free_gib, disk_gib
+):
+    assert plan(8, 16 * GIB, "arm64", "15.1", free_gib * GIB).disk_gib == disk_gib
+
+
 @pytest.mark.parametrize(
     ("machine", "macos", "reason"),
     [("x86_64", "15.1", "Intel"), ("arm64", "13.4.1", "13.5"), ("arm64", "12", "13.5")],
@@ -96,10 +103,12 @@ class Lima:
                 config = {key: made[key] for key in LISTED}
                 self.vm = {"name": "hostbox", "status": "Stopped", "config": config}
             case ("limactl", "shell", "--workdir", "/", "hostbox", "sudo", "hostbox",
-                  "pair"):  # fmt: skip
+                  "pair", "--host=."):  # fmt: skip
                 return "K7QX-29PD\n"
             case (*_, "hostbox", "host", "status", "--json"):
                 return json.dumps({"installId": "i-1", "runtime": self.runtime})
+            case (*_, "hostbox", "host", "status"):
+                return f"hostbox 0.1.0, install i-1.\n{POOL}\nIsolation: none.\n"
             case (*_, "mktemp", "-d", _):
                 return f"{WORK}\n"
             case (*_, "sha256sum", path):
@@ -120,12 +129,19 @@ class Lima:
 
 SHELL = ("limactl", "shell", "--workdir", "/", "hostbox")
 LISTED = ("message", "mounts", "portForwards", "ssh")
+POOL = "Pool: 1 machines at once, 8448 MiB of memory, 9 GiB for all disks."
 OURS = {key: json.loads(template(Vm(4, 4), True))[key] for key in LISTED}
 
 
-def test_the_host_is_made_step_by_step(tmp_path):
+def test_the_host_is_made_step_by_step(tmp_path, capsys):
     lima = Lima(tmp_path)
-    assert lima.make()["runtime"] == "docker"
+    made = lima.make()
+    assert (made["runtime"], made["pool"]) == ("docker", POOL)
+    said = capsys.readouterr().err.splitlines()
+    steps = ("finding limactl", "listing Lima's virtual machines",
+             "making the virtual machine hostbox")  # fmt: skip
+    assert said[:3] == [f"hostbox: {step} ..." for step in steps]
+    assert "hostbox: installing hostbox in it ..." in said
     create = lima.calls[3]
     assert create[:4] == ("limactl", "create", "--tty=false", "--name=hostbox")
     kept = f"{WORK}/{lima.tarball.name}"
@@ -145,7 +161,8 @@ def test_the_host_is_made_step_by_step(tmp_path):
         (*SHELL, "sudo", "rm", "-rf", WORK, f"/tmp/{lima.tarball.name}"),
         ("ready",),
         (*SHELL, "sudo", "hostbox", "host", "status", "--json"),
-        (*SHELL, "sudo", "hostbox", "pair"),
+        (*SHELL, "sudo", "hostbox", "host", "status"),
+        (*SHELL, "sudo", "hostbox", "pair", "--host=."),
     ]  # fmt: skip
     assert [made["nestedVirtualization"] for made in lima.templates] == [True]
     assert lima.saved == [("K7QX-29PD", "i-1")]
@@ -228,12 +245,13 @@ def test_each_step_says_which_step_failed(tmp_path):
         ("limactl", "start"): "starting",
         ("limactl", "copy"): "copying the release",
         (*SHELL, "sudo", "mktemp"): "making a root-only folder",
-        (*SHELL, "sudo", "cp"): "checking the release in it",
+        (*SHELL, "sudo", "cp"): "copying it to the root-only folder",
+        (*SHELL, "sudo", "sha256sum"): "checking the release in it",
         (*SHELL, "sudo", "tar"): "unpacking the release",
         (*SHELL, "sudo", f"{WORK}/uv", "venv"): "making the venv",
         (*SHELL, "sudo", f"{WORK}/uv", "pip"): "installing the wheels",
         (*SHELL, "sudo", "hostbox", "host"): "reading the install",
-        (*SHELL, "sudo", "hostbox", "pair"): "pairing",
+        (*SHELL, "sudo", "hostbox", "pair", "--host=."): "pairing",
     }
     for argv, name in steps.items():
         with pytest.raises(Failed, match=name):

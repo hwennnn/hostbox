@@ -81,7 +81,8 @@ class Tab:
 @pytest.fixture(scope="module")
 def chrome(tmp_path_factory):
     profile = tmp_path_factory.mktemp("chrome")
-    flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run"]
+    flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run",
+             "--use-mock-keychain"]  # fmt: skip
     process = subprocess.Popen(
         [CHROME, *flags, f"--user-data-dir={profile}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

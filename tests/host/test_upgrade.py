@@ -136,7 +136,7 @@ def test_an_upgrade_that_died_after_the_migration_finishes(
     host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
     assert schema(interrupted) == SCHEMA_VERSION and schema(installed) == NEW_SCHEMA
     assert version(box) == "0.2.0" and machine.running
-    assert ("docker", "rmi", "aaaaaaaaaaaa") in machine.calls
+    assert ("docker", "rmi", "aaaaaaaaaaaa") not in machine.calls
     with pytest.raises(Refused, match="0.2.0 is installed"):
         host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
 
@@ -146,7 +146,8 @@ def test_the_installer_finishes_an_interrupted_upgrade(
 ):
     machine.calls = []
     host.install(box, newer, FACTS)
-    assert ("docker", "rmi", "aaaaaaaaaaaa") in machine.calls
+    assert version(box) == "0.2.0" and machine.running
+    assert not (machine.root / "var/lib/hostbox/upgrading.json").exists()
 
 
 def test_a_retry_keeps_the_backup_from_before_the_upgrade(
@@ -290,10 +291,40 @@ def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
         database.execute("INSERT INTO snapshots VALUES ('base', 'snapped22222')")
     host.upgrade(box, newer, FACTS)
     assert sorted(path.name for path in templates.iterdir()) == [
-        "bbbbbbbbbbbb", "named1111111", "snapped22222",
+        "aaaaaaaaaaaa", "bbbbbbbbbbbb", "named1111111", "snapped22222",
     ]  # fmt: skip
     assert ("docker", "rmi", "orphan333333") in machine.calls
     assert ("docker", "rmi", "named1111111") not in machine.calls
+    released = machine.calls.index(
+        ("docker", "rm", "--volumes", "hostbox-hold-base-orphan333333")
+    )
+    assert released < machine.calls.index(("docker", "rmi", "orphan333333"))
+    assert "hostbox-hold-base-named1111111" in machine.containers
+
+
+def test_an_upgrade_gives_each_version_it_keeps_a_holder(
+    box, machine, installed, newer
+):
+    machine.containers.clear()
+    host.upgrade(box, newer, FACTS)
+    assert {"hostbox-hold-base-aaaaaaaaaaaa", "hostbox-hold-base-bbbbbbbbbbbb"} <= (
+        machine.containers
+    )
+
+
+def test_each_template_version_keeps_a_tag_of_its_own_across_the_upgrade(
+    box, machine, installed, newer
+):
+    host.upgrade(box, newer, FACTS)
+    calls = [call[:3] for call in machine.calls if call[:2] in (
+        ("docker", "load"), ("docker", "tag"),
+    )]  # fmt: skip
+    old, new = ("docker", "tag", "aaaaaaaaaaaa"), ("docker", "tag", "bbbbbbbbbbbb")
+    loaded = len(calls) - 1 - calls[::-1].index(("docker", "load", "-i"))
+    assert old in calls[:loaded] and new in calls[loaded:]
+    assert ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:aaaaaaaaaaaa") in (
+        machine.calls
+    )
 
 
 def test_the_real_schema_has_the_columns_a_template_check_reads(tmp_path):
@@ -309,6 +340,173 @@ def test_an_upgrade_keeps_the_previous_version_only(box, machine, installed, new
     host.upgrade(box, third, FACTS)
     found = sorted(path.name for path in (machine.root / "opt/hostbox").iterdir())
     assert found == ["0.2.0", "0.3.0"]
+    assert ("docker", "rmi", "aaaaaaaaaaaa") in machine.calls
+    assert ("docker", "rmi", "bbbbbbbbbbbb") not in machine.calls
+
+
+def test_rollback_tags_the_old_releases_template_latest_alone_again(
+    box, machine, installed, newer
+):
+    host.upgrade(box, newer, FACTS)
+    machine.calls = []
+    host.rollback(box)
+    latest = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:latest")
+    assert latest in machine.calls
+    started = ("systemctl", "enable", "--now", "hostboxd")
+    assert machine.calls.index(latest) < machine.calls.index(started)
+    untag = ("docker", "rmi", "hostbox-template-base:aaaaaaaaaaaa")
+    assert machine.calls.index(latest) < machine.calls.index(untag)
+
+
+def remove_template_before_holders(box, marker):
+    """`remove_template` of a release that knows no holders, word for word."""
+    version = marker.name
+    box.asks("docker", "rmi", f"hostbox-template-{marker.parent.name}:{version}")
+    if box.asks("docker", "image", "inspect", version):
+        return box.asks("docker", "rmi", version)
+    return box.asks("docker", "version")
+
+
+def test_a_rollback_leaves_no_holder_to_a_release_that_knows_none(
+    box, machine, installed, newer
+):
+    host.upgrade(box, newer, FACTS)
+    machine.containers.add("hostbox-hold-shop-cccccccccccc")
+    machine.calls = []
+    host.rollback(box)
+    assert machine.containers == set()
+    said = [" ".join(call) for call in machine.calls]
+    removed = next(i for i, call in enumerate(said) if call.startswith("docker rm "))
+    assert removed < said.index("systemctl stop hostboxd")
+    marker = machine.root / "var/lib/hostbox/templates/base/aaaaaaaaaaaa"
+    assert remove_template_before_holders(box, marker)
+
+
+def test_a_failed_upgrade_gives_latest_back_to_the_version_that_still_runs(
+    box, machine, installed, newer
+):
+    """The load moved `latest` to the new base before the migration failed."""
+    machine.calls = []
+    with pytest.raises(Failed, match="0.1.0 still runs"):
+        host.upgrade(box, newer, FACTS, NEW_SCHEMA, BAD)
+    latest = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:latest")
+    moved = ("docker", "tag", "bbbbbbbbbbbb", "hostbox-template-base:latest")
+    started = ("systemctl", "start", "hostboxd")
+    assert machine.calls.index(moved) < machine.calls.index(latest)
+    assert machine.calls.index(latest) < machine.calls.index(started)
+
+
+def test_an_upgrade_again_after_a_rollback_takes_latest_back(
+    box, machine, installed, newer
+):
+    """The rollback gave `latest` to the old base, and the new one is still held, so
+    nothing loads: the old base keeps a tag of its own and the new takes `latest`."""
+    host.upgrade(box, newer, FACTS)
+    host.rollback(box)
+    machine.calls = []
+    host.upgrade(box, newer, FACTS)
+    old = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:aaaaaaaaaaaa")
+    latest = ("docker", "tag", "bbbbbbbbbbbb", "hostbox-template-base:latest")
+    assert machine.calls.index(old) < machine.calls.index(latest)
+    assert not any(call[:2] == ("docker", "load") for call in machine.calls)
+
+
+@pytest.mark.parametrize("step", [("docker", "load"), ("systemctl", "stop")])
+def test_an_upgrade_that_fails_before_it_migrates_leaves_the_old_base_as_it_was_tagged(
+    box, machine, installed, newer, step
+):
+    def full(argv):
+        if tuple(argv[:2]) == step:
+            raise Failed("no space left on device")
+        return machine(argv)
+
+    machine.calls = []
+    with pytest.raises(Failed, match="no space left"):
+        host.upgrade(replace(box, run=full), newer, FACTS)
+    gave = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:aaaaaaaaaaaa")
+    took = ("docker", "rmi", "hostbox-template-base:aaaaaaaaaaaa")
+    latest = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:latest")
+    assert machine.calls.index(gave) < machine.calls.index(latest)
+    assert machine.calls.index(latest) < machine.calls.index(took)
+    assert version(box) == "0.1.0" and machine.running
+
+
+def test_an_upgrade_that_cannot_write_its_marker_gives_the_old_base_its_tags_back(
+    box, machine, installed, newer, monkeypatch
+):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("hostbox.host.release.write", full)
+    machine.calls = []
+    with pytest.raises(OSError, match="No space left"):
+        host.upgrade(box, newer, FACTS)
+    loaded = next(call for call in machine.calls if call[:2] == ("docker", "load"))
+    latest = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:latest")
+    assert machine.calls.index(loaded) < machine.calls.index(latest)
+    assert version(box) == "0.1.0" and machine.running
+
+
+def test_an_upgrade_tags_no_template_the_host_never_loaded(
+    box, machine, installed, tmp_path
+):
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    listed = json.loads((newer.folder / "manifest.json").read_text())
+    listed["templates"]["extra"] = listed["templates"]["base"] | {"version": "c" * 12}
+    (newer.folder / "manifest.json").write_text(json.dumps(listed))
+    machine.calls = []
+    host.upgrade(box, type(newer).at(newer.folder), FACTS)
+    assert not [call for call in machine.calls if "cccccccccccc" in call]
+    assert version(box) == "0.2.0"
+
+
+def test_a_rollback_that_cannot_retag_has_not_moved_to_the_old_version(
+    box, machine, installed, newer
+):
+    """The old version would finish a rollback killed after the link moved, and it
+    knows nothing of the tags, so the tags come first."""
+    host.upgrade(box, newer, FACTS)
+
+    def refusing(argv):
+        if tuple(argv[:2]) == ("docker", "tag"):
+            raise Failed("Cannot connect to the Docker daemon")
+        return machine(argv)
+
+    with pytest.raises(Failed, match="Cannot connect"):
+        host.rollback(replace(box, run=refusing))
+    assert version(box) == "0.2.0"
+    assert host.rollback(box) == "0.1.0"
+    assert ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:latest") in (
+        machine.calls
+    )
+
+
+def test_an_engine_that_does_not_answer_has_removed_no_template(box, machine, tmp_path):
+    marker = tmp_path / "base" / "aaaaaaaaaaaa"
+
+    def down(argv):
+        raise Failed("Cannot connect to the Docker daemon")
+
+    assert not host.remove_template(replace(box, run=down), marker)
+    assert host.remove_template(box, marker)  # no such image, and the engine said so
+
+
+@pytest.mark.parametrize("silent", [("docker", "tag"), ("docker",)])
+def test_an_upgrade_that_cannot_keep_the_old_base_tagged_loads_nothing(
+    box, machine, installed, newer, silent
+):
+    """The load would take `latest` off the old base, its one tag."""
+
+    def refusing(argv):
+        if tuple(argv[: len(silent)]) == silent:
+            raise Failed("Cannot connect to the Docker daemon")
+        return machine(argv)
+
+    machine.calls = []
+    with pytest.raises(Failed, match="Cannot connect"):
+        host.upgrade(replace(box, run=refusing), newer, FACTS)
+    assert not any(call[:2] == ("docker", "load") for call in machine.calls)
+    assert version(box) == "0.1.0" and machine.running
 
 
 def test_install_of_a_newer_release_is_an_upgrade(box, machine, installed, newer):

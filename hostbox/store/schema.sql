@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS idempotency (
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, machine_id TEXT, operation_id TEXT, data TEXT NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS events_of_kind ON events (kind, at);
 
 CREATE TABLE IF NOT EXISTS execs (
     id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, command TEXT NOT NULL, exit_code INTEGER,

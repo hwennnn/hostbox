@@ -55,6 +55,7 @@ class HostFacts:
     pool_gib: int = 0
     apple_vm: bool = False
     runtime: str = ""
+    data_empty: bool = False
 
 
 def command(argv: Sequence[str]) -> str:
@@ -110,6 +111,7 @@ def probe(
         pool_gib=_pool_gib(root),
         apple_vm=in_apple_vm(root),
         runtime=_installed_runtime(_text(root / "etc/hostbox/config.toml")),
+        data_empty=_empty(root / DATA.lstrip("/")),
     )
 
 
@@ -139,6 +141,14 @@ def limits_disks(mountinfo: str) -> bool:
         return False
     kind, _, options = found
     return kind == "xfs" and "prjquota" in options.split(",")
+
+
+def _empty(folder: Path) -> bool:
+    """Absent or empty, which is where the installer makes its disk pool."""
+    try:
+        return not folder.exists() or not any(folder.iterdir())
+    except OSError:
+        return False
 
 
 def _denied(path: Path) -> bool:

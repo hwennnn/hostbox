@@ -108,6 +108,16 @@ def test_any_mount_on_the_folder_itself_counts_as_mounted(
     assert facts(tmp_path, closed_port).data_mounted is mounted
 
 
+def test_an_absent_or_empty_folder_is_where_the_installer_makes_a_pool(
+    tmp_path, closed_port
+):
+    assert facts(tmp_path, closed_port).data_empty
+    (tmp_path / "var/lib/hostbox").mkdir(parents=True)
+    assert facts(tmp_path, closed_port).data_empty
+    write(tmp_path, "var/lib/hostbox/hostbox.sqlite3", "")
+    assert not facts(tmp_path, closed_port).data_empty
+
+
 def test_probe_reads_the_rows_of_the_hosts_table(tmp_path, closed_port):
     write(tmp_path, "run/systemd/system/.keep", "")
     write(tmp_path, "sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")

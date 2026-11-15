@@ -198,6 +198,6 @@ def test_the_export_tools_are_not_listed_as_a_template(monkeypatch):
 
     monkeypatch.setattr("hostbox.cli.template.subprocess.run", docker)
     assert template.tools() == "sha256:tools"
-    (argv,) = calls
-    assert "hostbox-template-export" not in argv
-    assert not any(word.startswith("hostbox.template=") for word in argv)
+    words = [word for argv in calls for word in argv]
+    assert "hostbox-template-export" not in words
+    assert not any(word.startswith("hostbox.template=") for word in words)

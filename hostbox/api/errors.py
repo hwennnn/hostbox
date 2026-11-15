@@ -13,9 +13,13 @@ class ApiError(Exception):
     operation_id: str | None = None
     capability: str | None = None
     retry_after: int | None = None
+    controller: str | None = None
+    since: str | None = None
 
     def render(self, request_id: str) -> JSONResponse:
         extra = {"capability": self.capability} if self.capability else {}
+        if self.controller:
+            extra |= {"controller": self.controller, "since": self.since}
         wait = self.retry_after
         headers = {"Retry-After": str(wait)} if wait else None
         return JSONResponse({"error": extra | {

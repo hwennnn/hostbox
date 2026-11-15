@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -398,12 +399,19 @@ def test_exec_runs_as_the_requested_user(tmp_path):
 
 @run
 async def test_malformed_frame_closes_the_connection(agent):
-    for sent in (b"\x01\xff\xff\xff\xff", wire.frame(99), wire.frame(1, b"{}")):
+    bad = b"\x01\xff\xff\xff\xff", wire.frame(99), wire.frame(1, b"{}"), wire.frame(6)
+    for sent in (*bad, wire.frame(6, bytes(7)), wire.frame(6, bytes(8))):
         reader, writer = await asyncio.open_unix_connection(agent)
         writer.write(sent)
         assert await reader.read() == b""
     reader, writer = await start(agent, "echo", "still here")
     assert await wire.read_frame(reader) == (wire.STDOUT, b"still here\n")
+
+
+@run
+async def test_an_agent_that_may_not_set_the_clock_answers_with_its_own(agent):
+    guest = await wire.set_clock(await asyncio.open_unix_connection(agent))
+    assert guest is None or abs(guest - time.time_ns()) < 5e9
 
 
 @run
@@ -426,7 +434,8 @@ async def test_hostile_bytes_are_typed_errors():
 
 @run
 async def test_hostile_replies_to_a_call_are_typed_errors():
-    for sent in (b"", wire.frame(16), wire.frame(20, bytes(40)), wire.frame(19, b"x")):
+    replies = wire.frame(19, b"x"), wire.frame(21, b"x")
+    for sent in (b"", wire.frame(16), wire.frame(20, bytes(40)), *replies):
         reader = asyncio.StreamReader()
         reader.feed_data(sent)
         guest = reader, SimpleNamespace(write=len)
@@ -434,3 +443,5 @@ async def test_hostile_replies_to_a_call_are_typed_errors():
             await wire.open_stream(guest, TcpPort(80), 0.01)
         with pytest.raises(RuntimeUnavailable):
             await wire.stats(guest, 0.01)
+        with pytest.raises(RuntimeUnavailable):
+            await wire.set_clock(guest, 0.01)

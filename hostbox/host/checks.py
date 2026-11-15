@@ -13,6 +13,7 @@ from hostbox.host.plan import (
     budget_in,
     isolation,
     pick_runtime,
+    pool_image_gib,
     size_pool,
 )
 from hostbox.host.probe import HOSTBOXD, METADATA, PORT, HostFacts
@@ -189,9 +190,22 @@ def _disk(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK, found
 
 
+def _pool_made(f: HostFacts) -> int:
+    """The disk budget of the pool an install would make here, or 0 for none."""
+    if f.quota_mount or f.data_mounted or f.pool_gib or not f.data_empty:
+        return 0
+    return budget_in(min(f.disk_free_gib // 2, f.disk_free_gib - DISK_LEFT_FREE_GIB))
+
+
 def _disk_limit(f: HostFacts) -> tuple[Verdict, str]:
     if f.quota_mount:
         return Verdict.OK, "/var/lib/hostbox is XFS with project quota"
+    if budget := _pool_made(f):
+        return Verdict.OK, (
+            f"the installer makes a disk pool of {pool_image_gib(budget)} GiB at "
+            f"/var/lib/hostbox-pool.img, of the {f.disk_free_gib} GiB free, and "
+            f"limits each disk in it, {budget} GiB for all of them"
+        )
     return Verdict.NOTE, (
         "disks are not limited: /var/lib/hostbox is not an XFS mount with project quota"
     )
@@ -265,7 +279,8 @@ def _isolation(f: HostFacts) -> dict[str, object] | None:
     if f.apple_vm and f.kvm_failed is None and f.runtime == "firecracker":
         return isolation(VirtualMachine(), f.virt != "none", apple_vm=True)
     wall = pick_runtime(f.kvm_failed, False, f.virt, apple_vm=f.apple_vm)
-    return isolation(wall, f.virt != "none", disk_limit=f.quota_mount)
+    limited = f.quota_mount or bool(_pool_made(f))
+    return isolation(wall, f.virt != "none", disk_limit=limited)
 
 
 def report(f: HostFacts) -> Report:

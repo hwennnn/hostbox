@@ -132,6 +132,8 @@ def test_an_owners_dockerfile_makes_a_template_a_create_accepts(rig, tmp_path):
         assert rig("exec", "t", "--", "cat /etc/mark").stdout == "mine\n"
         assert rig("rm", "t", "--yes").returncode == 0
     finally:
+        if holders := docker("ps", "-aq", "--filter", f"label=hostbox.hold={name}"):
+            docker("rm", "--volumes", *holders)
         shown = ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
         tags = docker(*shown, f"hostbox-template-{name}")
         tags += docker(*shown, f"hostbox-candidate-{name}")

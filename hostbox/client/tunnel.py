@@ -47,10 +47,25 @@ def tunnel_command(ssh: Ssh, path: str) -> list[str]:
     return ssh.command("-N", "-L", f"{path}:{HOSTBOXD}", *OPTIONS)
 
 
+# No saved host has this name. A command sent to a host names it, so the account
+# there cannot send it on to a host of its own.
+HERE = "."
+
+
 def on_host(ssh: Ssh, *words: str) -> tuple[int | None, str, str]:
     """sshd joins the words after the destination and hands them to the
     login shell, so each word is quoted to arrive as typed."""
-    command = [*ssh.command(), *map(shlex.quote, words)]
+    return ran([*ssh.command(), *map(shlex.quote, words)])
+
+
+def in_lima(name: str, *words: str) -> tuple[int | None, str, str]:
+    """limactl shell quotes each word for the guest's shell itself."""
+    if not PART.fullmatch(name):
+        return None, "", f"{name!r} is not a Lima virtual machine's name"
+    return ran(["limactl", "shell", "--workdir", "/", name, *words])
+
+
+def ran(command: list[str]) -> tuple[int | None, str, str]:
     try:
         done = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -62,7 +77,7 @@ def on_host(ssh: Ssh, *words: str) -> tuple[int | None, str, str]:
 
 
 def fetch_code(ssh: Ssh) -> str:
-    status, out, said = on_host(ssh, "sudo", "hostbox", "pair")
+    status, out, said = on_host(ssh, "sudo", "hostbox", "pair", f"--host={HERE}")
     if status == 0 and (lines := out.split()):
         return lines[-1]
     message = f"{said}; run sudo hostbox pair on the host and pass the code with --pair"

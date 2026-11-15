@@ -5,6 +5,7 @@ import secrets
 import socket
 import sys
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
@@ -39,6 +40,7 @@ HOSTBOX_UP_WALL = SharedKernel(
 FAKE_TEMPLATE = t.Template(
     id="base", version="fake", digest="sha256:fake", desktop=False, min_mem_mib=256
 )
+FAKE_DESKTOP = replace(FAKE_TEMPLATE, id="desktop", desktop=True, min_mem_mib=2048)
 
 
 class CannotStart(Exception):
@@ -106,8 +108,11 @@ def started_runtime(
     if kind == "fake":
         capabilities = Capabilities(True, False, False, False, 0)
         state_dir = dirs().data / "fake"
-        templates = (FAKE_TEMPLATE,)
-        return FakeRuntime(capabilities, install_id, None, templates, state_dir), {}
+        templates = (FAKE_TEMPLATE, FAKE_DESKTOP)
+        runtime = FakeRuntime(
+            capabilities, install_id, None, templates, state_dir, recording=False
+        )
+        return runtime, {}
     if kind == "firecracker":
         try:
             runtime = FirecrackerRuntime(

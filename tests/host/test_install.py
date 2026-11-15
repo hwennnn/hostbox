@@ -101,6 +101,26 @@ def test_rerun_changes_nothing(box, machine, release):
     assert machine.changing() == []
 
 
+def holds(machine, version):
+    name, image = f"hostbox-hold-base-{version}", f"hostbox-template-base:{version}"
+    tagged = machine.calls.index(("docker", "tag", version, image))
+    return [
+        call for call in machine.calls[tagged:]
+        if call[:2] == ("docker", "create") and name in call and call[-1] == image
+    ]  # fmt: skip
+
+
+def test_the_base_template_has_a_holder_so_a_prune_leaves_it(box, machine, release):
+    host.install(box, release, FACTS)
+    assert holds(machine, "aaaaaaaaaaaa")
+    create = next(call for call in machine.calls if call[:2] == ("docker", "create"))
+    assert "--network" in create and create[create.index("--network") + 1] == "none"
+    machine.containers.clear()  # a prune of stopped containers took it
+    machine.calls = []
+    host.install(box, release, replace(FACTS, install_id="x", port_holder="hostboxd"))
+    assert [call[:2] for call in machine.changing()] == [("docker", "create")]
+
+
 def subordinate(machine):
     return [(machine.root / "etc" / name).read_text() for name in ("subuid", "subgid")]
 
@@ -218,6 +238,11 @@ def test_no_pairing_code_off_a_terminal():
     ssh = host.connect_lines(None, "ann", "10.0.0.2", True, never)
     assert ssh.splitlines()[0] == "hostbox connect ssh://ann@10.0.0.2"
     assert "hostbox host expose" in ssh
+    assert ssh.splitlines()[1] == "then: hostbox token create laptop"
+    for printed in (lines, on_terminal):
+        then = "then, on this host: sudo hostbox token create laptop"
+        assert printed.splitlines()[-1] == then
+    assert "<" not in lines + on_terminal + ssh
 
 
 def serving(calls):
@@ -388,6 +413,9 @@ def test_purge_needs_the_hostname(box, machine, release):
     assert ("docker", "volume", "ls", "-q", "--filter", label) in machine.calls
     removing = [" ".join(c) for c in machine.calls if c[0] in ("apt-get", "dnf")]
     assert removing == []
+    untag, image = "hostbox-template-base:aaaaaaaaaaaa", "aaaaaaaaaaaa"
+    removed = [c[2] for c in machine.calls if c[:2] == ("docker", "rmi")]
+    assert removed[-2:] == [untag, image]
 
 
 @pytest.mark.parametrize("purge", [False, True])
@@ -573,6 +601,14 @@ def test_a_broken_config_is_repaired(box, machine, release):
     assert config.read_text() == wanted
 
 
+def test_purge_removes_every_holder_wherever_it_was_made(box, machine, release):
+    host.install(box, release, FACTS)
+    machine.containers.add("hostbox-hold-shop-cccccccccccc")  # template build made it
+    host.uninstall(box, no_machines, "host", True, "host")
+    assert machine.containers == set()
+    assert ("docker", "rmi", "aaaaaaaaaaaa") in machine.calls
+
+
 def test_purge_stops_with_no_install_id(box, machine, release):
     host.install(box, release, FACTS)
     (machine.root / "etc/hostbox/install_id").unlink()
@@ -593,5 +629,6 @@ def test_purge_stops_with_no_install_id(box, machine, release):
 )
 def test_a_change_to_the_host_needs_root_before_it_starts(argv, monkeypatch, capsys):
     monkeypatch.setattr("os.geteuid", lambda: 1000)
+    monkeypatch.setattr("hostbox.cli.parser.MAC", False)
     assert main(list(argv)) == 1
     assert "try sudo" in capsys.readouterr().err

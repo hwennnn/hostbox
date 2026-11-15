@@ -94,11 +94,12 @@ def summary(state: dict) -> str:
 
 def status(client: Client, args) -> None:
     health, host, state = client.healthz(), client.host(), client.pool()
+    wall = host["isolation"]["statement"].splitlines()[0]
     text = table([
         ("hostboxd:", f"up at {client.url}, version {health['version']}"),
         ("host:", f"{host['hostname']}, {host['arch']}"),
         ("runtime:", host["runtime"]["kind"]),
-        ("isolation:", host["isolation"]["statement"].removeprefix("Isolation: ")),
+        ("isolation:", wall.removeprefix("Isolation: ")),
         ("pool:", summary(state)),
     ])  # fmt: skip
     show(args, {"hostboxd": health, "host": host, "pool": state}, text)

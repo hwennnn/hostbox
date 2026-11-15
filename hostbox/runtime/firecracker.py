@@ -4,6 +4,7 @@ import fcntl
 import fnmatch
 import functools
 import json
+import logging
 import os
 import shutil
 import signal
@@ -37,6 +38,8 @@ NETNS = Path("/var/run/netns")
 VMM_MEM_MIB, PIDS_MAX, OVERHEAD_MIB, MIN_MEM_MIB = 64, 64, 12, 256
 GUEST_UID, BOOT_SECONDS, FLUSH_SECONDS, SNAPSHOT_SECONDS = 1000, 30, 5, 300
 CONNECT_SECONDS, RESTART_SECONDS = 5, 1
+CLOCK_TRIES, CLOCK_SECONDS = 3, 2
+OLD_AGENT = "the guest agent predates the clock frame, so the clock stays as it was"
 CPU_PERIOD_USEC, CPU_WEIGHT, VMM_NOFILE = 100_000, 100, 1024
 DRIVE_BYTES_PER_SECOND, DRIVE_OPS_PER_SECOND = 50 * 2**20, 2000
 HOMES = {"agent": "/data/home", "desktop": "/data/desktop", "init": "/"}
@@ -319,6 +322,8 @@ class FirecrackerRuntime:
         self.records = self.installs / install_id / "instances"
         self.blanks = root / "blank"
         self.locks: dict[str, int] = {}
+        # A new hostboxd cannot know which sets failed, so its first tick tries each.
+        self.unclocked = {vm.instance_id for vm in self._vms() if vm.phase == "ready"}
         self.wiring, self.claiming = threading.Lock(), threading.Lock()
         for folder in (
             self.disks, self.images, self.snapshots, self.records, self.blanks,
@@ -902,7 +907,7 @@ class FirecrackerRuntime:
         await asyncio.to_thread(self._unlink_image, vm)
         self._reached("removal")
         await self._api(vm, "PATCH", "/vm", {"state": "Resumed"})
-        return self._save(replace(vm, phase="ready"))
+        return await self._wait_ready(vm, trust=False)
 
     async def _connect(self, vm: _Vm) -> base.ByteStream:
         try:
@@ -921,14 +926,15 @@ class FirecrackerRuntime:
             raise base.RuntimeUnavailable(f"vsock: {error!r}") from error
         raise base.RuntimeUnavailable("the guest agent is not listening")
 
-    async def _wait_ready(self, vm: _Vm) -> _Vm:
+    async def _wait_ready(self, vm: _Vm, trust: bool = True) -> _Vm:
         deadline = time.monotonic() + BOOT_SECONDS
         while self._alive(vm):
             with suppress(base.RuntimeUnavailable):
                 connection = await self._connect(vm)
                 try:
                     await wire.stats(connection)
-                    if vm.secrets:
+                    await self._clock(vm)
+                    if trust and vm.secrets:
                         await self._trust(vm)
                     return self._save(replace(vm, phase="ready"))
                 finally:
@@ -937,6 +943,45 @@ class FirecrackerRuntime:
                 raise base.RuntimeUnavailable(f"{vm.instance_id} did not answer")
             await asyncio.sleep(0.002)
         return vm
+
+    async def _set_clock(self, vm: _Vm) -> str | None:
+        """Why the guest's clock is still not the host's, or None."""
+        try:
+            connection = await self._connect(vm)
+            try:
+                guest = await wire.set_clock(connection, CLOCK_SECONDS)
+            finally:
+                connection[1].close()
+        except wire.NoClock:
+            logging.warning("%s: %s", vm.instance_id, OLD_AGENT)
+            return None
+        except base.RuntimeUnavailable as error:
+            return f"{error}"
+        if guest is None:
+            return None
+        behind = (time.time_ns() - guest) / 1e9
+        return f"the guest refused it, and its clock is {behind:.1f} s behind"
+
+    async def _clock(self, vm: _Vm) -> None:
+        """A failed set leaves the guest ready, and each reconciler tick tries again."""
+        for _ in range(CLOCK_TRIES):
+            if (why := await self._set_clock(vm)) is None:
+                return self.unclocked.discard(vm.instance_id)
+        if vm.instance_id not in self.unclocked:
+            said = f"the clock was not set and may be behind: {why}; trying each tick"
+            logging.warning("%s: %s", vm.instance_id, said)
+        self.unclocked.add(vm.instance_id)
+
+    async def set_clocks(self) -> None:
+        async def again(id: str) -> None:
+            vm = self._read(id)
+            if vm is None or vm.phase != "ready" or not self._alive(vm):
+                self.unclocked.discard(id)
+            elif await self._set_clock(vm) is None:
+                self.unclocked.discard(id)
+                logging.info("%s: the clock is set", id)
+
+        await asyncio.gather(*map(again, [*self.unclocked]))
 
     async def _trust(self, vm: _Vm) -> None:
         """The guest's bundle in /run, which a memory image keeps and a boot empties."""
@@ -967,9 +1012,7 @@ class FirecrackerRuntime:
         saved = vm.phase == "suspended" and (self.images / vm.machine_id).exists()
         phase = PHASES[vm.phase] if alive and not saved else "exited"
         begun = datetime.fromisoformat(vm.started_at)
-        return base.InstanceStatus(
-            vm.instance_id, vm.machine_id, phase, reason, begun
-        )
+        return base.InstanceStatus(vm.instance_id, vm.machine_id, phase, reason, begun)
 
     def _exit_reason(self, vm: _Vm) -> Literal["oom", "exited"]:
         with suppress(FileNotFoundError):
@@ -1132,7 +1175,7 @@ class FirecrackerRuntime:
 
     async def _exec(self, vm: _Vm, spec: base.ExecSpec) -> _Exec:
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
-        machine = vm.env if spec.user != "init" else {}
+        machine = vm.env if spec.user == "agent" else {}
         env = {"HOME": HOMES[spec.user]} | machine | spec.env | {base.EXEC_TOKEN: token}
         with base.unsent():
             reader, writer = await self._connect(vm)

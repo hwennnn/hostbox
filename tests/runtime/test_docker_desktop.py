@@ -159,7 +159,8 @@ def test_agent_cannot_reach_the_screen_and_desktop_can(desktop, act):
 
 def test_x_asks_for_its_cookie_and_only_an_ancestor_reads_memory(desktop):
     forged = "export XAUTHORITY=/tmp/forged-$(id -u); xauth add :0 . 0123456789abcdef; "
-    one = "Xvnc :1 -rfbunixpath /tmp/one -rfbport -1 </dev/null >/dev/null 2>&1 &"
+    one = ("Xvnc :1 -rfbunixpath /tmp/one -rfbport -1 </dev/null >/dev/null 2>&1 & "
+           "echo $! >/run/hostbox-desktop/probe-pid;")
 
     async def scenario():
         for user in ("agent", "desktop"):
@@ -172,11 +173,19 @@ def test_x_asks_for_its_cookie_and_only_an_ancestor_reads_memory(desktop):
         for user in ("agent", "desktop"):
             said = await run(desktop, user, CONNECT + "@/tmp/.X11-unix/X1")
             assert said[1] == b"connected\n", said
-        await run(desktop, "desktop", "pkill -f 'Xvnc :1'")
+        await run(desktop, "desktop", "kill $(cat /run/hostbox-desktop/probe-pid)")
         assert (await run(desktop, "desktop", MEM))[1] == b"1\n"
+        yama = "cat /proc/sys/kernel/yama/ptrace_scope"
+        code, out, err = await run(desktop, "agent", yama)
+        assert code == 0 or b"No such file or directory" in err, (code, out, err)
+        scope = int(out) if code == 0 else 0
+        print(f"Yama ptrace_scope={scope}" if code == 0 else "Yama is absent")
         for user in ("agent", "desktop"):
-            _, _, err = await run(desktop, user, MEM + XVNC)
-            assert b"PermissionError" in err, (user, err)
+            code, out, err = await run(desktop, user, MEM + XVNC)
+            if user == "desktop" and scope == 0:
+                assert (code, out) == (0, b"1\n"), (code, out, err)
+            else:
+                assert b"PermissionError" in err, (user, err)
 
     asyncio.run(scenario())
 

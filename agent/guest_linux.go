@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -30,6 +31,11 @@ func becomeInit() {
 		if err := syscall.Mount(m.source, m.target, m.fstype, m.flags, m.data); err != nil {
 			fmt.Fprintln(os.Stderr, "hostbox-agent: mount", m.target, err)
 		}
+	}
+	if err := makeLease(); err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: no dead-man lease:", err)
+	} else {
+		go keepLease()
 	}
 	if err := growData(); err != nil {
 		fmt.Fprintln(os.Stderr, "hostbox-agent: grow /data", err)
@@ -56,6 +62,42 @@ func becomeInit() {
 			}
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// makeLease gives the lease and its folder to init, as hostbox-init makes them in a
+// container, so only an exec as init renews it.
+func makeLease() error {
+	owner := int(users["init"])
+	if err := os.Mkdir(filepath.Dir(leasePath), 0o755); err != nil {
+		return err
+	}
+	if err := os.Chown(filepath.Dir(leasePath), owner, owner); err != nil {
+		return err
+	}
+	lease, err := os.OpenFile(leasePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return lease.Chown(owner, owner)
+}
+
+// keepLease ends the guest once the lease has gone unrenewed for the watch's checks.
+// A reboot is how a Firecracker guest ends: its VMM exits.
+func keepLease() {
+	watch := leaseWatch{checks: leaseChecks(os.Args[1:])}
+	for {
+		time.Sleep(leaseEvery)
+		var changed time.Time
+		if info, err := os.Lstat(leasePath); err == nil {
+			changed = info.ModTime()
+		}
+		if watch.expired(changed) {
+			fmt.Fprintln(os.Stderr, "hostbox-agent: the dead-man lease expired")
+			syscall.Sync()
+			syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
+		}
 	}
 }
 

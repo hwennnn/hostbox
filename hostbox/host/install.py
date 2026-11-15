@@ -6,7 +6,7 @@ import sqlite3
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -70,8 +70,11 @@ from hostbox.host.release import (
     add_template,
     add_vm,
     check_unfinished,
+    holder_name,
+    keep_tags,
     numbers,
     point_link,
+    unhold,
     unpack,
 )
 from hostbox.host.uids import reserve
@@ -92,6 +95,8 @@ KEPT = (
 Wall = VirtualMachine | SharedKernel
 EXPOSE_LATER = 'to reach it inside your tailnet later, run "sudo hostbox host expose"'
 PAIR_LATER = 'run "sudo hostbox pair" on the host for a code'
+THEN = "then: hostbox token create laptop"
+THEN_HERE = "then, on this host: sudo hostbox token create laptop"
 
 
 @dataclass(frozen=True)
@@ -438,12 +443,26 @@ def named_templates(database: Path) -> set[tuple[str, str]]:
     return set(found)
 
 
-def prune_templates(box: Box, release: Release) -> None:
+def remove_template(box: Box, marker: Path) -> bool:
+    """The engine refuses to remove an image by id while it has two tags, or while
+    its holder uses it."""
+    version = marker.name
+    box.asks("docker", "rm", "--volumes", holder_name(marker.parent.name, version))
+    box.asks("docker", "rmi", f"hostbox-template-{marker.parent.name}:{version}")
+    if box.asks("docker", "image", "inspect", version):
+        return box.asks("docker", "rmi", version)
+    # No image only if the engine answered: one that did not has removed nothing.
+    return box.asks("docker", "version")
+
+
+def prune_templates(box: Box, *releases: Release) -> None:
+    """The release before is kept for a rollback, and so are its templates."""
     keep = named_templates(box.at(DATABASE))
-    keep |= {(name, entry["version"]) for name, entry in release.templates.items()}
+    for release in releases:
+        keep |= {(name, entry["version"]) for name, entry in release.templates.items()}
     for marker in box.at(TEMPLATES).glob("*/[!.]*"):
         wanted = (marker.parent.name, marker.name) in keep
-        if not wanted and box.asks("docker", "rmi", marker.name):
+        if not wanted and remove_template(box, marker):
             remove(box, f"{TEMPLATES}/{marker.parent.name}/{marker.name}")
 
 
@@ -460,9 +479,19 @@ def upgrade(
     facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
     resuming = unfinished(box) is not None
     home = unpack(box, release)
-    add_base(box, home, release, wall)
-    reserve(box)
-    stop_hostboxd(box)
+    try:
+        add_base(box, home, release, wall)
+        if isinstance(wall, SharedKernel):
+            take_latest(box, release)
+        reserve(box)
+        stop_hostboxd(box)
+    except (Failed, OSError):
+        # The old version still runs, or will: it lists a base by `latest` and removes
+        # one by id, which the engine refuses while the base holds a second tag.
+        if isinstance(wall, SharedKernel) and not resuming:
+            with suppress(Failed, OSError):
+                tag_latest(box, Release.at(box.at(OPT) / old / "release"))
+        raise
     database = box.at(DATABASE)
     try:
         if not resuming:
@@ -473,6 +502,8 @@ def upgrade(
         if resuming:
             raise Failed(f"{why}. {FINISH}") from why
         remove(box, UPGRADING)
+        if isinstance(wall, SharedKernel):
+            tag_latest(box, Release.at(box.at(OPT) / old / "release"))
         box.run(("systemctl", "start", "hostboxd"))
         raise Failed(f"the upgrade stopped, and {old} still runs: {why}") from why
     identity(box, options.adopt)
@@ -484,7 +515,7 @@ def upgrade(
         apply(box, changed, pool)
     except Failed as why:
         raise Failed(f"{why}. {FINISH}") from why
-    prune_templates(box, release)
+    prune_templates(box, release, Release.at(box.at(OPT) / old / "release"))
     remove_homes(box, old, release.version)
     remove(box, UPGRADING)
     url = f"https://{names[0]}" if (names := allowed_hosts(config)) else None
@@ -514,6 +545,9 @@ def rollback(box: Box) -> str:
     if not backup.exists():
         raise Refused(f"no backup at {backup}")
     current = installed_version(box)
+    if saved_config(box).get("runtime") == "docker":
+        # A release that knows no holders cannot remove a version a holder uses.
+        unhold(box)
     files = json.loads(read(box, f"{BACKUPS}/.{previous}.json") or "{}")
     fresh = spare(database)
     try:
@@ -531,12 +565,37 @@ def rollback(box: Box) -> str:
     try:
         settle(box, changed, saved_pool(config["pool"], config["limits"]))
         remove(box, APPLYING)
+        # Before the link: a rollback killed here is finished by the old version,
+        # which knows nothing of these tags.
+        tag_latest(box, Release.at(box.at(OPT) / previous / "release"))
         point_link(box, previous)
         start(box, changed)
     except Failed as why:
         raise Failed(f"{why}. {FINISH}") from why
     remove(box, UPGRADING)
     return previous
+
+
+def take_latest(box: Box, release: Release) -> None:
+    """A rollback gave `latest` back to the release before, and an upgrade to a release
+    still held loads nothing. Each version there keeps a tag of its own first, since
+    one with no tag is not listed, and on the containerd image store is gone."""
+    for name, entry in release.templates.items():
+        # A release may carry a template this host never loaded.
+        if box.at(f"{TEMPLATES}/{name}/{entry['version']}").exists():
+            keep_tags(box, name)
+            latest = f"hostbox-template-{name}:latest"
+            box.run(("docker", "tag", entry["version"], latest))
+
+
+def tag_latest(box: Box, release: Release) -> None:
+    """On Docker an old version lists only images tagged `latest` as templates, and
+    removes one by its id, which the engine refuses while it has a second tag."""
+    for name, entry in release.templates.items():
+        if box.at(f"{TEMPLATES}/{name}/{entry['version']}").exists():
+            repo = f"hostbox-template-{name}"
+            box.run(("docker", "tag", entry["version"], f"{repo}:latest"))
+            box.asks("docker", "rmi", f"{repo}:{entry['version']}")
 
 
 def uninstall(
@@ -623,8 +682,10 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
         found = box.run(("docker", *find, "--filter", label)).split()
         if found:
             box.run(("docker", *deleting, *found))
+    if docker:
+        unhold(box)
     for marker in box.at(TEMPLATES).glob("*/[!.]*") if docker else ():
-        box.asks("docker", "rmi", marker.name)
+        remove_template(box, marker)
     remove_pool(box)
     remove_tree(box, DATA)
     remove_tree(box, CONFIG_DIR)
@@ -683,7 +744,7 @@ def connect_lines(
     url: str | None, user: str, address: str, terminal: bool, pair: Callable[[], str]
 ) -> str:
     if url is None:
-        return f"hostbox connect ssh://{user}@{address}\n{EXPOSE_LATER}"
+        return f"hostbox connect ssh://{user}@{address}\n{THEN}\n{EXPOSE_LATER}"
     if terminal:
-        return f"hostbox connect {url} --pair {pair()}"
-    return f"hostbox connect {url}\n{PAIR_LATER}"
+        return f"hostbox connect {url} --pair {pair()}\n{THEN_HERE}"
+    return f"hostbox connect {url}\n{PAIR_LATER}\n{THEN_HERE}"

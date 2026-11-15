@@ -871,6 +871,25 @@ def test_templates_are_the_images_template_build_tagged():
     ]  # fmt: skip
 
 
+def test_every_version_template_build_tagged_is_listed_and_latest_last():
+    def image(id, created, *tags):
+        labels = {"hostbox.template": "base"}
+        return {"Id": f"sha256:{id}", "Labels": labels, "RepoTags": list(tags),
+                "Created": created}  # fmt: skip
+
+    engine = Mock()
+    engine.request = AsyncMock(return_value=(200, [
+        image("a" * 64, 3, "hostbox-template-base:latest",
+              f"hostbox-template-base:{'a' * 12}"),
+        image("b" * 64, 1, f"hostbox-template-base:{'b' * 12}"),
+        image("c" * 64, 4, f"hostbox-template-base:{'c' * 12}"),
+        image("e" * 64, 5, f"hostbox-template-base:{'f' * 12}"),
+        image("f" * 64, 6, "hostbox-template-other:" + "f" * 12),
+        image("9" * 64, 7),
+    ]))  # fmt: skip
+    listed = asyncio.run(DockerRuntime("ours", engine).list_templates())
+    assert [x.version for x in listed] == ["b" * 12, "c" * 12, "a" * 12]
+
 
 @pytest.mark.docker
 def test_a_templates_egress_hosts_come_from_its_image_label():

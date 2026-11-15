@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import time
 from contextlib import suppress
 from dataclasses import replace
 
@@ -307,6 +308,28 @@ async def test_suspend_refused_without_capability(runtime):
     assert await runtime.list_images() == []
 
 
+async def clock_offset(runtime):
+    """How far the guest's clock lies outside the time the host took to read it."""
+    before, (status, out, _) = time.time(), await sh(runtime, "date +%s.%N")
+    guest, after = float(out), time.time()
+    assert status.exit_code == 0
+    return min(guest - before, 0) + max(guest - after, 0)
+
+
+@contract
+async def test_a_guest_has_the_hosts_clock_after_a_boot_and_a_restore(runtime):
+    await launch(runtime)
+    assert abs(await clock_offset(runtime)) < 0.5
+    if not runtime.capabilities().suspend:
+        return
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await asyncio.sleep(3)
+    await runtime.ensure_instance(replace(spec(runtime), restore=True))
+    assert abs(await clock_offset(runtime)) < 0.5
+    await runtime.destroy_instance("i-a")
+
+
 @contract
 async def test_a_memory_image_restores_once(runtime):
     if not runtime.capabilities().suspend:
@@ -470,7 +493,10 @@ async def test_exec_honours_cwd_env_and_user(runtime):
 
     assert (await sh(runtime, "pwd", **fields))[1] == b"/tmp\n"
     assert (await sh(runtime, "id -un", **fields))[1] == b"desktop\n"
-    assert (await sh(runtime, "printenv FROM_MACHINE", **fields))[1] == b"machine\n"
+    assert (await sh(runtime, "printenv FROM_MACHINE"))[1] == b"machine\n"
+    for user in ("desktop", "init"):
+        status, out, _ = await sh(runtime, "printenv FROM_MACHINE", user=user)
+        assert status.exit_code == 1 and out == b""
     assert (await sh(runtime, "printenv BOTH", **fields))[1] == b"exec\n"
     assert (await sh(runtime, "printenv NOT_SET", **fields))[0].exit_code == 1
     await sh(runtime, "echo here > note", **fields)

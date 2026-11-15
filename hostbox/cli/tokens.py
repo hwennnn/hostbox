@@ -15,8 +15,8 @@ from hostbox.client.client import (
     HostboxError,
     made_here,
 )
-from hostbox.client.hosts import load
-from hostbox.client.tunnel import on_host, parse_ssh
+from hostbox.client.hosts import HERE, chosen, load
+from hostbox.client.tunnel import in_lima, on_host, parse_ssh
 from hostbox.dirs import dirs
 
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -88,10 +88,6 @@ def lines(url: str, value: str, host: str | None, reach: str | None) -> str:
     return json.dumps(entry)
 
 
-def chosen(args) -> str | None:
-    return args.host or os.environ.get("HOSTBOX_HOST") or None
-
-
 def answered(status: int | None, out: str) -> dict | None:
     """What hostbox --json printed on the host, after anything a login
     script printed first."""
@@ -109,21 +105,31 @@ def on_the_host(host: str | None, verb: str, flags=(), name=None) -> dict | None
     """Only the owner token makes, lists, and ends tokens, and it never leaves
     the host. A host saved by ssh:// runs the command there, over SSH, as
     connect runs hostbox pair."""
-    address = load(host)["address"] if host else ""
+    saved = load(host) if host else {}
+    address = saved.get("address", "")
     words = ["sudo", "hostbox", "token", verb]
     named = ["--", name] if name is not None else []
     typed = shlex.join(words + named[1:])
     if address.startswith("https://"):
         said = f"{host} holds no owner token: run {typed} on the host"
         raise HostboxError(made_here("bad_request", said, False), 400)
-    if not address.startswith("ssh://"):
+    sent = (*words, f"--host={HERE}", "--json", *flags, *named)
+    if lima := saved.get("lima"):
+        status, out, said = in_lima(lima, *sent)
+    elif address.startswith("ssh://"):
+        status, out, said = on_host(parse_ssh(address), *sent)
+    else:
         return None
-    status, out, said = on_host(parse_ssh(address), *words, "--json", *flags, *named)
     if (answer := answered(status, out)) is not None:
         return answer
-    why = said.splitlines()[-1] if said else f"ssh exited {status}"
+    why = said.splitlines()[-1] if said else f"it exited {status}"
     message = f"{why}; run {typed} on the host"
     raise HostboxError(made_here("host_unavailable", message, False))
+
+
+def picked(args) -> str | None:
+    """The host main read once for this command."""
+    return args.chosen if hasattr(args, "chosen") else chosen(args.host)
 
 
 def create(client: Client, args) -> None:
@@ -136,15 +142,16 @@ def create(client: Client, args) -> None:
     flags += ["--machine", args.machine] if args.machine is not None else []
     flags += ["--all"] if args.scope == "all" else []
     flags += ["--max-machines", str(args.max_machines)] if args.max_machines else []
-    host = chosen(args)
-    reach = None if args.json else address(client.url, host)
+    host = picked(args)
+    lima = host and "lima" in load(host)
+    reach = client.url if lima else None if args.json else address(client.url, host)
     made = on_the_host(host, "create", flags, args.name) or client.create_token(body)
     said = "" if args.json else lines(client.url, made["token"], host, reach)
     show(args, made, headline(made) + said)
 
 
 def ls(client: Client, args) -> None:
-    there = on_the_host(chosen(args), "ls")
+    there = on_the_host(picked(args), "ls")
     tokens = there["tokens"] if there else client.tokens()
     rows = [("NAME", "SCOPE", "MACHINES", "LAST USED", "EXPIRES", "ID")]
     rows += [
@@ -158,7 +165,7 @@ def ls(client: Client, args) -> None:
 
 def revoke(client: Client, args) -> None:
     stop = ["--stop"] if args.stop else []
-    there = on_the_host(chosen(args), "revoke", stop, args.name)
+    there = on_the_host(picked(args), "revoke", stop, args.name)
     x = there or client.revoke_token(args.name, args.stop)
     show(args, x, f"{x['name']} revoked")
 

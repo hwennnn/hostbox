@@ -100,6 +100,48 @@ def point_link(box: Box, version: str) -> None:
     fresh.replace(link)
 
 
+def holder_name(template_id: str, version: str) -> str:
+    return f"hostbox-hold-{template_id}-{version}"
+
+
+def hold_argv(template_id: str, version: str) -> tuple[str, ...]:
+    """A container made from a version's own tag and never started. A prune of unused
+    images, or a cleanup that removes each image no container uses, then leaves the
+    version that a stopped machine or a snapshot still needs."""
+    name, image = holder_name(template_id, version), f"hostbox-template-{template_id}"
+    return (
+        "create", "--pull", "never", "--network", "none", "--name", name,
+        "--label", f"hostbox.hold={template_id}",
+        "--entrypoint", "/usr/local/bin/hostbox-init", f"{image}:{version}",
+    )  # fmt: skip
+
+
+def hold(box: Box, template_id: str, version: str) -> None:
+    name = holder_name(template_id, version)
+    if not box.asks("docker", "container", "inspect", name):
+        box.run(("docker", *hold_argv(template_id, version)))
+
+
+def unhold(box: Box) -> None:
+    """Removes every holder, found by its label wherever it was made."""
+    listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold")
+    if found := box.run((*listing, "--format", "{{.Names}}")).split():
+        box.run(("docker", "rm", "--volumes", *found))
+
+
+def keep_tags(box: Box, template_id: str) -> None:
+    """Gives each version the host holds a tag of its own, before `latest` moves off
+    one. A version that cannot be tagged stops the caller: with no tag left it is not
+    listed, and on the containerd image store it is gone."""
+    repo = f"hostbox-template-{template_id}"
+    for kept in box.at(f"{TEMPLATES}/{template_id}").glob("[!.]*"):
+        if box.asks("docker", "image", "inspect", kept.name):
+            box.run(("docker", "tag", kept.name, f"{repo}:{kept.name}"))
+            hold(box, template_id, kept.name)
+        else:  # No image only if the engine answered.
+            box.run(("docker", "version"))
+
+
 def add_template(box: Box, home: Path, release: Release, template_id: str) -> None:
     entry = release.templates.get(template_id)
     if entry is None:
@@ -111,8 +153,15 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     if box.at(marker).exists() and box.asks(
         "docker", "image", "inspect", entry["version"]
     ):
+        hold(box, template_id, entry["version"])
         return
+    # A load moves the tag `latest`, and a version with no tag left is not listed,
+    # and on the containerd image store is gone, while a machine or snapshot names it.
+    repo = f"hostbox-template-{template_id}"
+    keep_tags(box, template_id)
     box.run(("docker", "load", "-i", str(source)))
+    box.run(("docker", "tag", entry["version"], f"{repo}:{entry['version']}"))
+    hold(box, template_id, entry["version"])
     write(box, marker, f"{entry['sha256']}\n")
 
 
@@ -126,7 +175,8 @@ def add_vm(box: Box, home: Path, release: Release) -> None:
     for name, target, mode in (
         ("firecracker", home / "bin/firecracker", 0o755),
         ("jailer", home / "bin/jailer", 0o755),
-        ("kernel", box.at(kernel), 0o644), ("rootfs", box.at(rootfs), 0o644),
+        ("kernel", box.at(kernel), 0o644),
+        ("rootfs", box.at(rootfs), 0o644),
     ):
         if target.is_file() and sha256(target) == release.vm[name]["sha256"]:
             continue

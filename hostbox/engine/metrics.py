@@ -66,7 +66,8 @@ class Metrics:
         states = Tally(machine.state for machine in machines)
         wants = Tally(operation.priority for operation in queue)
         for state in t.MachineState:
-            self.machines.labels(state).set(states[state])
+            if state is not t.MachineState.DELETED:
+                self.machines.labels(state).set(states[state])
         for priority in t.Priority:
             self.queue_depth.labels(priority).set(wants[priority])
         for rule in RULES:

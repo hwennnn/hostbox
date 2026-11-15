@@ -1,14 +1,18 @@
 import hashlib
 import json
 import socket
+import subprocess
+import sys
 import threading
 import tomllib
 from argparse import Namespace
+from functools import partial
 from time import monotonic
 
 import pytest
 
 from hostbox.cli import host, mac
+from hostbox.cli.main import main
 from hostbox.cli.parser import build
 from hostbox.client.client import Client
 from hostbox.host.mac import Vm, template
@@ -20,6 +24,7 @@ RUNNING = {
     "config": {k: json.loads(template(Vm(4, 4), True))[k] for k in LISTED},
 }
 CLOSED = "http://127.0.0.1:9"  # fmt: skip
+POOL = "Pool: 1 machines at once, 9 GiB for all disks and snapshots."
 
 
 def here(machine="arm64", root=False):
@@ -29,7 +34,7 @@ def here(machine="arm64", root=False):
 class Lima:
 
     def __init__(self, tmp_path, rig=None, runtime="docker"):
-        self.calls, self.rig, self.runtime = [], rig, runtime
+        self.calls, self.rig, self.runtime, self.listed = [], rig, runtime, RUNNING
         self.tarball = tmp_path / "hostbox-0.1.0-linux-arm64.tar.gz"
         self.tarball.write_bytes(b"release")
         self.digest = hashlib.sha256(b"release").hexdigest()
@@ -43,14 +48,16 @@ class Lima:
             case ("limactl", "--version"):
                 return "limactl version 2.2.1\n"
             case ("limactl", "list", *_):
-                return json.dumps(RUNNING) + "\n"
+                return json.dumps(self.listed) + "\n"
             case (*_, "host", "status", "--json"):
                 said = {
                     "isolation": "Isolation: shared kernel.",
                     "runtime": self.runtime,
                 }
                 return json.dumps(said | {"installId": owner.host()["installId"]})
-            case (*_, "sudo", "hostbox", "pair"):
+            case (*_, "host", "status"):
+                return f"hostbox 0.1.0.\n{POOL}\nIsolation: shared kernel.\n"
+            case (*_, "sudo", "hostbox", "pair", "--host=."):
                 return owner.make_pair_code()["code"]
             case (*_, "mktemp", "-d", _):
                 return "/tmp/hostbox.AbC12345\n"
@@ -88,8 +95,9 @@ def test_a_mac_install_pairs_and_saves_the_host_local(
     assert (saved["address"], answer["installId"]) == (hostbox.url, saved["install_id"])
     out = capsys.readouterr().out
     mac_line = f"{mac.MAC_LINE}\n" if runtime == "docker" else ""
-    assert out.startswith(f"Isolation: shared kernel.\n{mac_line}Saved this host as")
-    assert out.endswith("\nthen: hostbox token create <name>\n")
+    said = f"Isolation: shared kernel.\n{mac_line}{POOL}\nSaved this host as"
+    assert out.startswith(said)
+    assert out.endswith("\nthen: hostbox token create laptop\n")
     copy = next(call for call in lima.calls if call[1] == "copy")
     (copied,) = copy[2:-1]
     assert copied.endswith(f"/{lima.tarball.name}") and copied != str(lima.tarball)
@@ -159,3 +167,106 @@ def test_the_port_check_finds_a_listener_and_then_none():
         port = server.getsockname()[1]
         assert mac.taken(port)
     assert mac.taken(port) is None
+
+
+def saved_in_lima(home):
+    (home / ".hostbox/hosts").mkdir(parents=True)
+    (home / ".hostbox/hosts/local.toml").write_text(
+        'address = "http://127.0.0.1:8817"\ntoken = "hba_x"\nlima = "hostbox"\n'
+    )
+
+
+@pytest.mark.parametrize("verb", ["up", "down"])
+def test_up_and_down_on_a_mac_start_and_stop_its_virtual_machine(
+    tmp_path, monkeypatch, capsys, verb
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    saved_in_lima(tmp_path)
+    lima = Lima(tmp_path)
+    args = build().parse_args([verb])
+    given = {"ready": lambda: lima.calls.append(("ready",))} if verb == "up" else {}
+    assert getattr(mac, verb)(None, args, run=lima, **given) == 0
+    start = [("limactl", "start", "--tty=false", "hostbox"), ("ready",)]
+    assert lima.calls == (start if verb == "up" else [("limactl", "stop", "hostbox")])
+    assert "hostbox" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("argv", "held"), [(["up"], None), (["down"], None),
+                                             (["up", "--runtime", "docker"], None),
+                                             (["up"], 1), (["down"], 1)])  # fmt: skip
+def test_up_and_down_on_a_mac_with_no_virtual_machine_are_the_developer_ones(
+    tmp_path, monkeypatch, argv, held
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if "--runtime" in argv or held:
+        saved_in_lima(tmp_path)
+    monkeypatch.setattr(mac, "holder", lambda _: held)
+    monkeypatch.setattr(f"hostbox.cli.service.{argv[0]}", lambda *_: 7)
+    assert getattr(mac, argv[0])(None, build().parse_args(argv), run=None) == 7
+
+
+def test_uninstall_on_a_mac_keeps_the_vm_and_purge_deletes_it(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    saved_in_lima(tmp_path)
+    lima = Lima(tmp_path)
+    uninstall = partial(mac.uninstall, run=lima)
+    assert uninstall(None, build().parse_args(["host", "uninstall"])) == 0
+    assert lima.calls[-1] == ("limactl", "stop", "hostbox")
+    assert "hostbox up starts it" in capsys.readouterr().out
+    refused = build().parse_args(["host", "uninstall", "--purge", "--confirm", "x"])
+    assert uninstall(None, refused) == 1
+    assert "--confirm hostbox" in capsys.readouterr().err
+    purge = ["host", "uninstall", "--purge", "--confirm", "hostbox"]
+    assert uninstall(None, build().parse_args(purge)) == 0
+    assert lima.calls[-1] == ("limactl", "delete", "--force", "hostbox")
+    assert not (tmp_path / ".hostbox").exists()
+
+
+def test_uninstall_on_a_mac_leaves_a_vm_hostbox_did_not_make(tmp_path, capsys):
+    lima = Lima(tmp_path)
+    lima.listed = {"name": "hostbox", "status": "Running", "config": {}}
+    purge = ["host", "uninstall", "--purge", "--confirm", "hostbox"]
+    assert mac.uninstall(None, build().parse_args(purge), run=lima) == 1
+    assert "did not make" in capsys.readouterr().err
+    assert [call[1] for call in lima.calls] == ["list"]
+
+
+def test_doctor_and_host_status_on_a_mac_run_in_its_virtual_machine(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ran = []
+    done = Namespace(returncode=3)
+    monkeypatch.setattr(mac.subprocess, "run", lambda x, **_: ran.append(x) or done)
+    here = mac.inside(("doctor",), lambda *_: 1)
+    assert here(None, build().parse_args(["doctor"])) == 1 and ran == []
+    saved_in_lima(tmp_path)
+    for argv in (["doctor", "--isolation"], ["host", "status", "--json"]):
+        assert mac.inside(tuple(argv[:-1]), None)(None, build().parse_args(argv)) == 3
+    shell = ["limactl", "shell", "--workdir", "/", "hostbox", "sudo", "hostbox"]
+    assert ran == [[*shell, "doctor", "--isolation"],
+                   [*shell, "host", "status", "--json"]]  # fmt: skip
+
+
+VERBS = [["up"], ["down"], ["doctor"], ["host", "status"], ["host", "uninstall"]]
+
+
+@pytest.mark.parametrize("argv", VERBS)
+def test_a_mac_without_limactl_says_so_in_a_line(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr("hostbox.cli.parser.MAC", True)
+    saved_in_lima(tmp_path)
+    assert main(argv) == 1
+    said = capsys.readouterr().err.splitlines()
+    assert said[-1].startswith("hostbox: ") and "limactl" in said[-1]
+
+
+def test_a_hostbox_the_suite_starts_finds_no_saved_host_and_no_real_limactl():
+    argv = [sys.executable, "-m", "hostbox", "hosts", "ls"]
+    listed = subprocess.run(argv, capture_output=True, text=True, check=True)
+    assert listed.stdout.startswith("No hosts."), listed.stdout
+    lima = subprocess.run(["limactl", "list"], capture_output=True, text=True)
+    assert lima.returncode == 127 and "a fake of its own" in lima.stderr

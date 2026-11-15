@@ -27,6 +27,7 @@ from hostbox.api.auth import (
     sees,
 )
 from hostbox.api.dashboard import dashboard, open_session
+from hostbox.api.desktop import desktop, screenshot
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
 from hostbox.api.files import get_files, put_file, read_content
@@ -338,6 +339,9 @@ async def create_machine(request: Request) -> Response:
         source = source_of(tx, body.snapshotId)
         template = chosen(templates, template_ref(source, body))
         refuse_beyond_the_template(body, template)
+        if (body.memMiB or template.min_mem_mib) < template.min_mem_mib:
+            said = f"memMiB: {template.id} needs at least {template.min_mem_mib}"
+            raise ApiError(Http.BAD_REQUEST, said)
         machine = replace(
             draft(template, body, now),
             disk_gib=disk_size(source, body),
@@ -684,6 +688,8 @@ ROUTES = (
     ("PUT", "/v1/machines/{id}/files", put_file),
     ("GET", "/v1/machines/{id}/files/content", read_content),
     ("POST", "/v1/machines/{id}/access", ask_access),
+    ("POST", "/v1/machines/{id}/desktop", desktop),
+    ("GET", "/v1/machines/{id}/desktop/screenshot", screenshot),
     ("POST", "/v1/machines/{id}/snapshots", save_snapshot),
     ("GET", "/v1/snapshots", list_snapshots),
     ("GET", "/v1/snapshots/{id}", get_snapshot),

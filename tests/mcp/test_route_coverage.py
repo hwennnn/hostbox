@@ -10,7 +10,7 @@ MACHINES_HEADING = "### Machines\n"
 TOOLS_TABLE = "| Tool | Routes | Arguments | Returns |\n|---|---|---|---|\n"
 ROW = "| `reboot_machine` | {route} | `machine` | The machine |\n"
 PLANTED = "POST /v1/machines/{id}/reboot"
-SCREENSHOT = "GET /v1/machines/{id}/desktop/screenshot"
+SCREENSHOT = "POST /v1/machines/{id}/desktop/actions"
 
 
 @pytest.fixture(scope="module")
@@ -130,7 +130,7 @@ def test_a_planted_route_without_a_tool_fails(offered, served, admin):
     found = differences(offered, served | {PLANTED}, PAGE, admin)
     assert found["served, no offered tool"] == {PLANTED}
     found = differences(offered, served | {SCREENSHOT}, PAGE, admin)
-    assert "desktop_screenshot" in found["routes served, tool not offered"]
+    assert "desktop_action" in found["routes served, tool not offered"]
 
 
 def test_a_withheld_tool_cannot_hide_its_served_route(offered, served, admin):
@@ -145,8 +145,8 @@ def test_a_withheld_tool_cannot_hide_its_served_route(offered, served, admin):
 def test_a_tool_offered_before_its_route_is_served_fails(offered, served, admin):
     found = differences(offered, served - {"DELETE /v1/machines/{id}"}, PAGE, admin)
     assert found["tool offered, routes not served"] == {"delete_machine"}
-    found = differences(offered | {"desktop_screenshot"}, served, PAGE, admin)
-    assert found["tool offered, routes not served"] == {"desktop_screenshot"}
+    found = differences(offered | {"desktop_action"}, served, PAGE, admin)
+    assert found["tool offered, routes not served"] == {"desktop_action"}
 
 
 def test_a_tool_is_due_only_when_all_its_routes_are_served(served):

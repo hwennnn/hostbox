@@ -3,12 +3,15 @@ import io
 import subprocess
 import tarfile
 import threading
+import uuid
 from pathlib import Path
 
 import pytest
 
 from hostbox.cli import template
 from hostbox.cli.main import main
+from hostbox.host.box import Box, strict
+from hostbox.host.install import purge_data
 from hostbox.host.plan import Refused
 
 USERS = (
@@ -44,10 +47,16 @@ class FakeDocker:
             self.tags[rest[rest.index("-t") + 1]] = out
         elif verb == "create":
             assert "start" not in argv and "run" not in argv
-            name = f"c{len(self.calls)}"
+            name = (
+                rest[rest.index("--name") + 1]
+                if "--name" in rest
+                else f"c{len(self.calls)}"
+            )
             ref = rest[-1]
             self.containers[name] = ref if ref.startswith("sha256:") else self.tags[ref]
             out = f"{name}\n"
+        elif argv[:2] == ("container", "inspect") and argv[2] not in self.containers:
+            raise subprocess.CalledProcessError(1, argv, "", "No such container")
         elif verb == "cp":
             path = rest[1].split(":", 1)[1]
             if path not in self.contents:
@@ -56,6 +65,8 @@ class FakeDocker:
         elif verb == "rm":
             assert rest[0] == "--volumes", "a check container keeps no volume"
             del self.containers[rest[-1]]
+        elif argv[:3] == ("image", "inspect", "--format"):
+            out = f"{self.tags[argv[-1]]}\n"
         elif verb == "tag":
             self.tags[rest[1]] = rest[0]
         elif verb == "rmi":
@@ -83,7 +94,23 @@ def dockerfile(tmp_path, monkeypatch):
     return path
 
 
-def test_an_owners_dockerfile_becomes_a_template(dockerfile, monkeypatch, capsys):
+@pytest.fixture
+def installed(monkeypatch):
+    monkeypatch.setattr("hostbox.cli.template.installed_here", lambda box: True)
+
+
+def test_a_host_without_hostbox_gets_no_holder(dockerfile, monkeypatch):
+    """Only an upgrade or a purge removes a holder, and only an install has them."""
+    docker = FakeDocker(GOOD)
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    monkeypatch.setattr("hostbox.cli.template.installed_here", lambda box: False)
+    template.build("shop", dockerfile=dockerfile)
+    assert docker.containers == {}
+
+
+def test_an_owners_dockerfile_becomes_a_template(
+    dockerfile, monkeypatch, capsys, installed
+):
     docker = FakeDocker(GOOD)
     monkeypatch.setattr("hostbox.cli.template.docker", docker)
     argv = ["template", "build", "shop", "--dockerfile", str(dockerfile)]
@@ -96,7 +123,27 @@ def test_an_owners_dockerfile_becomes_a_template(dockerfile, monkeypatch, capsys
         "hostbox-template-shop:latest": digest,
         f"hostbox-template-shop:{digest[7:19]}": digest,
     }
-    assert docker.containers == {}
+    holder = next(call for call in docker.calls if "--name" in call)
+    assert holder[-1] == f"hostbox-template-shop:{digest[7:19]}"
+    assert docker.containers == {f"hostbox-hold-shop-{digest[7:19]}": digest}
+
+
+def test_the_version_is_the_id_the_engine_gives_the_image(
+    dockerfile, monkeypatch, installed
+):
+    """With no attestation, buildx on the containerd image store prints the digest
+    of the image's config, which is not the image's id."""
+    docker, config = FakeDocker(GOOD), "sha256:" + "c" * 64
+
+    def build_prints_the_config(*argv, text=True):
+        done = docker(*argv, text=text)
+        if argv[0] == "build":
+            done.stdout = f"{config}\n"
+        return done
+
+    monkeypatch.setattr("hostbox.cli.template.docker", build_prints_the_config)
+    digest = template.build("shop", dockerfile=dockerfile)
+    assert digest != config and docker.tags["hostbox-template-shop:latest"] == digest
 
 
 @pytest.mark.parametrize(
@@ -158,7 +205,7 @@ def test_two_builds_of_one_id_each_publish_only_what_they_checked(
             turn[me].set()
             assert turn["good" if me == "bad" else "done"].wait(5)
             return out
-        if verb in ("create", "tag"):
+        if verb in ("create", "tag") and "--name" not in argv:
             ref = argv[-1] if verb == "create" else argv[1]
             (checked if verb == "create" else published).append(
                 docker.tags.get(ref, ref)
@@ -186,3 +233,53 @@ def test_two_builds_of_one_id_each_publish_only_what_they_checked(
     assert isinstance(results["bad"], Refused) and results["good"] == digest["good"]
     assert docker.tags["hostbox-template-shop:latest"] == digest["good"]
     assert not [tag for tag in docker.tags if tag.startswith("hostbox-candidate-")]
+
+
+def remove_built(template_id):
+    holders = ("ps", "-aq", "--filter", f"label=hostbox.hold={template_id}")
+    if found := template.docker(*holders).stdout.split():
+        template.docker("rm", "--volumes", *found)
+    label = f"label=hostbox.template={template_id}"
+    for image in set(template.docker("images", "-q", "--filter", label).stdout.split()):
+        template.docker("rmi", "-f", image)
+    return found
+
+
+@pytest.mark.docker
+def test_a_prune_of_unused_images_leaves_a_built_template(installed):
+    template_id = f"pin-{uuid.uuid4().hex[:8]}"
+    label = f"label=hostbox.template={template_id}"
+    digest = template.build(template_id, "base")
+    version = f"hostbox-template-{template_id}:{digest[7:19]}"
+    try:
+        template.docker("image", "prune", "-a", "-f", "--filter", label)
+        assert template.docker("image", "inspect", version).returncode == 0
+    finally:
+        remove_built(template_id)
+
+
+@pytest.mark.docker
+def test_a_purge_leaves_no_holder_of_a_built_template(installed, tmp_path):
+    template_id = f"purge-{uuid.uuid4().hex[:8]}"
+    mine = f"label=hostbox.hold={template_id}"
+
+    def only_mine(argv):  # every holder, but only this test's on a shared engine
+        return strict([mine if arg == "label=hostbox.hold" else arg for arg in argv])
+
+    box = Box(ready=lambda: None, root=tmp_path, run=only_mine)
+    try:
+        digest = template.build(template_id, "base")
+        held = template.docker("ps", "-a", "--filter", mine, "--format", "{{.Names}}")
+        assert held.stdout.split() == [f"hostbox-hold-{template_id}-{digest[7:19]}"]
+        purge_data(box, f"label=hostbox.install={uuid.uuid4()}", True)
+    finally:
+        assert remove_built(template_id) == []
+
+
+def test_a_build_of_the_same_files_is_the_same_version(monkeypatch):
+    """Buildx attaches provenance with each build's own time, so the image id and
+    with it the version would change on every build of unchanged files."""
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: seen.append(kw["env"]))
+    template.docker("build", "-q", ".")
+    assert seen[0]["BUILDX_NO_DEFAULT_ATTESTATIONS"] == "1"

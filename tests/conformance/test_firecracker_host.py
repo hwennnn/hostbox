@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import os
 import shutil
 from dataclasses import replace
@@ -6,8 +7,10 @@ from pathlib import Path
 
 import pytest
 from firecracker_rig import FirecrackerRun
+from test_firecracker_egress import LISTED, OPENED, through
 from test_runtime_contract import (
     assert_one_process_counted_on,
+    clock_offset,
     contract,
     counts,
     counts_on_disk,
@@ -18,6 +21,7 @@ from test_runtime_contract import (
     spec,
 )
 
+from hostbox.engine.reconciler import RENEW_LEASE
 from hostbox.runtime import base
 from hostbox.runtime.fake import COUNTER
 
@@ -308,3 +312,94 @@ async def test_a_cut_suspend_keeps_the_command_and_finishes_on_retry(
     await reborn.ensure_instance(replace(spec(reborn), restore=True))
     assert_one_process_counted_on(await counts(reborn, len(suspended) + 2))
     await reborn.destroy_instance("i-a")
+
+
+def lease(test):
+    """A guest booted with the test flag ends after 30 seconds with no renewal."""
+
+    @functools.wraps(test)
+    def run_test(firecracker_runtimes):
+        runtime = firecracker_runtimes()
+        runtime.boot_args += " --test-short-lease"
+        return asyncio.run(asyncio.wait_for(test(runtime), 180))
+
+    del run_test.__wrapped__
+    return run_test
+
+
+async def renewed(runtime):
+    assert (await (await runtime.exec("i-a", RENEW_LEASE)).wait()).exit_code == 0
+    return asyncio.get_running_loop().time()
+
+
+async def lasted(runtime, since):
+    while [i.phase for i in await runtime.list_instances()] == ["ready"]:
+        await asyncio.sleep(0.5)
+    return asyncio.get_running_loop().time() - since
+
+
+@lease
+async def test_agent_cannot_renew_move_or_remove_the_lease(runtime):
+    await launch(runtime)
+    lines = ["touch /run/hostbox/lease", "touch -d @0 /run/hostbox/lease",
+             "rm -f /run/hostbox/lease", "mv /run/hostbox/lease /run/hostbox/x",
+             "chmod 666 /run/hostbox/lease", "rm -rf /run/hostbox",
+             "mv /run/hostbox /run/x", "mkdir /run/x"]  # fmt: skip
+    for user in ("agent", "desktop"):
+        for line in lines:
+            said = await sh(runtime, line, user=user, cwd="/")
+            assert said[0].exit_code == 1, (line, user, said)
+    owned = await sh(runtime, "stat -c '%U %a' /run /run/hostbox /run/hostbox/lease")
+    assert owned[1].split() == [b"init", b"755", b"init", b"755", b"init", b"644"]
+    renewal = await renewed(runtime)
+    assert 25 <= await lasted(runtime, renewal) <= 45
+
+
+@lease
+async def test_a_guest_ends_itself_once_its_lease_goes_unrenewed(runtime):
+    await launch(runtime)
+    assert (await sh(runtime, "echo kept > /data/file"))[0].exit_code == 0
+    await asyncio.sleep(20)
+    renewal = await renewed(runtime)
+    assert 25 <= await lasted(runtime, renewal) <= 45
+    (status,) = await runtime.list_instances()
+    assert (status.phase, status.exit_reason) == ("exited", "exited")
+    await runtime.destroy_instance("i-a")
+    assert await once(runtime, "m-a", "cat /data/file") == b"kept"
+
+
+@lease
+async def test_time_a_guest_spends_suspended_does_not_count(runtime):
+    await launch(runtime)
+    await renewed(runtime)
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await asyncio.sleep(40)
+    await runtime.ensure_instance(replace(spec(runtime), restore=True))
+    restored = asyncio.get_running_loop().time()
+    await asyncio.sleep(10)
+    assert (await sh(runtime, "true"))[0].exit_code == 0
+    assert 15 <= await lasted(runtime, restored) <= 45
+    await runtime.destroy_instance("i-a")
+
+
+@lease
+async def test_a_guest_suspended_for_over_a_minute_wakes_with_the_hosts_clock(runtime):
+    runtime.allowed = lambda: {"m-a": [LISTED]}
+    proxied = replace(spec(runtime), network=base.ProxyOnly((LISTED,)))
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(proxied)
+    print(f"offset at boot {await clock_offset(runtime):+.3f} s")
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await asyncio.sleep(65)
+    await runtime.ensure_instance(replace(proxied, restore=True))
+    offset = await clock_offset(runtime)
+    print(f"offset at the first exec after 65 s suspended {offset:+.3f} s")
+    assert abs(offset) < 2
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    assert (await sh(runtime, "sleep 10", timeout_seconds=2))[0].timed_out
+    assert loop.time() - started < 5
+    assert (await through(runtime, LISTED))[LISTED].startswith(OPENED)
+    assert 25 <= await lasted(runtime, await renewed(runtime)) <= 45

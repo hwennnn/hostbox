@@ -21,7 +21,7 @@ sudo sh "$installer" --from "$tarball" >install.log 2>&1 || {
     fail "the installer failed"
 }
 install_ms=$(($(now) - start))
-tail -n 2 install.log | head -n 1 | grep -q '^hostbox connect ssh://' || fail "no connect line"
+tail -n 3 install.log | head -n 1 | grep -q '^hostbox connect ssh://' || fail "no connect line"
 
 sudo systemctl start ssh
 [ -f "$HOME/.ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"

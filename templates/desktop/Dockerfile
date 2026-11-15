@@ -1,4 +1,5 @@
 FROM hostbox-template-base
+LABEL hostbox.desktop=true hostbox.min_mem_mib=2048
 RUN rm /etc/passwd /etc/group \
     && cp /etc/hostbox/passwd /etc/hostbox/group /etc/ \
     && apt-get update \

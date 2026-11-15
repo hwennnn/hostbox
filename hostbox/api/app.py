@@ -17,6 +17,7 @@ from hostbox.api.mcp import Lapsing, serve
 from hostbox.api.pair import Pairing
 from hostbox.api.ports import PORT, port_stream
 from hostbox.api.routes import ROUTES, refresh_templates, ulid
+from hostbox.desktop.control import Controls
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.engine.converger import Converger
 from hostbox.engine.orphans import kill_orphans
@@ -76,7 +77,7 @@ def create_app(
     app.state.token_file, app.state.token_seen = token_file, None
     app.state.templates = ()
     app.state.seats, app.state.running = Seats(), {}
-    app.state.tickets = {}
+    app.state.tickets, app.state.controls = {}, Controls()
     app.state.limits = limits = Limits()
     for method, path, handler in ROUTES:
         app.add_api_route(path, handler, methods=[method])

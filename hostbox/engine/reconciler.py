@@ -22,6 +22,7 @@ TICK_SECONDS = 15
 MEASURE_EVERY = timedelta(minutes=5)
 HOLDS_NO_SLOT = t.RESTING_STATES - {S.RUNNING}
 HAS_A_DISK = (S.RUNNING, S.STOPPED, S.SUSPENDED)
+TAIL = 300
 RENEW_LEASE = base.ExecSpec(
     ["/usr/bin/touch", "/run/hostbox/lease"], "/", {}, None, "init", 10
 )
@@ -110,6 +111,7 @@ class Reconciler:
         self._sleep = sleep
         self._ticking = asyncio.Lock()
         self._logged: set[tuple[str, str]] = set()
+        self._unrenewed: dict[t.InstanceId, str] = {}
         self.measured_at: datetime | None = None
         self.disk_use: dict[str, int] = {}
         self.snapshot_use: dict[str, int] = {}
@@ -171,9 +173,7 @@ class Reconciler:
     async def tick(self, measure: bool = False) -> dict[str, object]:
         async with self._ticking:
             began = monotonic()
-            guests = await self._runtime.list_instances()
-            ready = [i.instance_id for i in guests if i.phase == "ready"]
-            await asyncio.gather(*map(self._renew, ready))
+            await self._renew_leases()
             self._removed.clear()
             looked = self._now()
             seen = await self._look()
@@ -243,13 +243,40 @@ class Reconciler:
                 with self._store.transaction() as tx:
                     tx.write_machine(row)
 
-    async def _renew(self, instance_id: t.InstanceId) -> None:
+    async def _ready(self) -> list[t.InstanceId]:
+        guests = await self._runtime.list_instances()
+        return [i.instance_id for i in guests if i.phase == "ready"]
+
+    async def _renew_leases(self) -> None:
+        """A guest that stopped being ready since the listing is stopping, suspending,
+        or gone, and its failed renewal says nothing. One still ready warns once for
+        each cause, until a renewal succeeds."""
+        ready = await self._ready()
+        said = await asyncio.gather(*map(self._renew, ready))
+        if ready:
+            await self._runtime.set_clocks()
+        failed = {id: why for id, why in zip(ready, said, strict=True) if why}
+        if failed:
+            still = set(await self._ready())
+            failed = {id: why for id, why in failed.items() if id in still}
+        for id, why in failed.items():
+            if self._unrenewed.get(id) != why:
+                logging.warning("%s: %s", id, why)
+        self._unrenewed = failed
+
+    async def _renew(self, instance_id: t.InstanceId) -> str | None:
         try:
             handle = await self._runtime.exec(instance_id, RENEW_LEASE)
+            stderr = b""
+            async for stream, data in handle.output():
+                if stream == "stderr":
+                    stderr = (stderr + data[-TAIL:])[-TAIL:]
             if code := (await handle.wait()).exit_code:
-                logging.warning("%s: renewing the lease exited %s", instance_id, code)
+                said = " ".join(stderr.decode(errors="replace").split())
+                return f"renewing the lease exited {code}{': ' * bool(said)}{said}"
         except base.RuntimeUnavailable as why:
-            logging.warning("%s: cannot renew the lease: %s", instance_id, why)
+            return f"cannot renew the lease: {why}"
+        return None
 
     async def gc(self, disks: bool, snapshots: bool) -> dict[str, object]:
         """The owner's act. A kind that is not named is listed and left."""

@@ -45,11 +45,14 @@ class Seen(NamedTuple):
 def seen(state) -> Seen:
     now = datetime.now(UTC)
     with state.store.transaction() as tx:
-        machines, slots = tx.machines(), tx.slots()
+        machines, slots = tx.live_machines(), tx.slots()
         active = {
             o.machine_id for o in tx.active_operations()
             if o.type not in lifecycle.HOLD_STILL
         }  # fmt: skip
+        named = active | {slot.machine_id for slot in slots}
+        rows = [tx.machine(id) for id in sorted(named)]
+        machines += [m for m in rows if m and m.state is S.DELETED]
         queue = [w.operation for w in tx.wanting(0, tx.count_wanting(), joined=True)]
         lost = tx.count_events("orphan_instance", now - ORPHAN_WINDOW)
     rows = in_rows(machines, slots, active, state.host.budget)

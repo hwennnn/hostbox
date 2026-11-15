@@ -506,7 +506,8 @@ def test_route_table_is_what_the_app_serves(client):
         "GET /v1/machines/{id}/metrics", "POST /v1/admin/tokens",
         "GET /v1/admin/tokens", "DELETE /v1/admin/tokens/{id}",
         "PUT /v1/secrets/{name}", "GET /v1/secrets", "DELETE /v1/secrets/{name}",
-        "POST /v1/machines/{id}/access",
+        "POST /v1/machines/{id}/access", "POST /v1/machines/{id}/desktop",
+        "GET /v1/machines/{id}/desktop/screenshot",
     }  # fmt: skip
     for method, path, _ in ROUTES:
         ends_at_once = {"Last-Event-ID": "not a seq"}

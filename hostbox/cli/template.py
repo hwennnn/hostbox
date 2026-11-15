@@ -9,7 +9,9 @@ from pathlib import Path
 
 from hostbox.cli.host import STOPPED, as_root, target
 from hostbox.host.install import add_named_template
+from hostbox.host.own import installed_here
 from hostbox.host.plan import Refused
+from hostbox.host.release import hold_argv, holder_name
 
 USERS = {"agent": "1000", "init": "1001", "desktop": "1002"}
 PASSWD, PROCESS_1 = "/etc/hostbox/passwd", "/usr/local/bin/hostbox-init"
@@ -22,13 +24,19 @@ ROLE = {PROCESS_1: "process 1", JOB: "the jobs helper"}
 
 
 def docker(*argv: str, text: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *argv], check=True, capture_output=True, text=text)
+    env = os.environ | {"BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
+    return subprocess.run(
+        ["docker", *argv], check=True, capture_output=True, text=text, env=env
+    )
 
 
 def image(folder: str, tag: str, label: str, dockerfile: Path | None = None) -> str:
     file = dockerfile or Path(__file__).parents[2] / "templates" / folder / "Dockerfile"
     argv = ["build", "-q", "-t", tag, "--label", label, "-f", str(file)]
-    return docker(*argv, str(file.parent)).stdout.strip()
+    docker(*argv, str(file.parent))
+    # Not what the build prints: with no attestation, buildx on the containerd image
+    # store prints the digest of the image's config, which is not its id.
+    return docker("image", "inspect", "--format", "{{.Id}}", tag).stdout.strip()
 
 
 def copied(container: str, path: str) -> tuple[int, bytes] | None:
@@ -82,8 +90,14 @@ def build(
     try:
         if lacking := missing(digest, label):
             raise Refused(f"{'; and '.join(lacking)}, so this is not a template")
+        version = digest.removeprefix("sha256:")[:12]
         docker("tag", digest, f"{tag}:latest")
-        docker("tag", digest, f"{tag}:{digest.removeprefix('sha256:')[:12]}")
+        docker("tag", digest, f"{tag}:{version}")
+        if installed_here(target()):  # whose upgrade or purge can remove a holder
+            try:
+                docker("container", "inspect", holder_name(template_id, version))
+            except subprocess.CalledProcessError:
+                docker(*hold_argv(template_id, version))
     finally:
         docker("rmi", candidate)
     return digest

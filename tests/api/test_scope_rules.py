@@ -42,6 +42,7 @@ READS = {
     f"GET {ONE}/files": (f"{ONE}/files?path=/data", MACHINES),
     f"GET {ONE}/files/content": (f"{ONE}/files/content?path=/data/seen", MACHINES),
     f"POST {ONE}/exec": (f"{ONE}/exec", MACHINES),
+    f"GET {ONE}/desktop/screenshot": (f"{ONE}/desktop/screenshot", MACHINES),
     "GET /v1/operations/{id}": ("/v1/operations/{id}", OPERATIONS),
     f"GET {SNAPSHOT}": (SNAPSHOT, SNAPSHOTS),
     "GET /v1/machines": ("/v1/machines", MACHINES),

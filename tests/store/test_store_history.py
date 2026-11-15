@@ -1,12 +1,15 @@
 import asyncio
+from collections import Counter
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from test_store import NOW, machine, operation
+from test_store import NOW, ROOMY, machine, operation
 
+from hostbox.api.watch import seen
+from hostbox.domain.types import Slot
 from hostbox.engine.reaper import Reaper
 from hostbox.engine.reconciler import Reconciler
 from hostbox.runtime.base import DiskInfo
@@ -153,3 +156,27 @@ def test_a_machine_made_and_deleted_after_a_purge_is_not_judged(tmp_path):
 
         seen = asyncio.run(reconciler(store, Listing("m_new", during=churn))._look())
         assert seen.violations()["I10"] == 0
+
+
+def pool_of(store: Store) -> SimpleNamespace:
+    reconciler = SimpleNamespace(violations=Counter())
+    return SimpleNamespace(store=store, host=SimpleNamespace(budget=ROOMY),
+                           reconciler=reconciler)  # fmt: skip
+
+
+def test_a_pool_read_costs_the_same_after_many_deletes(tmp_path):
+    """The dashboard reads it every 5 seconds, and a scraper reads /metrics."""
+    with closing(with_history(tmp_path / "few", 10)) as few:
+        small = steps(few, lambda: seen(pool_of(few)))
+    with closing(with_history(tmp_path / "many", 2000)) as many:
+        big = steps(many, lambda: seen(pool_of(many)))
+    assert big <= small + 200, (small, big)
+
+
+def test_a_tombstone_that_holds_a_slot_still_breaks_i5(tmp_path):
+    with closing(with_history(tmp_path / "db", 10)) as store:
+        with store.transaction() as tx:
+            held = Slot(machine_id="m_00003", instance_id="i_1", vcpus=1, mem_mib=512,
+                        acquired_at=NOW)  # fmt: skip
+            tx.acquire_slot(held, ROOMY)
+        assert seen(pool_of(store)).violations["I5"] == 1

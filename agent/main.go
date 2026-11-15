@@ -20,11 +20,13 @@ import (
 
 const (
 	frameExec, frameStdin, frameKill, frameOpenStream, frameStats = 1, 2, 3, 4, 5
-	frameStdout, frameStderr, frameExit, frameStreamOpen          = 16, 17, 18, 19
-	frameStatsResult, maxPayload, stdinFrames                     = 20, 1 << 20, 4096
+	frameClock, frameStdout, frameStderr, frameExit               = 6, 16, 17, 18
+	frameStreamOpen, frameStatsResult, frameClockSet              = 19, 20, 21
+	maxPayload, stdinFrames                                       = 1 << 20, 4096
 	hostCID, localCID, loopbackFlag                               = 2, 1, "--test-accept-vsock-loopback"
 	msNosuid, msNodev, msNoexec                                   = 2, 4, 8
 	exitGrace, pipeMost                                           = 100 * time.Millisecond, 1 << 20
+	leasePath, leaseEvery, shortLeaseFlag                         = "/run/hostbox/lease", 5 * time.Second, "--test-short-lease"
 )
 
 var users = map[string]uint32{"agent": 1000, "init": 1001, "desktop": 1002}
@@ -40,6 +42,32 @@ func mountPlan() []mount {
 		{"shm", "/dev/shm", "tmpfs", 0, ""}, {"tmp", "/tmp", "tmpfs", 0, ""},
 		{"run", "/run", "tmpfs", msNosuid | msNodev | msNoexec, "size=16m,uid=1001,gid=1001,mode=0755"},
 		{"/dev/vdb", "/data", "ext4", msNosuid | msNodev, ""}}
+}
+
+// leaseWatch counts the checks in a row that found the dead-man lease unchanged. It
+// reads no clock, so a guest restored from a memory image keeps the time it had left.
+type leaseWatch struct {
+	checks int
+	last   time.Time
+	still  int
+}
+
+// leaseChecks is 60 checks, 300 seconds. The flag that shortens it to 30 seconds for a
+// test comes only on the kernel command line, which hostboxd writes and a guest cannot.
+func leaseChecks(args []string) int {
+	if slices.Contains(args, shortLeaseFlag) {
+		return 6
+	}
+	return 60
+}
+
+func (w *leaseWatch) expired(changed time.Time) bool {
+	if !changed.Equal(w.last) {
+		w.last, w.still = changed, 0
+		return false
+	}
+	w.still++
+	return w.still >= w.checks
 }
 
 type request struct {
@@ -274,6 +302,25 @@ func stats(conn io.Writer) {
 	stream{&sync.Mutex{}, conn, frameStatsResult}.Write(payload)
 }
 
+// clockValue reads the host's wall clock, nanoseconds since the epoch, which hostboxd
+// sends after a boot and a restore: a guest's clock stands still while it is suspended.
+func clockValue(payload []byte) (syscall.Timeval, bool) {
+	if len(payload) != 8 {
+		return syscall.Timeval{}, false
+	}
+	nanoseconds := int64(binary.BigEndian.Uint64(payload))
+	return syscall.NsecToTimeval(nanoseconds), nanoseconds > 0
+}
+
+// setClock answers nothing once the clock is set, and the guest's own clock when the
+// kernel refuses: an agent that knows the frame always answers it.
+func setClock(now syscall.Timeval) []byte {
+	if syscall.Settimeofday(&now) == nil {
+		return nil
+	}
+	return binary.BigEndian.AppendUint64(nil, uint64(time.Now().UnixNano()))
+}
+
 func serve(conn io.ReadWriteCloser) {
 	defer conn.Close()
 	kind, payload, err := readFrame(conn)
@@ -282,6 +329,10 @@ func serve(conn io.ReadWriteCloser) {
 	case err != nil:
 	case kind == frameStats && len(payload) == 0:
 		stats(conn)
+	case kind == frameClock:
+		if now, ok := clockValue(payload); ok {
+			stream{&sync.Mutex{}, conn, frameClockSet}.Write(setClock(now))
+		}
 	case json.Unmarshal(payload, &req) != nil:
 	case kind == frameExec:
 		if uid, known := users[req.User]; known && len(req.Argv) > 0 && req.TimeoutSeconds > 0 {

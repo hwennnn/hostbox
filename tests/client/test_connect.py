@@ -15,10 +15,11 @@ from time import monotonic, sleep
 
 import httpx
 import pytest
-from cli_rig import CLOSED, Rig
+from cli_rig import CLOSED, FIRST_RUN, Rig
 
 from hostbox.cli.connect import default_name
 from hostbox.cli.main import main
+from hostbox.cli.parser import build
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import client_at, load, reach, save
 from hostbox.client.tunnel import Ssh, parse_ssh, tunnel_command
@@ -266,7 +267,7 @@ def test_token_is_never_printed(owner, remote, ssh):
 def test_the_code_never_reaches_a_command_line(owner, remote, ssh):
     assert owner("connect", "ssh://user@host", "--name", "a").returncode == 0
     fetched, tunnel = sorted(ran(ssh), key=lambda run: "-N" in run["argv"])
-    assert fetched["argv"] == ["user@host", "sudo", "hostbox", "pair"]
+    assert fetched["argv"] == ["user@host", "sudo", "hostbox", "pair", "--host=."]
     assert fetched["quiet"]
     assert "-N" in tunnel["argv"]
     assert not any(re.search(r"[0-9A-Z]{4}-[0-9A-Z]{4}", arg) for arg in tunnel["argv"])
@@ -596,7 +597,8 @@ def test_token_create_ls_and_revoke_run_on_the_host_over_ssh(owner, remote, ssh)
     }  # fmt: skip
     assert at_mcp(remote, value) == 200
     asked = ran(ssh)[-1]["argv"]
-    assert asked[:6] == ["user@host", "sudo", "hostbox", "token", "create", "--json"]
+    head = ["user@host", "sudo", "hostbox", "token", "create", "--host=.", "--json"]
+    assert asked[:7] == head
     assert asked[-2:] == ["--", "laptop"]
     assert value not in ssh.read_text()
     flags = ("--all", "--expires", "30d", "--host", "devbox", "--json")
@@ -641,3 +643,247 @@ def test_a_failed_token_command_on_the_host_says_why(owner, ssh, monkeypatch):
     assert refused.returncode != 0
     assert "sudo: a terminal is required" in refused.stderr
     assert "sudo hostbox token create laptop" in refused.stderr
+
+
+@pytest.fixture
+def bare(owner):
+    """Nothing in the environment names a server, so a saved host decides."""
+    owner.env = lambda **extra: {
+        k: v for k, v in os.environ.items() if not k.startswith("HOSTBOX_")
+    } | {"HOME": str(owner.home)} | extra  # fmt: skip
+    return owner
+
+
+def test_a_first_run_over_ssh_needs_no_host_flag(bare, remote, ssh):
+    assert bare("ls", HOSTBOX_URL=CLOSED).stderr.endswith(
+        "or run hostbox connect to save a host (host_unavailable)\n"
+    )
+    assert bare("connect", "ssh://user@host").returncode == 0
+    for argv in FIRST_RUN:
+        done = bare(*argv)
+        assert done.returncode == 0, (argv, done.stderr)
+
+
+def test_the_last_host_connected_is_the_default_and_another_can_be_picked(bare, ssh):
+    for name in ("a", "b"):
+        assert bare("connect", "ssh://user@host", "--name", name).returncode == 0
+    listed = json.loads(bare("hosts", "ls", "--json").stdout)["hosts"]
+    assert [(x["name"], x["default"]) for x in listed] == [("a", False), ("b", True)]
+
+    def entry():
+        said = bare("token", "create", f"t{len(ran(ssh))}").stdout
+        return json.loads(said[said.index("{") :])["args"]
+
+    assert entry() == ["mcp", "--host", "b"]
+    assert bare("hosts", "use", "a").returncode == 0
+    assert re.search(r"^\*\s+a\s", bare("hosts", "ls").stdout, re.MULTILINE)
+    assert entry() == ["mcp", "--host", "a"]
+    assert bare("hosts", "use", "nowhere").returncode == 4
+
+
+def test_the_macs_local_makes_tokens_in_its_virtual_machine(
+    bare, remote, ssh, monkeypatch, tmp_path
+):
+    from hostbox.cli.mac import saver
+
+    fake = Path(__file__).with_name("fake_limactl.py")
+    (ssh.parent / "limactl").write_text(
+        f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n'
+    )
+    (ssh.parent / "limactl").chmod(0o755)
+    monkeypatch.setenv("HOME", str(bare.home))
+    owner_token = (remote.home / ".hostbox/token").read_text()
+    install = Client(remote.url, owner_token).host()["installId"]
+    saver(remote.url)(remote("pair").stdout.strip(), install)
+    made = bare("token", "create", "laptop")
+    (value,) = set(VALUE.findall(made.stdout))
+    assert f"address  {remote.url}/mcp" in made.stdout and at_mcp(remote, value) == 200
+    assert "laptop" in bare("token", "ls").stdout
+    assert bare("token", "revoke", "laptop").returncode == 0
+    assert at_mcp(remote, value) == 401
+    name = f"it's a; touch {tmp_path}/pwned"
+    hostile = bare("token", "create", "--", name)
+    assert (hostile.returncode, "bad_request" in hostile.stderr) == (2, True)
+    assert not (tmp_path / "pwned").exists()
+    asked = [json.loads(x) for x in (ssh.parent / "lima.log").read_text().splitlines()]
+    assert asked[0][:6] == ["shell", "--workdir", "/", "hostbox", "sudo", "hostbox"]
+    assert asked[0][-2:] == ["--", "laptop"] and asked[-1][-1] == name
+    seen, browser = tmp_path / "opened", tmp_path / "browser"
+    browser.write_text(f"#!/bin/sh\nprintf %s \"$1\" > {seen}\n")
+    browser.chmod(0o755)
+    opened = bare("open", BROWSER=str(browser))
+    assert (opened.returncode, opened.stderr) == (0, "")
+    assert re.fullmatch(rf"{remote.url}/#[0-9A-Z-]+", seen.read_text())
+
+
+def on_the_host(rig, *argv, **extra):
+    env = {"PATH": os.environ["PATH"], "HOME": str(rig.home)} | extra
+    return subprocess.run(
+        [sys.executable, "-m", "hostbox", *argv], env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+
+
+def test_on_the_host_the_token_commands_take_the_owner_token(remote, tmp_path):
+    assert remote("connect", "local").returncode == 0
+    for n, given in enumerate(({"HOSTBOX_HOST": "local"}, {})):
+        for argv in FIRST_RUN[1:]:
+            named = [f"{word}{n}" if word == "laptop" else word for word in argv]
+            done = on_the_host(remote, *named, **given)
+            assert done.returncode == 0, (argv, given, done.stderr)
+    if os.geteuid():  # root reads any file, so it gets none here
+        (tmp_path / "token").write_text("hbo_unread")
+        (tmp_path / "token").chmod(0)
+    closed = {"HOSTBOX_HOST": "local", "HOSTBOX_CONFIG_DIR": str(tmp_path)}
+    refused = on_the_host(remote, "token", "create", "laptop", **closed)
+    assert (refused.returncode, len(refused.stderr.splitlines())) == (3, 1)
+    assert "sudo hostbox token create laptop" in refused.stderr
+    for argv in (("pair",), ("secrets", "ls"), ("admin", "reap", "--host", "local")):
+        refused = on_the_host(remote, *argv, **closed)
+        assert (refused.returncode, len(refused.stderr.splitlines())) == (3, 1)
+        assert f"run sudo hostbox {' '.join(argv[:2])} (" in refused.stderr
+    opened = on_the_host(remote, "open", BROWSER="true", **closed)
+    assert "not signed in" in opened.stderr and "sudo hostbox pair" in opened.stderr
+
+
+# Each command whose route an agent token of scope own may not call.
+OWNER_ONLY = (
+    ("pair",), ("open",), *FIRST_RUN[1:],
+    ("secrets", "set", "key", "--host", "api.example.com"), ("secrets", "ls"),
+    ("secrets", "rm", "key", "--yes"), ("admin", "gc"), ("admin", "reap"),
+    ("admin", "drain", "--resume"), ("port", "nosuch", "80"),
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("chosen", ["nothing saved", "the default", "HOSTBOX_HOST"])
+def test_on_the_host_an_owner_command_is_the_same_after_connect_local(
+    remote, tmp_path, chosen
+):
+    seen, browser = tmp_path / "opened", tmp_path / "browser"
+    browser.write_text(f"#!/bin/sh\nprintf %s \"$1\" > {seen}\n")
+    browser.chmod(0o755)
+    given = {"BROWSER": str(browser), "HOSTBOX_URL": remote.url}
+    if chosen != "nothing saved":
+        assert remote("connect", "local").returncode == 0
+        given = {"BROWSER": str(browser)}
+    if chosen == "HOSTBOX_HOST":
+        given["HOSTBOX_HOST"] = "local"
+    codes = []
+    for argv in OWNER_ONLY:
+        done = subprocess.run(
+            [sys.executable, "-m", "hostbox", *argv], input="v\n", text=True,
+            capture_output=True, timeout=60,
+            env={"PATH": os.environ["PATH"], "HOME": str(remote.home)} | given,
+        )  # fmt: skip
+        codes.append((argv, done.returncode, done.stderr))
+    assert [(a, c) for a, c, _ in codes] == [(a, 4 if a[0] == "port" else 0)
+                                             for a in OWNER_ONLY], codes  # fmt: skip
+    assert "#" in seen.read_text() and "not signed in" not in codes[1][2]
+
+
+@pytest.mark.parametrize("channel", ["lima", "ssh"])
+def test_the_owner_token_here_never_goes_through_a_tunnel(
+    bare, remote, ssh, monkeypatch, channel
+):
+    from hostbox.cli.mac import saver
+
+    if channel == "lima":
+        monkeypatch.setenv("HOME", str(bare.home))
+        install = Client(remote.url, owner_token(remote)).host()["installId"]
+        saver(remote.url)(remote("pair").stdout.strip(), install)
+    else:
+        assert bare("connect", "ssh://user@host").returncode == 0
+    stray = bare.home / ".hostbox/token"
+    stray.write_text(owner_token(remote))
+    stray.chmod(0o600)
+    for argv in (("pair",), ("secrets", "ls"), ("admin", "reap")):
+        refused = bare(*argv)
+        assert (refused.returncode, "may not call" in refused.stderr) == (3, True)
+        assert "sudo" not in refused.stderr
+
+
+def owner_token(rig):
+    return (rig.home / ".hostbox/token").read_text()
+
+
+def test_hostbox_mcp_keeps_the_saved_agent_token_here(home, monkeypatch):
+    save("local", "http://127.0.0.1:9", TOKEN, "i", scope="host")
+    (home / "token").write_text("hbo_" + "o" * 43)
+    monkeypatch.setenv("HOSTBOX_CONFIG_DIR", str(home))
+    for agent, token in ((False, "hbo_" + "o" * 43), (True, TOKEN)):
+        with reach("local", agent=agent) as client:
+            assert client.token == token
+    parsed = build().parse_args
+    assert parsed(["mcp"]).agent and not hasattr(parsed(["ls"]), "agent")
+
+
+@pytest.mark.parametrize("more", [{}, {"machine": "m1"}, {"scope": "machine"}])
+def test_a_host_not_saved_for_the_whole_host_keeps_its_own_token(
+    home, monkeypatch, more
+):
+    # A file an earlier `connect --machine` wrote has no `machine` and no `scope`.
+    save("pinned", "http://127.0.0.1:9", TOKEN, "i", **more)
+    (home / "token").write_text("hbo_" + "o" * 43)
+    monkeypatch.setenv("HOSTBOX_CONFIG_DIR", str(home))
+    with reach("pinned") as client:
+        assert client.token == TOKEN
+
+
+def test_a_reader_never_sees_the_default_half_written(home, monkeypatch):
+    from hostbox.client import hosts
+
+    save("one", "http://127.0.0.1:9", TOKEN, "i")
+    save("two", "http://127.0.0.1:9", TOKEN, "i")
+    hosts.mark("one")
+    seen, written = [], Path.write_text
+
+    def watched(path, text, *more):
+        seen.append(hosts.chosen(None))
+        done = written(path, text, *more)
+        seen.append(hosts.chosen(None))
+        return done
+
+    monkeypatch.setattr(Path, "write_text", watched)
+    hosts.mark("two")
+    assert seen == ["one", "one"] and hosts.chosen(None) == "two"
+    kept = (home / ".hostbox/hosts").iterdir()
+    assert [x.name for x in kept if "default" in x.name] == [".default"]
+
+
+def test_a_command_reads_the_default_host_once(home, monkeypatch, capsys):
+    from hostbox.client import hosts
+
+    for name in ("a", "b"):
+        save(name, f"https://{name}.example", TOKEN, "i")
+    hosts.mark("a")
+
+    def switched(name, *more):
+        hosts.mark("b")  # another shell runs `hostbox hosts use b` meanwhile
+        return nullcontext(Client(f"https://{name}.example", TOKEN))
+
+    monkeypatch.setattr("hostbox.cli.main.reach", switched)
+    assert main(["token", "create", "laptop"]) == 2
+    said = capsys.readouterr().err
+    assert "a holds no owner token" in said and "b holds" not in said
+
+
+def test_a_host_saved_without_a_scope_says_to_connect_again(remote):
+    assert remote("connect", "local").returncode == 0
+    file = remote.home / ".hostbox/hosts/local.toml"
+    kept = [x for x in file.read_text().splitlines(True) if "scope" not in x]
+    file.write_text("".join(kept))
+    refused = on_the_host(remote, "secrets", "ls")
+    assert (refused.returncode, len(refused.stderr.splitlines())) == (3, 1)
+    assert "run hostbox connect local again" in refused.stderr
+    assert remote("connect", "local").returncode == 0
+    assert on_the_host(remote, "secrets", "ls").returncode == 0
+
+
+def test_a_command_sent_to_a_host_stays_on_that_host(home, monkeypatch):
+    from hostbox.client import hosts
+
+    save("other", "https://other.example", TOKEN, "i")
+    monkeypatch.setenv("HOSTBOX_HOST", "other")
+    assert hosts.chosen(None) == "other" and hosts.chosen(".") is None
+    assert build().parse_args(["token", "ls", "--host=.", "--json"]).host == "."
+    assert build().parse_args(["pair", "--host=."]).host == "."

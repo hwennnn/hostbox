@@ -25,6 +25,7 @@ from hostbox.runtime.uid_claims import UID_FLOOR, UID_STRIDE
 INSTALL, MACHINE, INSTANCE = "hostbox.install", "hostbox.machine", "hostbox.instance"
 GIB, ENV = "hostbox.disk_gib", "hostbox.env"
 TEMPLATE = "hostbox.template"
+DESKTOP, MIN_MEM = "hostbox.desktop", "hostbox.min_mem_mib"
 UID = "hostbox.uid"
 USERS = {"agent": 0, "init": 1, "desktop": 2}
 HOMES = (("home", "agent", 0o755), ("desktop", "desktop", 0o700))
@@ -333,6 +334,12 @@ def _egress_hosts(labels: dict[str, str]) -> tuple[str, ...] | None:
     return tuple(hosts)
 
 
+def _min_mem(labels: dict[str, str]) -> int | None:
+    said = labels.get(MIN_MEM, str(MIN_MEM_MIB))
+    ok = said.isascii() and said.isdecimal() and int(said) >= MIN_MEM_MIB
+    return int(said) if ok else None
+
+
 class DockerRuntime:
     kind = "docker"
 
@@ -376,17 +383,26 @@ class DockerRuntime:
         return (await self.engine.request("GET", "/version"))[1]["Version"]
 
     async def list_templates(self) -> list[Template]:
-        return [
-            Template(
-                id=image["Labels"][TEMPLATE], version=image["Id"][7:19],
-                digest=image["Id"], desktop=False, min_mem_mib=MIN_MEM_MIB,
-                egress_hosts=hosts,
-            )
-            for image in await self._labelled("images/json", TEMPLATE)
-            if f"hostbox-template-{image['Labels'][TEMPLATE]}:latest"
-            in (image["RepoTags"] or ())
-            and (hosts := _egress_hosts(image["Labels"])) is not None
-        ]  # fmt: skip
+        """Every version still tagged as `hostbox template build` tags it, oldest
+        first and the one tagged `latest` last, so a create by id alone gets it."""
+        found = []
+        for image in await self._labelled("images/json", TEMPLATE):
+            id, version = image["Labels"][TEMPLATE], image["Id"][7:19]
+            tags = image["RepoTags"] or ()
+            repo = f"hostbox-template-{id}"
+            latest, hosts = f"{repo}:latest" in tags, _egress_hosts(image["Labels"])
+            mem = _min_mem(image["Labels"])
+            if hosts is None or mem is None:
+                continue
+            if not latest and f"{repo}:{version}" not in tags:
+                continue
+            template = Template(
+                id=id, version=version, digest=image["Id"],
+                desktop=image["Labels"].get(DESKTOP) == "true",
+                min_mem_mib=mem, egress_hosts=hosts,
+            )  # fmt: skip
+            found.append(((latest, image.get("Created", 0)), template))
+        return [template for _, template in sorted(found, key=lambda x: x[0])]
 
     async def _list(self, kind: str, *labels: str) -> list[dict[str, Any]]:
         return await self._labelled(kind, f"{INSTALL}={self.install_id}", *labels)
@@ -1018,7 +1034,7 @@ class DockerRuntime:
         user = exec_as(summary["Labels"], spec.user)
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
         labelled = summary["Labels"].get(ENV, "{}")
-        machine = json.loads(labelled) if spec.user != "init" else {}
+        machine = json.loads(labelled) if spec.user == "agent" else {}
         env = {
             name: value
             for name, value in (machine | spec.env).items()
@@ -1057,6 +1073,9 @@ class DockerRuntime:
         self._pumps.add(pump)
         pump.add_done_callback(self._pumps.discard)
         return reader, writer
+
+    async def set_clocks(self) -> None:
+        """A container has the host's clock."""
 
     async def egress_counts(self) -> dict[tuple[str, str], int]:
         """What the proxy counted, read over its control channel."""

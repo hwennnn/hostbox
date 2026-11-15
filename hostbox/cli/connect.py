@@ -8,15 +8,16 @@ from getpass import getpass
 from itertools import chain, count
 from urllib.parse import urlsplit
 
-from hostbox.cli.commands import show
+from hostbox.cli.commands import show, table
 from hostbox.client.client import Client, HostboxError, made_here
-from hostbox.client.hosts import NAME, choosing, client_at, load, save
-from hostbox.client.tunnel import ADDRESS, fetch_code, parse_ssh
+from hostbox.client.hosts import NAME, choosing, client_at, listing, load, mark, save
+from hostbox.client.tunnel import ADDRESS, HERE, fetch_code, in_lima, parse_ssh
 
 TARGETS = "a target is ssh://USER@ADDR, https://NAME, or local"
 TOKEN = re.compile(r"hba_[A-Za-z0-9_-]{43}")
 INSTALL_ID = re.compile(r"[\x21-\x7e]{1,128}")
 NOT_HOSTBOX = "this is not a hostbox host; nothing was saved"
+NO_SIGN = "sudo hostbox pair on the host"
 NO_CODE = 'no code: run "sudo hostbox pair" on the host, then give it with --pair'
 
 
@@ -111,10 +112,12 @@ def connect(_: None, args) -> None:
         hostname = answer["hostname"]
     with choosing():
         name = default_name(hostname, answer["installId"], args.name)
-        save(name, address, answer["token"], answer["installId"])
+        pin = {"scope": "host"} if args.machine is None else {"machine": args.machine}
+        save(name, address, answer["token"], answer["installId"], **pin)
+        mark(name)
     pinned = [] if args.machine is None else ["--machine", args.machine]
     entry = {"command": "hostbox", "args": ["mcp", "--host", name, *pinned]}
-    text = f"Connected to {name}. Use --host {name}. For an MCP client:\n"
+    text = f"Connected to {name}, now the default host. For an MCP client:\n"
     saved = {"name": name, "address": address, "mcp": entry}
     show(args, saved, text + json.dumps(entry))
 
@@ -142,7 +145,37 @@ def open_page(client: Client, args) -> None:
         if error.code != "permission_denied":
             raise
         signed = page
+        if code := from_the_vm(getattr(args, "chosen", None)):
+            signed = f"{page}#{code}"
+        else:
+            said = f"not signed in: {error.message}; give the page a code from"
+            print(f"{said} {NO_SIGN}", file=sys.stderr)
     if not webbrowser.open(signed):
         said = f"no browser opened; go to {page}"
         raise HostboxError(made_here("bad_request", said, False))
     show(args, {"url": page}, f"Opened {page}")
+
+
+def from_the_vm(host: str | None) -> str | None:
+    """The owner token of a Mac's host stays in its virtual machine, so the code
+    comes from there, as hostbox token create runs there."""
+    if not host or not (lima := load(host).get("lima")):
+        return None
+    status, out, _ = in_lima(lima, "sudo", "hostbox", "pair", f"--host={HERE}")
+    code = out.strip().splitlines()[-1:] if status == 0 else []
+    return code[0] if code else None
+
+
+def hosts(_: None, args) -> None:
+    found = listing()
+    rows = [("", "NAME", "ADDRESS")]
+    rows += [("*" if x["default"] else "", x["name"], x["address"] or "unreadable")
+             for x in found]  # fmt: skip
+    text = table(rows) if found else "No hosts. Run hostbox connect to save one."
+    show(args, {"hosts": found}, text)
+
+
+def use(_: None, args) -> None:
+    with choosing():
+        mark(args.name)
+    show(args, {"name": args.name}, f"A command with no --host now uses {args.name}.")

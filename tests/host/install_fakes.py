@@ -17,7 +17,7 @@ FACTS = HostFacts(
 )  # fmt: skip
 READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version",
-    "docker image inspect",
+    "docker image inspect", "docker container inspect",
 }  # fmt: skip
 
 
@@ -27,7 +27,7 @@ class Machine:
     def __init__(self, root):
         self.root, self.calls = root, []
         self.users, self.images, self.running = set(), set(), False
-        self.groups = set()
+        self.groups, self.containers = set(), set()
 
     def gid(self, group):
         self.groups.add(group)
@@ -57,6 +57,19 @@ class Machine:
             self.images.add(said)
         elif said.startswith("docker image inspect") and not self.images:
             raise Failed("no such image")
+        elif argv[:3] == ("docker", "container", "inspect"):
+            if argv[3] not in self.containers:
+                raise Failed("no such container")
+        elif argv[:2] == ("docker", "create"):
+            self.containers.add(argv[argv.index("--name") + 1])
+        elif argv[:3] == ("docker", "rm", "--volumes"):
+            self.containers -= set(argv[3:])
+        elif said.startswith("docker ps -a --filter label=hostbox.hold "):
+            return "\n".join(sorted(self.containers))
+        elif argv[:2] == ("docker", "rmi") and any(
+            name.endswith(f"-{argv[2]}") for name in self.containers
+        ):
+            raise Failed(f"conflict: a container is using {argv[2]}")
         elif said == "systemctl is-active --quiet hostboxd" and not self.running:
             raise Failed("inactive")
         elif said in ("systemctl enable --now hostboxd", "systemctl start hostboxd"):
@@ -155,8 +168,6 @@ def spoil_opt(root, kind):
     elif kind == "empty folder":
         opt.mkdir()
     return opt
-
-
 
 
 def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs"):

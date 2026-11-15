@@ -1,11 +1,30 @@
 #!/bin/bash
 # Starts the screen as the desktop user: Xvnc on a Unix socket only, the window
 # manager, and Chromium. hostboxd runs it as desktop; nothing starts it at boot.
+# `status` prints the size of a running screen, `screenshot` writes a PNG, and
+# `stop` ends every process of desktop's.
 set -eu
-width=${1:-1280} height=${2:-800} page=${3:-about:blank}
 run=/run/hostbox-desktop home=/data/desktop x11=/tmp/.X11-unix
 say() { echo "hostbox-desktop: $*" >&2; }
 [ "$(id -un)" = desktop ] || { say "run it as the desktop user"; exit 2; }
+export HOME=$home DISPLAY=:0 XAUTHORITY=$home/Xauthority
+signal_desktop() {
+    for pid in $(pgrep -U "$(id -u)"); do
+        [ "$pid" = "$$" ] || kill -"$1" "$pid" 2>/dev/null || :
+    done
+}
+case ${1:-} in
+status)
+    pgrep -U "$(id -u)" -x Xvnc >/dev/null || exit 1
+    xdotool getdisplaygeometry || exit 2; exit 0 ;;
+screenshot) exec scrot - ;;
+stop)
+    signal_desktop TERM
+    for _ in $(seq 30); do pgrep -U "$(id -u)" -x Xvnc >/dev/null || break; sleep 0.1; done
+    signal_desktop KILL
+    exec rm -f /tmp/.X0-lock "$x11/X0" "$run/vnc.sock" "$run/size" ;;
+esac
+width=${1:-1280} height=${2:-800} page=${3:-about:blank}
 umask 077
 [ ! -e /tmp/.X0-lock ] || { say "display :0 is taken: $(ls -l /tmp/.X0-lock)"; exit 3; }
 mkdir -p "$x11" "$home/chromium"
@@ -13,7 +32,6 @@ for dir in "$run" "$home" "$x11"; do
     [ "$(stat -c %U:%a "$dir")" = desktop:700 ] || { say "$dir is not desktop's alone"; exit 3; }
 done
 rm -f "$run/vnc.sock" "$x11/X0"
-export HOME=$home DISPLAY=:0 XAUTHORITY=$home/Xauthority
 : >"$XAUTHORITY"
 # The cookie goes through stdin: every user can read a process's arguments.
 echo "add :0 . $(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')" | xauth -q source -

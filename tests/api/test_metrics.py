@@ -60,7 +60,7 @@ def test_gauges_say_what_the_pool_says(store):
     assert seen["hostbox_machines", ("state", "running")] == 1
     assert seen["hostbox_machines", ("state", "starting")] == 1
     assert seen["hostbox_machines", ("state", "stopped")] == 1
-    assert seen["hostbox_machines", ("state", "deleted")] == 0
+    assert ("hostbox_machines", ("state", "deleted")) not in seen
     assert seen["hostbox_orphan_disks",] == 0
 
 
