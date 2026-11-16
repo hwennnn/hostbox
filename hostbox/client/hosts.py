@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from hostbox import durable
 from hostbox.client.client import (
     DEFAULT_URL,
     LOOPBACK_NAMES,
@@ -19,7 +20,6 @@ from hostbox.client.client import (
 from hostbox.client.tunnel import HERE, Tunnel, parse_ssh
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-EXPLICIT = ("HOSTBOX_URL", "HOSTBOX_TOKEN")
 
 
 def path_of(name: str) -> Path:
@@ -59,7 +59,10 @@ def save(name: str, address: str, token: str, install_id: str, **more: str) -> N
     made = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(made, "w") as file:
         file.writelines(f"{key} = {json.dumps(v)}\n" for key, v in fields.items())
+        file.flush()
+        os.fsync(file.fileno())
     temporary.replace(path)
+    durable.sync(path.parent)
 
 
 def saved() -> list[str]:
@@ -108,9 +111,29 @@ def chosen(given: str | None) -> str | None:
         return None
     if named := given or os.environ.get("HOSTBOX_HOST"):
         return named
-    if any(os.environ.get(each, "").strip() for each in EXPLICIT):
+    if os.environ.get("HOSTBOX_URL", "").strip():
         return None
-    return default()
+    marked = default()
+    if not os.environ.get("HOSTBOX_TOKEN", "").strip():
+        return marked
+    # A bare token goes to loopback port 8817, so only where the default is.
+    if marked and not the_usual_port(address_of(marked) or ""):
+        said = (
+            f"HOSTBOX_TOKEN is set without HOSTBOX_HOST, and the default host "
+            f"{marked} is not at {DEFAULT_URL}: set HOSTBOX_HOST={marked} to use "
+            "the token there, or HOSTBOX_URL to name the server"
+        )
+        raise HostboxError(made_here("bad_request", said, False), 400)
+    return None
+
+
+def the_usual_port(url: str) -> bool:
+    """tailscale serve and a bare HOSTBOX_TOKEN both reach the loopback port
+    8817, and only that one."""
+    split, usual = urlsplit(url), urlsplit(DEFAULT_URL)
+    return (split.scheme, split.port) == (usual.scheme, usual.port) and (
+        split.hostname in LOOPBACK_NAMES
+    )
 
 
 @contextmanager
@@ -161,6 +184,7 @@ def reach(name: str | None, typed: str = "", agent: bool = False) -> Iterator[Cl
     mine = not given and not agent and on_this_machine(saved)
     owner = owner_here() if mine else None
     with client_at(saved["address"], owner or token) as client:
+        client.lima = saved.get("lima")
         try:
             yield client
         except HostboxError as error:

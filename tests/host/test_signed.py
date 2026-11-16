@@ -172,7 +172,7 @@ def test_a_truncated_install_sh_runs_nothing(tmp_path):
     env, log = stubbed(tmp_path)
     script = (ROOT / "install.sh").read_bytes()
     run_piped(script, env, tmp_path)
-    assert log.read_text().split()[0] == "id"
+    assert log.read_text().split()[0] == "dirname"
     log.unlink()
     cuts = range(len(script.rstrip()))
     with ThreadPoolExecutor(8) as pool:

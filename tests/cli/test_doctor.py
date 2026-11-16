@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import os
+from argparse import Namespace
 from importlib.metadata import version
 from unittest.mock import Mock
 
@@ -27,6 +28,19 @@ def test_doctor_json_lists_each_check_with_its_verdict(tmp_path):
     answer = json.loads(done.stdout)
     assert {"check", "verdict", "said"} == answer["findings"][0].keys()
     assert done.returncode == (0 if answer["ready"] else 1)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_doctor_on_a_mac_says_what_hostboxs_vm_can_come_to_hold(
+    tmp_path, monkeypatch, capsys, platform
+):
+    monkeypatch.setattr("hostbox.cli.doctor.sys.platform", platform)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".lima/hostbox").mkdir(parents=True)
+    (tmp_path / ".lima/hostbox/disk").write_bytes(b"\0")
+    doctor.run(None, Namespace(isolation=False, json=False))
+    said = "hostbox's virtual machine holds" in capsys.readouterr().out
+    assert said is (platform == "darwin")
 
 
 def test_version_says_the_version_and_needs_no_command(tmp_path):

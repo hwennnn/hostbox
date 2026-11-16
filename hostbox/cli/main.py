@@ -8,6 +8,7 @@ from hostbox.cli.terminal import inert
 from hostbox.client.client import HostboxError, made_here
 from hostbox.client.hosts import chosen, reach, saved
 from hostbox.dirs import dirs
+from hostbox.host import opt
 
 NO_TOKEN = (
     "no token: run hostbox connect, set HOSTBOX_TOKEN, or run hostbox up to make {}"
@@ -62,6 +63,8 @@ def as_root(argv: list[str], host: str | None) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if sys.platform == "darwin":
+        opt.on_path()
     args = build().parse_args(argv)
     try:
         if args.here:

@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from hostbox import durable
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress.proxy import Proxy
@@ -258,9 +259,7 @@ class FakeRuntime:
     def _save(self) -> None:
         if self._state:
             self._state.parent.mkdir(exist_ok=True)
-            temporary = self._state.with_suffix(".tmp")
-            temporary.write_bytes(pickle.dumps(self._host))
-            temporary.replace(self._state)
+            durable.write(self._state, pickle.dumps(self._host))
 
     def capabilities(self) -> Capabilities:
         return self._capabilities

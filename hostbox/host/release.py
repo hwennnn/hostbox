@@ -1,10 +1,12 @@
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import dataclass
 from os.path import lexists
 from pathlib import Path, PurePosixPath
 
+from hostbox import durable
 from hostbox.host.box import Box
 from hostbox.host.own import (
     DONE_MARK,
@@ -54,9 +56,20 @@ def not_from(made: Path, source: Path) -> list[Path]:
     return [path for path in found if path.relative_to(made) not in names]
 
 
+def unpacked(home: Path) -> bool:
+    """A mark a power loss left empty or cut short does not count."""
+    mark = home / DONE_MARK
+    return mark.is_file() and mark.read_bytes() == f"{home.name}\n".encode()
+
+
+def mark_done(home: Path) -> None:
+    durable.syncfs(home)
+    durable.write(home / DONE_MARK, f"{home.name}\n".encode(), 0o644)
+
+
 def check_unfinished(box: Box, release: Release) -> None:
     home = box.at(OPT) / release.version
-    if not (home / DONE_MARK).exists():
+    if not unpacked(home):
         python = not_from(home / "python", release.folder / "python")
         if strays := python + not_from(home / "release", release.folder):
             raise foreign(*strays)
@@ -64,14 +77,21 @@ def check_unfinished(box: Box, release: Release) -> None:
 
 def unpack(box: Box, release: Release) -> Path:
     home = box.at(OPT) / release.version
-    if (home / DONE_MARK).exists():
+    if unpacked(home):
+        return home
+    if Path(sys.prefix).resolve() == home.resolve():
+        # The release before marks with an empty file, then runs this from it.
+        mark_done(home)
         return home
     check_unfinished(box, release)
     uv, python, kept = str(release.folder / "uv"), home / "python", home / "release"
     home.mkdir(parents=True, exist_ok=True)
     (home / MADE_MARK).touch()
-    shutil.rmtree(python, ignore_errors=True)
-    shutil.rmtree(kept, ignore_errors=True)
+    durable.sync(home)
+    durable.sync(home.parent)
+    # uv keeps a package whose metadata is whole, so what a cut tore goes first.
+    for stale in (python, kept, home / "lib"):
+        shutil.rmtree(stale, ignore_errors=True)
     shutil.copytree(release.folder / "python", python, True)
     made = (uv, "venv", "--allow-existing", "--python", f"{python}/bin/python3")
     box.run((*made, str(home)))
@@ -80,10 +100,13 @@ def unpack(box: Box, release: Release) -> Path:
         uv, "pip", "install", "--python", f"{home}/bin/python", "--no-index",
         "--find-links", wheels, "hostbox",
     ))  # fmt: skip
+    # Python writes what it compiles as it imports, unsynced, so all of it is here.
+    compiling = (f"{home}/bin/python", "-m", "compileall", "-q", "-j0")
+    box.run((*compiling, str(python / "lib"), str(home / "lib")))
     kept.mkdir()
     shutil.copy(release.folder / "manifest.json", kept)
     shutil.copytree(release.folder / "templates", kept / "templates")
-    (home / DONE_MARK).touch()
+    mark_done(home)
     return home
 
 
@@ -98,32 +121,13 @@ def point_link(box: Box, version: str) -> None:
     fresh = box.at(NEW_LINK)
     fresh.symlink_to(target)
     fresh.replace(link)
-
-
-def holder_name(template_id: str, version: str) -> str:
-    return f"hostbox-hold-{template_id}-{version}"
-
-
-def hold_argv(template_id: str, version: str) -> tuple[str, ...]:
-    """A container made from a version's own tag and never started. A prune of unused
-    images, or a cleanup that removes each image no container uses, then leaves the
-    version that a stopped machine or a snapshot still needs."""
-    name, image = holder_name(template_id, version), f"hostbox-template-{template_id}"
-    return (
-        "create", "--pull", "never", "--network", "none", "--name", name,
-        "--label", f"hostbox.hold={template_id}",
-        "--entrypoint", "/usr/local/bin/hostbox-init", f"{image}:{version}",
-    )  # fmt: skip
-
-
-def hold(box: Box, template_id: str, version: str) -> None:
-    name = holder_name(template_id, version)
-    if not box.asks("docker", "container", "inspect", name):
-        box.run(("docker", *hold_argv(template_id, version)))
+    durable.sync(link.parent)
 
 
 def unhold(box: Box) -> None:
-    """Removes every holder, found by its label wherever it was made."""
+    """Removes every holder, by its label. hostboxd alone makes them, and the engine
+    refuses to remove an image a holder uses, so whatever changes images here, or
+    hands the engine to another release, calls this first."""
     listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold")
     if found := box.run((*listing, "--format", "{{.Names}}")).split():
         box.run(("docker", "rm", "--volumes", *found))
@@ -137,7 +141,6 @@ def keep_tags(box: Box, template_id: str) -> None:
     for kept in box.at(f"{TEMPLATES}/{template_id}").glob("[!.]*"):
         if box.asks("docker", "image", "inspect", kept.name):
             box.run(("docker", "tag", kept.name, f"{repo}:{kept.name}"))
-            hold(box, template_id, kept.name)
         else:  # No image only if the engine answered.
             box.run(("docker", "version"))
 
@@ -149,11 +152,11 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     source = home / "release" / entry["file"]
     if sha256(source) != entry["sha256"]:
         raise Refused(f"{source} does not match the release manifest")
+    unhold(box)
     marker = f"{TEMPLATES}/{template_id}/{entry['version']}"
     if box.at(marker).exists() and box.asks(
         "docker", "image", "inspect", entry["version"]
     ):
-        hold(box, template_id, entry["version"])
         return
     # A load moves the tag `latest`, and a version with no tag left is not listed,
     # and on the containerd image store is gone, while a machine or snapshot names it.
@@ -161,7 +164,6 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     keep_tags(box, template_id)
     box.run(("docker", "load", "-i", str(source)))
     box.run(("docker", "tag", entry["version"], f"{repo}:{entry['version']}"))
-    hold(box, template_id, entry["version"])
     write(box, marker, f"{entry['sha256']}\n")
 
 
@@ -188,4 +190,6 @@ def add_vm(box: Box, home: Path, release: Release) -> None:
             file = release.vm[name]["file"]
             raise Refused(f"{file} does not match the release manifest")
         fresh.chmod(mode)
+        durable.sync(fresh)
         fresh.replace(target)
+        durable.sync(target.parent)

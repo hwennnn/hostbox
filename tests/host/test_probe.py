@@ -3,10 +3,12 @@ import os
 import shutil
 import socket
 import threading
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from hostbox.host.checks import report
 from hostbox.host.plan import VmCheck
 from hostbox.host.probe import HOSTBOXD, probe
 
@@ -198,9 +200,11 @@ def test_the_largest_memory_users_come_first(tmp_path, closed_port):
     for pid, name, kib in ((1, "small", 2048), (2, "big", 409600), (3, "mid", 10240)):
         status = f"Name:\t{name}\nUmask:\t0022\nVmRSS:\t   {kib} kB\n"
         write(tmp_path, f"proc/{pid}/status", status)
+        write(tmp_path, f"proc/{pid}/cmdline", f"{name}\0--token=fixture-secret\0")
     write(tmp_path, "proc/4/status", "Name:\tkthreadd\n")
     found = facts(tmp_path, closed_port)
     assert found.memory_users == (("big", 400), ("mid", 10), ("small", 2))
+    assert "fixture-secret" not in str(asdict(report(found)))
 
 
 def test_the_process_that_holds_the_port_is_named(tmp_path, closed_port, listener):
@@ -298,3 +302,17 @@ def test_the_probe_reads_the_runtime_an_install_runs(
         (tmp_path / "etc/hostbox").mkdir(parents=True, exist_ok=True)
         (tmp_path / "etc/hostbox/config.toml").write_text(config)
     assert facts(tmp_path, closed_port).runtime == runtime
+
+
+@pytest.mark.parametrize(
+    ("config", "dedicated"),
+    [("[pool]\ndedicated = true\n", True), ("[pool]\nmax_instances = 1\n", False),
+     ("[pool", False), ("pool = false\n", False), (None, False)],
+)  # fmt: skip
+def test_the_probe_reads_whether_the_install_is_dedicated(
+    tmp_path, closed_port, config, dedicated
+):
+    if config is not None:
+        (tmp_path / "etc/hostbox").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "etc/hostbox/config.toml").write_text(config)
+    assert facts(tmp_path, closed_port).dedicated is dedicated

@@ -9,9 +9,7 @@ from pathlib import Path
 
 from hostbox.cli.host import STOPPED, as_root, target
 from hostbox.host.install import add_named_template
-from hostbox.host.own import installed_here
 from hostbox.host.plan import Refused
-from hostbox.host.release import hold_argv, holder_name
 
 USERS = {"agent": "1000", "init": "1001", "desktop": "1002"}
 PASSWD, PROCESS_1 = "/etc/hostbox/passwd", "/usr/local/bin/hostbox-init"
@@ -90,14 +88,8 @@ def build(
     try:
         if lacking := missing(digest, label):
             raise Refused(f"{'; and '.join(lacking)}, so this is not a template")
-        version = digest.removeprefix("sha256:")[:12]
         docker("tag", digest, f"{tag}:latest")
-        docker("tag", digest, f"{tag}:{version}")
-        if installed_here(target()):  # whose upgrade or purge can remove a holder
-            try:
-                docker("container", "inspect", holder_name(template_id, version))
-            except subprocess.CalledProcessError:
-                docker(*hold_argv(template_id, version))
+        docker("tag", digest, f"{tag}:{digest.removeprefix('sha256:')[:12]}")
     finally:
         docker("rmi", candidate)
     return digest

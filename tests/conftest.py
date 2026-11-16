@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -7,19 +8,40 @@ import pytest
 from docker_rig import docker_runtimes
 from firecracker_rig import firecracker_runtimes, firecracker_template, proxy_python
 
+from hostbox import durable
 from hostbox.runtime import docker_socket, uid_claims
 
 __all__ = [
     "docker_runtimes", "firecracker_runtimes", "firecracker_template", "proxy_python",
 ]  # fmt: skip
 BEYOND_PYTHON = ("docker", "isolation", "kvm", "install", "load")
-NO_LIMA = "a test ran limactl: give it a fake of its own"
+NO = "#!/bin/sh\necho 'a test ran {}: give it a fake of its own' >&2\nexit 127\n"
 
 
 @pytest.fixture(autouse=True)
 def no_host_claims(request, tmp_path, monkeypatch):
     if "kvm" not in request.keywords:
         monkeypatch.setattr(uid_claims, "CLAIMS", tmp_path / "no-run-folder" / "uids")
+
+
+@pytest.fixture
+def synced(monkeypatch):
+    """Each fsync, of a file or a folder, each syncfs, and each rename, in order."""
+    steps, fsync, rename, replace = [], os.fsync, os.rename, os.replace
+
+    def synced(descriptor):
+        folder = stat.S_ISDIR(os.fstat(descriptor).st_mode)
+        steps.append("fsync folder" if folder else "fsync file")
+        fsync(descriptor)
+
+    def renamed(real):
+        return lambda *args, **kwargs: steps.append("rename") or real(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "rename", renamed(rename))
+    monkeypatch.setattr(os, "replace", renamed(replace))
+    monkeypatch.setattr(durable, "syncfs", lambda _: steps.append("syncfs"))
+    return steps
 
 
 def reached_the_engine():
@@ -34,10 +56,11 @@ def no_engine_unless_marked(request, monkeypatch):
 
 
 def pytest_configure(config):
-    """No test, or hostbox it starts, finds this user's home or the real limactl."""
+    """No test, or hostbox it starts, finds this user's home, limactl, or launchd."""
     home = Path(tempfile.mkdtemp(prefix="hostbox-tests-home-"))
     config.add_cleanup(lambda: shutil.rmtree(home, ignore_errors=True))
-    (shim := home / "bin" / "limactl").parent.mkdir()
-    shim.write_text(f"#!/bin/sh\necho '{NO_LIMA}' >&2\nexit 127\n")
-    shim.chmod(0o755)
-    os.environ.update(HOME=str(home), PATH=f"{shim.parent}:{os.environ['PATH']}")
+    (home / "bin").mkdir()
+    for tool in ("limactl", "launchctl", "caffeinate"):
+        (shim := home / "bin" / tool).write_text(NO.format(tool))
+        shim.chmod(0o755)
+    os.environ.update(HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}")

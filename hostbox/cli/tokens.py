@@ -5,17 +5,15 @@ import secrets
 import shlex
 import stat
 import tomllib
-from urllib.parse import urlsplit
 
+from hostbox import durable
 from hostbox.cli.commands import given, show, table
 from hostbox.client.client import (
-    DEFAULT_URL,
-    LOOPBACK_NAMES,
     Client,
     HostboxError,
     made_here,
 )
-from hostbox.client.hosts import HERE, chosen, load
+from hostbox.client.hosts import HERE, chosen, load, the_usual_port
 from hostbox.client.tunnel import in_lima, on_host, parse_ssh
 from hostbox.dirs import dirs
 
@@ -49,15 +47,6 @@ def tailnet_name() -> str | None:
     names = server.get("allowed_hosts") if isinstance(server, dict) else None
     first = names[0] if isinstance(names, list) and names else None
     return first.lower() if isinstance(first, str) else None
-
-
-def the_usual_port(url: str) -> bool:
-    """tailscale serve and a bare HOSTBOX_TOKEN both reach the loopback port
-    8817, and only that one."""
-    split, usual = urlsplit(url), urlsplit(DEFAULT_URL)
-    return (split.scheme, split.port) == (usual.scheme, usual.port) and (
-        split.hostname in LOOPBACK_NAMES
-    )
 
 
 def address(url: str, host: str | None) -> str | None:
@@ -101,23 +90,26 @@ def answered(status: int | None, out: str) -> dict | None:
     return answer if status == 0 and isinstance(answer, dict) else None
 
 
-def on_the_host(host: str | None, verb: str, flags=(), name=None) -> dict | None:
-    """Only the owner token makes, lists, and ends tokens, and it never leaves
-    the host. A host saved by ssh:// runs the command there, over SSH, as
-    connect runs hostbox pair."""
+def on_the_host(
+    host: str | None, verb: str, flags=(), name=None, group="token", given=None
+) -> dict | None:
+    """Only the owner token makes, lists, and ends tokens, and sets secrets,
+    and it never leaves the host. A host saved by ssh:// runs the command
+    there, over SSH, as connect runs hostbox pair."""
     saved = load(host) if host else {}
     address = saved.get("address", "")
-    words = ["sudo", "hostbox", "token", verb]
+    words = ["sudo", "hostbox", group, verb]
     named = ["--", name] if name is not None else []
     typed = shlex.join(words + named[1:])
-    if address.startswith("https://"):
+    if address.startswith("https://") and group == "token":
         said = f"{host} holds no owner token: run {typed} on the host"
         raise HostboxError(made_here("bad_request", said, False), 400)
-    sent = (*words, f"--host={HERE}", "--json", *flags, *named)
+    here = f"--on={HERE}" if verb == "set" else f"--host={HERE}"
+    sent = (*words, here, "--json", *flags, *named)
     if lima := saved.get("lima"):
-        status, out, said = in_lima(lima, *sent)
+        status, out, said = in_lima(lima, *sent, given=given)
     elif address.startswith("ssh://"):
-        status, out, said = on_host(parse_ssh(address), *sent)
+        status, out, said = on_host(parse_ssh(address), *sent, given=given)
     else:
         return None
     if (answer := answered(status, out)) is not None:
@@ -185,6 +177,9 @@ def rotate_owner(_: None, args) -> None:
             os.fchown(file.fileno(), found.st_uid, found.st_gid)
         os.fchmod(file.fileno(), stat.S_IMODE(found.st_mode))
         file.write(f"hbo_{secrets.token_urlsafe(32)}")
+        file.flush()
+        os.fsync(file.fileno())
     os.replace(fresh, path)
+    durable.sync(path.parent)
     said = f"A new owner token is in {path}. Paired clients pair again."
     show(args, {"path": str(path)}, said)

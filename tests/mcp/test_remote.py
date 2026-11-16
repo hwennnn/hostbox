@@ -266,6 +266,7 @@ def held_at(tmp_path, where):
         return {"jsonrpc": "2.0", "id": 1, "result": {}}, 200
 
     app = create_app(store, None, host_from({}), "hbo_t", mcp=tool)
+    app.state.reconciler.first_look.set()  # no lifespan runs here to look
     body = b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}'
     cut = 5 if where == "body" else len(body)
     chunks = [

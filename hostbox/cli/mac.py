@@ -11,18 +11,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from hostbox.cli import connect, service
+from hostbox.cli import connect, keep, service
 from hostbox.cli.commands import show
 from hostbox.cli.host import STOPPED, URL, asked, wait_for_hostboxd
 from hostbox.client.client import HostboxError
 from hostbox.client.hosts import choosing, client_at, default, load, mark, save, saved
 from hostbox.dirs import dirs
-from hostbox.host import mac
+from hostbox.host import mac, opt
 from hostbox.host.box import Failed, strict
 from hostbox.host.install import THEN
-from hostbox.host.plan import Refused
+from hostbox.host.plan import DEFAULT_MACHINE_DISK_GIB as MACHINE_GIB
+from hostbox.host.plan import Refused, pool_image_gib
 from hostbox.host.probe import PORT
 from hostbox.host.signed import kept, verify
+from hostbox.host.sparse import vm_disk_line
 from hostbox.lock import holder
 
 MAC_LINE = (
@@ -39,6 +41,11 @@ PASSED = ("force", "adopt", "resize", "require_vm")
 KEPT = (
     f"The virtual machine {mac.NAME} is stopped and keeps every machine: hostbox up "
     f"starts it, and hostbox host uninstall --purge deletes it."
+)
+
+AT_LOGIN = (
+    "to keep it up: hostbox up --at-login starts the virtual machine at every login "
+    "and holds off idle sleep"
 )
 
 
@@ -65,8 +72,25 @@ def taken(port: int = PORT) -> str | None:
     return f"{fields.get('c', 'something')} (pid {fields.get('p', '?')})"
 
 
+def still_paired(install_id: str, url: str) -> bool:
+    """A rerun keeps the token local holds, and the machines it made stay in view."""
+    try:
+        local = load("local")
+        if (local["install_id"], local.get("lima")) != (install_id, mac.NAME):
+            return False
+        with client_at(url, local["token"]) as there:
+            there.machines()
+    except (HostboxError, OSError, ValueError, KeyError):
+        return False
+    with choosing():
+        mark("local")
+    return True
+
+
 def saver(url: str = URL) -> mac.Saver:
     def saved(code: str, install_id: str) -> None:
+        if still_paired(install_id, url):
+            return
         try:
             with client_at(url) as there:
                 answer = connect.paired(there, code, None)
@@ -83,7 +107,12 @@ def saver(url: str = URL) -> mac.Saver:
 
 def flags(args) -> tuple[str, ...]:
     named = (f"--{name.replace('_', '-')}" for name in PASSED if getattr(args, name))
-    return (*named, *(("--runtime", args.runtime) if args.runtime else ()))
+    sized = ("--pool-gib", str(args.pool_gib)) if args.pool_gib else ()
+    if args.pool_gib and args.pool_gib < (least := pool_image_gib(MACHINE_GIB)):
+        # Refused here, before a virtual machine exists to refuse it in.
+        said = f"a pool of {args.pool_gib} GiB is under the {least} GiB one default"
+        raise Refused(f"{said} machine needs: give --pool-gib a larger size")
+    return (*named, *(("--runtime", args.runtime) if args.runtime else ()), *sized)
 
 
 def release(source: Path, private: Path, given: str | None) -> tuple[Path, str]:
@@ -109,6 +138,9 @@ def install(
             ready = ready or partial(wait_for_hostboxd, URL, LOOK)
             made = partial(mac.make, taken=taken, ready=ready, flags=flags(args))
             status = made(run, vm, tarball, digest, save or saver())
+        if keep.plist().exists():  # It may name a client this install removed.
+            keep.add(run)
+            keep.load(run)
     except (*STOPPED, ValueError, KeyError) as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
@@ -116,8 +148,11 @@ def install(
     if status["runtime"] == "docker":
         print(MAC_LINE)
     print(status["pool"])
+    if line := vm_disk_line():
+        print(line)
     print(f"Saved this host as local, at {URL}, in {monotonic() - started:.0f} s.")
     print(THEN)
+    keep.plist().exists() or print(AT_LOGIN)
     return 0
 
 
@@ -129,24 +164,37 @@ def vm_host() -> str | None:
         return None
 
 
-def up(_: None, args, *, run=strict, ready=None) -> int:
+def up(_: None, args, *, run=keep.bounded, ready=None, healthy=keep.healthy) -> int:
     lima = None if args.runtime else vm_host()
     if not lima or holder(dirs().run / "hostboxd.pid") is not None:
+        if args.at_login:
+            print("hostbox: --at-login is for a Mac's host", file=sys.stderr)
+            return 1
         return service.up(None, args)
-    left = f"limactl start {lima} says why"
     try:
-        mac.step("starting the virtual machine", run, mac.START + (lima,), left)
+        if args.at_login or keep.plist().exists():  # It names this client's Python.
+            keep.add(run)
+        keep.mend(run, healthy, partial(print, "hostbox:", file=sys.stderr))
         (ready or partial(wait_for_hostboxd, URL, LOOK))()
+        keep.load(run)
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
     show(args, {"url": URL}, f"hostboxd running on {URL}, in {lima}.")
+    if args.at_login and not args.json:
+        print("It starts at every login too: hostbox down --at-login stops that.")
     return 0
 
 
 def down(_: None, args, *, run=strict) -> int:
     """A developer hostboxd on this Mac holds the lock, and goes first."""
     lima = vm_host()
+    try:  # First, so no keeper starts the machine behind the owner.
+        if lima and keep.plist().exists():
+            (keep.remove if args.at_login else keep.unload)(run)
+    except STOPPED as why:
+        print(f"hostbox: {why}", file=sys.stderr)
+        return 1
     if not lima or holder(dirs().run / "hostboxd.pid") is not None:
         return service.down(None, args)
     try:
@@ -154,11 +202,12 @@ def down(_: None, args, *, run=strict) -> int:
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
-    show(args, {"stopped": True}, f"{lima} and every machine in it stopped.")
+    later = " It starts again at your next login." if keep.plist().exists() else ""
+    show(args, {"stopped": True}, f"{lima} and every machine in it stopped.{later}")
     return 0
 
 
-def inside(verb: tuple[str, ...], here):
+def inside(verb: tuple[str, ...], here, look=strict):
     """On a Mac the host is the virtual machine, so a verb that reads the host runs
     there."""
 
@@ -168,7 +217,11 @@ def inside(verb: tuple[str, ...], here):
         flags = [f"--{n}" for n in ("json", "isolation") if getattr(args, n, False)]
         argv = [*mac.SHELL[:-1], lima, "sudo", "hostbox", *verb, *flags]
         try:
-            return subprocess.run(argv, check=False).returncode
+            code = subprocess.run(argv, check=False).returncode
+            if verb == ("doctor",) and not flags and (line := vm_disk_line()):
+                print(line)  # The Mac's own disk, which nothing in the VM can see.
+            getattr(args, "json", False) or print(keep.report(look))
+            return code
         except OSError as why:
             print(f"hostbox: {why}; this runs in {lima}, through Lima", file=sys.stderr)
             return 1
@@ -180,9 +233,13 @@ def uninstall(_: None, args, *, run=strict) -> int:
     try:
         if os.geteuid() == 0:
             raise Refused(ROOT)
-        if (there := mac.found(run)) is None:
+        lima = shutil.which("limactl") or not opt.installed()
+        there = mac.found(run) if lima else None
+        if there is None and not (args.purge and opt.installed()):
             raise Refused(f"hostbox made no virtual machine {mac.NAME} on this Mac")
-        mac.ours(there, checked=False)
+        if there is not None:
+            mac.ours(there, checked=False)
+            keep.remove(run)
         if not args.purge:
             mac.step("stopping the virtual machine", run, ("limactl", "stop", mac.NAME))
             print(KEPT)
@@ -192,12 +249,15 @@ def uninstall(_: None, args, *, run=strict) -> int:
             typed = asked(f"This deletes every machine. Type {mac.NAME} to go on: ")
         if typed != mac.NAME:
             raise Refused(f"--purge needs {mac.NAME} typed, or --confirm {mac.NAME}")
-        run(("limactl", "delete", "--force", mac.NAME))
+        if there is not None:
+            run(("limactl", "delete", "--force", mac.NAME))
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
     forget()
-    print(f"hostbox is removed: the virtual machine {mac.NAME} and its machines.")
+    vm = f"the virtual machine {mac.NAME} and its machines, and " if there else ""
+    print(f"hostbox is removed: {vm}its client.")
+    opt.remove()
     return 0
 
 

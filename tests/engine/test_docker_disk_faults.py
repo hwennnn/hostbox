@@ -10,12 +10,8 @@ from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as T
 from hostbox.runtime import base
 from hostbox.runtime.disk_pool import DiskPool
-from hostbox.runtime.docker import (
-    UID_FLOOR,
-    DockerRuntime,
-    disk_volumes,
-    snapshot_volumes,
-)
+from hostbox.runtime.docker import DockerRuntime, disk_volumes, snapshot_volumes
+from hostbox.runtime.uid_claims import UidBlock
 
 VOLUMES = disk_volumes("m_1")
 EVERY_OPERATION = pytest.mark.parametrize("landed", [False, True])
@@ -209,7 +205,7 @@ class Copier(DockerRuntime):
     """The copy itself runs in a real helper: tests/conformance has that."""
 
     def __init__(self, engine, pool=None):
-        super().__init__("ours", engine, pool=pool)
+        super().__init__("ours", engine, pool=pool, uids=UidBlock(3_000_000, 50_000))
         self.copies, self.failing, self.gate = [], False, None
 
     async def _copy(self, source, target, uids):
@@ -239,9 +235,9 @@ async def test_a_snapshot_holds_its_files_in_no_machines_range():
     await runtime.ensure_disk("m_2", 1, "sn_1")
     files = snapshot_volumes("sn_1")[0]
     saved, restored = [copy[:3] for copy in runtime.copies]
-    assert saved == (VOLUMES[0], files, (uid_of(engine, "m_1"), UID_FLOOR))
+    assert saved == (VOLUMES[0], files, (uid_of(engine, "m_1"), 3_000_000))
     upper = disk_volumes("m_2")[0]
-    assert restored == (files, upper, (UID_FLOOR, uid_of(engine, "m_2")))
+    assert restored == (files, upper, (3_000_000, uid_of(engine, "m_2")))
     assert uid_of(engine, "m_1") != uid_of(engine, "m_2")
 
 

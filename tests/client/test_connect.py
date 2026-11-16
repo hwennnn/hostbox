@@ -20,13 +20,15 @@ from cli_rig import CLOSED, FIRST_RUN, Rig
 from hostbox.cli.connect import default_name
 from hostbox.cli.main import main
 from hostbox.cli.parser import build
+from hostbox.client import tunnel
 from hostbox.client.client import Client, HostboxError
-from hostbox.client.hosts import client_at, load, reach, save
+from hostbox.client.hosts import chosen, client_at, load, reach, save
 from hostbox.client.tunnel import Ssh, parse_ssh, tunnel_command
 from hostbox.dirs import Dirs
 
 TOKEN = "hba_" + "a" * 43
 FAKE_SSH = Path(__file__).with_name("fake_ssh.py")
+ALONE = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ def ssh(remote, tmp_path_factory, monkeypatch):
     wrapper.chmod(0o755)
     log = folder / "ssh.log"
     there = tmp_path_factory.mktemp("host-bin")
-    (there / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (there / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
     hostbox = f'#!/bin/sh\nexec {sys.executable} -m hostbox "$@"\n'
     (there / "hostbox").write_text(hostbox)
     for each in there.iterdir():
@@ -81,7 +83,8 @@ def gone(pid):
 def test_ssh_target_builds_the_tunnel_command():
     assert tunnel_command(parse_ssh("ssh://user@host"), "/private/tunnel") == [
         "ssh", "-N", "-L", "/private/tunnel:127.0.0.1:8817",
-        "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "user@host",
+        "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", *ALONE,
+        "user@host",
     ]  # fmt: skip
     with_port = tunnel_command(parse_ssh("ssh://user@host:2222"), "/private/tunnel")
     assert with_port[-3:] == ["-p", "2222", "user@host"]
@@ -113,6 +116,11 @@ def test_a_saved_host_is_private_and_atomic(home):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert load("devbox")["token"] == 'hbo_"\n'
     assert [p.name for p in path.parent.iterdir()] == ["devbox.toml"]
+
+
+def test_a_saved_host_is_synced_before_and_after_its_rename(home, synced):
+    save("devbox", "https://devbox.example", "hbo_x", "install-1")
+    assert synced == ["fsync file", "rename", "fsync folder"]
 
 
 @pytest.mark.parametrize("name", ["../evil", "a/b", "", ".hidden", "-x", "a\nb"])
@@ -213,6 +221,41 @@ def test_ssh_failing_says_why(ssh, monkeypatch):
     assert "Permission denied (publickey)." in refused.value.message
 
 
+def test_an_ssh_that_leaves_at_once_says_so(ssh, monkeypatch):
+    monkeypatch.setenv("FAKE_SSH_LEAVES", "1")
+    with client_at("ssh://user@host", "hbo_x") as client:
+        with pytest.raises(HostboxError) as refused:
+            client.machines()
+    assert "ssh to user@host: ssh exited at once with status 0" in str(refused.value)
+    assert "()" not in refused.value.message and ": )" not in refused.value.message
+
+
+
+def test_no_ssh_shares_a_connection_the_client_config_made(ssh, monkeypatch):
+    sudo = Path(os.environ["FAKE_SSH_BIN"], "sudo")
+    # Refusing -n sends on_host down the probe and on to the password paths.
+    script = '#!/bin/sh\ncase $1 in -n) exit 1;; -p) shift 2;; esac\nexec "$@"\n'
+    sudo.write_text(script)
+    monkeypatch.setenv("FAKE_SSH_QUIET", "1")
+    monkeypatch.setattr(tunnel, "getpass", lambda _: "password")
+    near, far = os.openpty()
+    tty = lambda *_, **__: os.fdopen(far, "r+b", 0)  # noqa: E731
+    monkeypatch.setattr(tunnel, "open", tty, raising=False)
+    with client_at("ssh://user@host", "hbo_x") as client, suppress(HostboxError):
+        client.machines()
+    words, here = ("sudo", "false", "now"), Ssh("user@host")
+    tunnel.on_host(here, *words)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    tunnel.on_host(here, *words, given="value")
+    tunnel.on_host(here, *words)
+    os.close(near)
+    runs = [run["argv"] for run in ran(ssh)]
+    assert {argv[0] for argv in runs} == {"-N", "-T", "-tt"} and len(runs) == 8
+    for argv in runs:
+        at = argv.index("user@host")
+        assert argv[at - 4 : at] == ALONE, argv
+
+
 def test_no_ssh_on_the_path_is_a_clear_refusal(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     with client_at("ssh://user@host", "hbo_x") as client:
@@ -267,7 +310,10 @@ def test_token_is_never_printed(owner, remote, ssh):
 def test_the_code_never_reaches_a_command_line(owner, remote, ssh):
     assert owner("connect", "ssh://user@host", "--name", "a").returncode == 0
     fetched, tunnel = sorted(ran(ssh), key=lambda run: "-N" in run["argv"])
-    assert fetched["argv"] == ["user@host", "sudo", "hostbox", "pair", "--host=."]
+    assert fetched["argv"] == [
+        "-T", "-o", "BatchMode=yes", *ALONE, "user@host",
+        "sudo", "-n", "hostbox", "pair", "--host=.",
+    ]
     assert fetched["quiet"]
     assert "-N" in tunnel["argv"]
     assert not any(re.search(r"[0-9A-Z]{4}-[0-9A-Z]{4}", arg) for arg in tunnel["argv"])
@@ -597,8 +643,8 @@ def test_token_create_ls_and_revoke_run_on_the_host_over_ssh(owner, remote, ssh)
     }  # fmt: skip
     assert at_mcp(remote, value) == 200
     asked = ran(ssh)[-1]["argv"]
-    head = ["user@host", "sudo", "hostbox", "token", "create", "--host=.", "--json"]
-    assert asked[:7] == head
+    head = ["sudo", "-n", "hostbox", "token", "create", "--host=.", "--json"]
+    assert asked[8:15] == head
     assert asked[-2:] == ["--", "laptop"]
     assert value not in ssh.read_text()
     flags = ("--all", "--expires", "30d", "--host", "devbox", "--json")
@@ -796,7 +842,7 @@ def test_the_owner_token_here_never_goes_through_a_tunnel(
     stray = bare.home / ".hostbox/token"
     stray.write_text(owner_token(remote))
     stray.chmod(0o600)
-    for argv in (("pair",), ("secrets", "ls"), ("admin", "reap")):
+    for argv in (("pair",), ("admin", "gc"), ("admin", "reap")):
         refused = bare(*argv)
         assert (refused.returncode, "may not call" in refused.stderr) == (3, True)
         assert "sudo" not in refused.stderr
@@ -887,3 +933,139 @@ def test_a_command_sent_to_a_host_stays_on_that_host(home, monkeypatch):
     assert hosts.chosen(None) == "other" and hosts.chosen(".") is None
     assert build().parse_args(["token", "ls", "--host=.", "--json"]).host == "."
     assert build().parse_args(["pair", "--host=."]).host == "."
+
+
+SECRET = "sk-never-in-argv-" + "7" * 32
+
+
+def put_secret(rig, *argv, **extra):
+    return subprocess.run(
+        [sys.executable, "-m", "hostbox", "secrets", "set", *argv], input=SECRET,
+        env=rig.env(**extra), capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+
+
+def test_secrets_run_on_the_host_over_ssh_and_the_value_rides_stdin(
+    owner, remote, ssh
+):
+    from test_secret_commands import stored, typed
+
+    assert owner("connect", "ssh://user@host", "--name", "devbox").returncode == 0
+    made = put_secret(owner, "KEY", "--host", "api.example.com", HOSTBOX_HOST="devbox")
+    assert (made.returncode, made.stdout) == (0, "KEY stored, version 1\n"), made
+    asked = ran(ssh)[-1]
+    assert asked["argv"][8:] == [
+        "sudo", "-n", "hostbox", "secrets", "set", "--on=.", "--json",
+        "--host", "api.example.com", "--", "KEY",
+    ] and not asked["quiet"]  # fmt: skip
+    assert stored(remote, "KEY").value == SECRET
+    tty = type("Tty", (), {"env": lambda _: owner.env(HOSTBOX_HOST="devbox")})()
+    argv = ["secrets", "set", "KEY", "--host", "api.example.com"]
+    code, screen = typed(tty, argv, SECRET + "2", b"shown")
+    assert (code, "KEY stored, version 2" in screen) == (0, True), screen
+    assert stored(remote, "KEY").value == SECRET + "2"
+    listed = owner("secrets", "ls", HOSTBOX_HOST="devbox")
+    assert listed.stdout.split()[3:] == ["KEY", "api.example.com", "2"], listed
+    gone = owner("secrets", "rm", "KEY", "--yes", HOSTBOX_HOST="devbox")
+    assert (gone.returncode, gone.stdout) == (0, "KEY deleted\n"), gone.stderr
+    assert ran(ssh)[-1]["argv"][-4:] == ["--json", "--yes", "--", "KEY"]
+    assert stored(remote, "KEY") is None
+    assert SECRET not in ssh.read_text() and "hba_" not in ssh.read_text()
+    for said in (made, listed, gone):
+        assert SECRET not in said.stdout + said.stderr
+
+
+def test_the_macs_local_stores_a_secret_in_its_virtual_machine(
+    bare, remote, ssh, monkeypatch
+):
+    from test_secret_commands import stored
+
+    from hostbox.cli.mac import saver
+
+    fake = Path(__file__).with_name("fake_limactl.py")
+    (ssh.parent / "limactl").write_text(
+        f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n'
+    )
+    (ssh.parent / "limactl").chmod(0o755)
+    monkeypatch.setenv("HOME", str(bare.home))
+    install = Client(remote.url, owner_token(remote)).host()["installId"]
+    saver(remote.url)(remote("pair").stdout.strip(), install)
+    assert put_secret(bare, "KEY", "--host", "api.example.com").returncode == 0
+    assert stored(remote, "KEY").value == SECRET
+    assert "KEY" in bare("secrets", "ls").stdout
+    assert bare("secrets", "rm", "KEY", "--yes").returncode == 0
+    lima = (ssh.parent / "lima.log").read_text()
+    assert "secrets" in lima and SECRET not in lima
+
+
+def test_an_own_token_is_told_who_may_widen_egress_and_learns_nothing(
+    owner, remote, ssh
+):
+    at, allow = {"HOSTBOX_HOST": "devbox"}, ("--allow", "api.example.com")
+    assert owner("connect", "ssh://user@host", "--name", "devbox").returncode == 0
+    stored = put_secret(owner, "KEY", "--host", allow[1], **at)
+    assert stored.returncode == 0, stored.stderr
+    said = []
+    for wanted in (("--secret", "KEY"), ("--secret", "NOPE"), ("--allow", "x.org")):
+        refused = owner("create", *allow, *wanted, **at)
+        assert refused.returncode == 3 and len(refused.stderr.splitlines()) == 1
+        assert "hostbox token create NAME --all" in refused.stderr
+        assert "HOSTBOX_HOST=devbox" in refused.stderr and SECRET not in refused.stderr
+        said.append(refused.stderr.rsplit(" (", 1)[0])
+    assert said[0] == said[1]
+    flags = ("--all", "--expires", "1d", "--host", "devbox", "--json")
+    wide = json.loads(owner("token", "create", "wide", *flags).stdout)["token"]
+    made = owner("create", *allow, "--secret", "KEY", HOSTBOX_TOKEN=wide, **at)
+    assert made.returncode == 0, made.stderr
+
+
+def test_a_token_in_the_environment_never_goes_to_a_daemon_nobody_named(
+    home, monkeypatch, capsys
+):
+    sent = []
+    monkeypatch.setattr(Client, "request", lambda self, *a, **k: sent.append(self))
+    for each in ("HOSTBOX_URL", "HOSTBOX_HOST"):
+        monkeypatch.delenv(each, raising=False)
+    monkeypatch.setenv("HOSTBOX_TOKEN", TOKEN)
+    save("devbox", "ssh://user@host", "hba_" + "s" * 43, "i")
+    for argv in (["ls"], ["mcp"], ["secrets", "ls"]):
+        assert main(argv) == 2 and sent == []
+        (line,) = capsys.readouterr().err.splitlines()
+        assert "HOSTBOX_HOST=devbox" in line and "HOSTBOX_TOKEN" in line
+    save("local", "http://127.0.0.1:8817", "hba_" + "s" * 43, "i", scope="host")
+    (home / ".hostbox/hosts/.default").write_text("local\n")
+    with reach(chosen(None)) as client:
+        assert (client.url, client.token) == ("http://127.0.0.1:8817", TOKEN)
+
+
+# Leaves a timestamp for the parent it ran under, as sudo does with no terminal.
+PASSWORD_SUDO = """#!/bin/sh
+if [ "$1" = -S ]; then
+    IFS= read -r p; echo "$p" >> "$HOME/.sudo-read"; [ "$p" = right ] || exit 1
+    exec touch "$HOME/.sudo-$PPID"
+fi
+[ -e "$HOME/.sudo-$PPID" ] || { echo "sudo: a password is required" >&2; exit 1; }
+shift; exec "$@"
+"""
+
+
+def test_password_sudo_reads_the_password_first_and_never_the_value(
+    remote, ssh, monkeypatch
+):
+    from test_secret_commands import stored
+
+    from hostbox.client import tunnel
+
+    (Path(os.environ["FAKE_SSH_BIN"]) / "sudo").write_text(PASSWORD_SUDO)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("FAKE_SSH_QUIET", "1")
+    words = ("sudo", "hostbox", "secrets", "set", "--on=.", "--json",
+             "--host", "api.example.com", "--", "KEY")  # fmt: skip
+    for password in ("wrong", "right"):
+        monkeypatch.setattr(tunnel, "getpass", lambda _, typed=password: typed)
+        status, _, said = tunnel.on_host(Ssh("user@host"), *words, given=SECRET)
+        assert status == (password == "wrong"), said
+        assert stored(remote, "KEY") is None or password == "right"
+    assert stored(remote, "KEY").value == SECRET
+    assert (remote.home / ".sudo-read").read_text().split() == ["wrong", "right"]
+    assert SECRET not in ssh.read_text()

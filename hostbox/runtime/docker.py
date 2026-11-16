@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import tarfile
 from collections.abc import AsyncIterator, Callable, Iterable
@@ -13,6 +14,7 @@ from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
+from hostbox import durable
 from hostbox.domain.capabilities import DOCKER, Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress import docker as egress
@@ -20,11 +22,12 @@ from hostbox.runtime import base, uid_claims
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker_socket import Engine, frames
 from hostbox.runtime.held_output import HeldOutput
-from hostbox.runtime.uid_claims import UID_FLOOR, UID_STRIDE
+from hostbox.runtime.uid_claims import UidBlock, configured
 
 INSTALL, MACHINE, INSTANCE = "hostbox.install", "hostbox.machine", "hostbox.instance"
 GIB, ENV = "hostbox.disk_gib", "hostbox.env"
-TEMPLATE = "hostbox.template"
+TEMPLATE, HOLD = "hostbox.template", "hostbox.hold"
+PROCESS_1 = "/usr/local/bin/hostbox-init"
 DESKTOP, MIN_MEM = "hostbox.desktop", "hostbox.min_mem_mib"
 UID = "hostbox.uid"
 USERS = {"agent": 0, "init": 1, "desktop": 2}
@@ -73,10 +76,6 @@ def snapshot_volumes(snapshot_id: str) -> tuple[str, str]:
 def disk_options(upper: str, work: str, lower: str) -> dict[str, str]:
     layers = f"lowerdir={lower},upperdir={upper},workdir={work}"
     return {"type": "overlay", "device": "overlay", "o": f"{layers},nosuid,nodev"}
-
-
-def _project(uid: int) -> int:
-    return (uid - UID_FLOOR) // UID_STRIDE
 
 
 def _disk_info(
@@ -170,6 +169,7 @@ def create_body(
             "MemorySwap": spec.mem_mib * 2**20,
             "NanoCpus": spec.vcpus * 10**9,
             "PidsLimit": 512,
+            "OomScoreAdj": base.GUEST_OOM_SCORE_ADJ,
             "Ulimits": [{"Name": "nofile", "Soft": NOFILE, "Hard": NOFILE}],
             "LogConfig": {"Type": "local", "Config": LOG_CAP},
             **parent,
@@ -318,8 +318,10 @@ class _Exec(HeldOutput):
 
 def named(host: object) -> bool:
     """A host as a create takes it: lower case, exact, no wildcard."""
-    return isinstance(host, str) and len(host) <= 253 and bool(
-        egress.HOSTNAME.fullmatch(host)
+    return (
+        isinstance(host, str)
+        and len(host) <= 253
+        and bool(egress.HOSTNAME.fullmatch(host))
     )
 
 
@@ -352,12 +354,16 @@ class DockerRuntime:
         grant: Callable[[str], dict | None] = lambda name: None,
         authority: Path | None = None,
         allowed: Callable[[], dict[str, list[str]]] | None = None,
+        holding: Callable[[str], bool] | None = None,
+        uids: UidBlock | None = None,
     ) -> None:
         """`grant` reads a secret as the proxy takes it, `authority` is the file
         that keeps the install's certificate authority, and `allowed` reads a
         machine's hosts as they are now, for every machine with an allowlist.
-        With no `allowed`, a running guest's hosts cannot change."""
-        self.install_id = install_id
+        With no `allowed`, a running guest's hosts cannot change. `holding` says
+        which template ids get holders, and with none no holder is made or removed."""
+        self.install_id, self.holding = install_id, holding
+        self.uids = uids or configured({})
         self.grant, self.authority, self.allowed = grant, authority, allowed
         self.ca: dict[str, str] | None = None
         self.engine = engine or Engine()
@@ -403,6 +409,41 @@ class DockerRuntime:
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
         return [template for _, template in sorted(found, key=lambda x: x[0])]
+
+    async def hold_templates(self) -> None:
+        """Gives each listed version a holder, and removes a holder whose version is
+        not listed. Two listings when nothing changed."""
+        if self.holding is None:
+            return
+        listed = {
+            f"hostbox-hold-{t.id}-{t.version}": t
+            for t in await self.list_templates() if self.holding(t.id)
+        }  # fmt: skip
+        held = {
+            c["Names"][0][1:]: c["Id"]
+            for c in await self._labelled("containers/json", HOLD)
+            if self.holding(c["Labels"][HOLD])
+        }
+        for name in held.keys() - listed.keys():
+            await self.engine.request("DELETE", f"/containers/{held[name]}?v=1&force=1")
+        for name in listed.keys() - held.keys():
+            await self._hold(name, listed[name])
+
+    async def _hold(self, name: str, template: Template) -> None:
+        """A version listed by `latest` alone has no tag of its own: then its id."""
+        own = f"hostbox-template-{template.id}:{template.version}"
+        for image in (own, template.digest):
+            body = {
+                "Image": image, "Entrypoint": [PROCESS_1],
+                "Labels": {HOLD: template.id}, "HostConfig": {"NetworkMode": "none"},
+            }  # fmt: skip
+            path = f"/containers/create?name={quote(name)}"
+            status, said = await self.engine.request("POST", path, body)
+            if status == 201:
+                return
+            if status != 404:  # 409: a container that is no holder has its name.
+                return logging.warning("cannot hold %s: %s %s", name, status, said)
+        logging.warning("cannot hold %s: the engine has no image %s", name, own)
 
     async def _list(self, kind: str, *labels: str) -> list[dict[str, Any]]:
         return await self._labelled(kind, f"{INSTALL}={self.install_id}", *labels)
@@ -481,7 +522,7 @@ class DockerRuntime:
         try:
             try:
                 options = (
-                    await self.pool.make(machine_id, _project(uid), size_gib)
+                    await self.pool.make(machine_id, self.uids.project(uid), size_gib)
                     if self.pool
                     else disk_options(*[volume["Mountpoint"] for volume in made])
                 )
@@ -505,7 +546,7 @@ class DockerRuntime:
         if self.pool:
             labels = {MACHINE: machine_id}
             await self._create_volume(target, Labels=labels, DriverOpts=options)
-        await self._copy(snapshot_volumes(source)[0], target, (UID_FLOOR, uid))
+        await self._copy(snapshot_volumes(source)[0], target, (self.uids.first, uid))
 
     async def _free_uid(self) -> int:
         volumes = await self._labelled("volumes", UID)
@@ -513,7 +554,7 @@ class DockerRuntime:
         uid = next(
             (
                 uid
-                for uid in uid_claims.disk_ranges()
+                for uid in self.uids.disk_ranges()
                 if uid not in taken and uid_claims.claim(uid, self.install_id)
             ),
             None,
@@ -581,7 +622,8 @@ class DockerRuntime:
             raise base.DiskBusy(machine_id)
         uid = await self._disk_uid(machine_id)
         await self._create_volume(files, Labels={})
-        size = await self._copy(self._volumes(machine_id)[0], files, (uid, UID_FLOOR))
+        upper = self._volumes(machine_id)[0]
+        size = await self._copy(upper, files, (uid, self.uids.first))
         labels = {SNAPSHOT: snapshot_id, SNAPSHOT_BYTES: str(size)}
         await self._create_volume(seal, Labels=labels)
         return size
@@ -604,7 +646,8 @@ class DockerRuntime:
         if self.pool:
             taken = await self.pool.taken()
             disks = [v["Labels"] for v in await self._list("volumes", UID)]
-            return {d[MACHINE]: taken.get(_project(int(d[UID])), 0) for d in disks}
+            project = self.uids.project
+            return {d[MACHINE]: taken.get(project(int(d[UID])), 0) for d in disks}
         path = "/system/df?type=volume"
         _, df = await self.engine.request("GET", path, timeout=120)
         use: dict[str, int] = {}
@@ -633,8 +676,12 @@ class DockerRuntime:
             proxied = isinstance(spec.network, base.ProxyOnly)
             network = await self._ensure_network(spec) if proxied else None
             body = create_body(spec, uid, self.cgroup_parent, device, network)
-            if (await self.engine.request("POST", create, body))[0] == 404:
-                raise base.RuntimeUnavailable(f"no template {spec.template_digest}")
+            code, reply = await self.engine.request("POST", create, body)
+            if code == 404:
+                why = reply.get("message") if isinstance(reply, dict) else None
+                raise base.RuntimeUnavailable(
+                    why or f"no template {spec.template_digest}", f"POST {create}: "
+                )
             return await self.ensure_instance(spec)
         labels = inspected["Config"]["Labels"]
         mine = labels.get(INSTALL) == self.install_id
@@ -773,13 +820,11 @@ class DockerRuntime:
         and kept in a file that only hostbox's user reads."""
         if self.ca or self.authority is None:
             return
-        if not self.authority.exists():
+        self.ca = durable.read_json(self.authority)
+        if self.ca is None:
             made = await self._said(self.proxy, [*egress.CONTROL, "authority"], PROXY)
-            json.loads(made)
-            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            with os.fdopen(os.open(self.authority, only, 0o600), "wb") as file:
-                file.write(made)
-        self.ca = json.loads(self.authority.read_text())
+            self.ca = json.loads(made)
+            durable.write(self.authority, made)
 
     async def _trust_once(self, inspected: dict[str, Any]) -> None:
         """A guest that holds a placeholder is ready only once its bundle is written,
@@ -869,7 +914,7 @@ class DockerRuntime:
         if self.proxy_uid is None:
             owner, links = self.egress_owner, uid_claims.CLAIMS.glob("[0-9]*")
             mine = (int(link.name) for link in links if _links_to(link, owner))
-            uids = uid_claims.microvm_uids()
+            uids = self.uids.microvm_uids()
             free = (uid for uid in uids if uid_claims.claim(uid, owner))
             self.proxy_uid = next(chain(mine, free), None)
         if self.proxy_uid is None:

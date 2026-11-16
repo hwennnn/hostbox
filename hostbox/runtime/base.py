@@ -19,6 +19,9 @@ while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do
 done"""
 
 
+# A guest's processes go before the host's when the host runs out of memory.
+# isolation.md says why 500 and not 1000.
+GUEST_OOM_SCORE_ADJ = 500
 SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
 
 
@@ -49,6 +52,10 @@ class ImageMissing(Exception):
 @dataclass(eq=False)
 class RuntimeUnavailable(Exception):
     reason: str
+    context: str = ""
+
+    def __str__(self):
+        return self.context + self.reason
 
 
 class NotSent(RuntimeUnavailable):
@@ -62,7 +69,7 @@ def unsent() -> Iterator[None]:
     except NotSent:
         raise
     except RuntimeUnavailable as error:
-        raise NotSent(error.reason) from error
+        raise NotSent(error.reason, error.context) from error
 
 
 @dataclass(frozen=True)

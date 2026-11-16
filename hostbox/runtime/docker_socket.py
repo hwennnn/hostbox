@@ -63,7 +63,11 @@ class Engine:
             raise RuntimeUnavailable(said) from None
         if status >= 400 and (attach or status not in (404, 409)):
             writer.close()
-            raise RuntimeUnavailable(f"{method} {path}: {status} {reply[:200]!r}")
+            try:
+                said = json.loads(reply)["message"] or f"HTTP {status}"
+            except (ValueError, KeyError, TypeError):
+                said = f"HTTP {status}"
+            raise RuntimeUnavailable(said, f"{method} {path}: ")
         if attach:
             return reader, writer
         writer.close()

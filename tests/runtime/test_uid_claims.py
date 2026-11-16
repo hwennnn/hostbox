@@ -9,6 +9,7 @@ import pytest
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker import DockerRuntime
+from hostbox.runtime.uid_claims import configured
 
 
 class SharedEngine:
@@ -128,8 +129,9 @@ def test_a_host_with_no_run_folder_has_only_the_lock(tmp_path, monkeypatch):
 
 
 def test_a_microvm_uid_is_never_in_a_docker_range():
-    microvms = set(islice(uid_claims.microvm_uids(), 100_000))
-    ranges = [uid_claims.UID_FLOOR, *islice(uid_claims.disk_ranges(), 50)]
+    block = configured({})
+    microvms = set(islice(block.microvm_uids(), 100_000))
+    ranges = [block.first, *islice(block.disk_ranges(), 50)]
     docker = {first + user for first in ranges for user in range(uid_claims.RANGE_SIZE)}
     assert max(microvms) > max(docker) and not microvms & docker
 

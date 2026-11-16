@@ -1,5 +1,6 @@
 from hostbox.host.plan import Pool, SharedKernel, VirtualMachine
 
+REFUSED = 78
 MARK = "# Made by hostbox. Running the installer again rewrites this file.\n"
 GUEST_INTERFACES = "hostbox-*"
 FIREWALL_PATH = "/etc/hostbox/firewall.nft"
@@ -11,9 +12,9 @@ JAIL_CONTROLLERS = (
     'ExecStartPre=/bin/sh -c \'echo "+memory +pids +cpu" > '
     "/sys/fs/cgroup/hostbox.slice/cgroup.subtree_control'\n"
 )
-CAPS = ("CAP_DAC_OVERRIDE", "CAP_FOWNER")
+CAPS = ("CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_NET_ADMIN")
 JAILER_CAPS = (
-    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_NET_ADMIN", "CAP_SETGID", "CAP_SETPCAP",
+    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_SETGID", "CAP_SETPCAP",
     "CAP_SETUID", "CAP_SYS_ADMIN", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE",
 )  # fmt: skip
 SHARED_KERNEL = """\
@@ -43,6 +44,7 @@ ExecStartPre=+/usr/sbin/nft -f {firewall}
 KillMode=process
 Restart=on-failure
 RestartSec=2
+RestartPreventExitStatus={refused}
 RuntimeDirectory={run_directories}
 RuntimeDirectoryPreserve=yes
 ProtectHome=yes
@@ -104,7 +106,7 @@ runtime = "{kind}"
 max_instances = {max_instances}
 mem_budget_mib = {mem_budget_mib}
 vcpu_budget = {vcpu_budget}
-
+{dedicated}
 [limits]
 max_machine_mem_mib = {max_machine_mem_mib}
 disk_budget_gib = {disk_budget_gib}
@@ -122,12 +124,13 @@ def render_units(
     run_directories = ("hostbox", "netns") if jailed else ("hostbox",)
     docker = f'cgroup_parent = "{GUEST_SLICE}"\n'
     docker += f'disk_pool = "{DISK_POOL}"\n' if disk_limit else ""
+    own = {"dedicated": "dedicated = true\n" * pool.dedicated}
     files = {
         "/etc/hostbox/config.toml": CONFIG.format(
-            kind=wall.kind, docker_limits="" if jailed else docker, **vars(pool)
+            kind=wall.kind, docker_limits="" if jailed else docker, **vars(pool) | own
         ),
         "/etc/systemd/system/hostboxd.service": SERVICE.format(
-            firewall=FIREWALL_PATH, jail_controllers=jailed,
+            firewall=FIREWALL_PATH, jail_controllers=jailed, refused=REFUSED,
             run_directories=" ".join(run_directories),
             writable_run=" ".join(f"/run/{name}" for name in run_directories),
             caps=" ".join(caps), syscalls=syscalls,

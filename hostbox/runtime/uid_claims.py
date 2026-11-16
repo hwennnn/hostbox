@@ -1,23 +1,40 @@
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from hostbox.runtime.base import RuntimeUnavailable
 
 CLAIMS = Path("/run/hostbox/uids")
-UID_FLOOR, UID_COUNT, UID_STRIDE, RANGE_SIZE = 200_000, 10_000_000, 1000, 3
-UID_END = UID_FLOOR + UID_COUNT
+STRIDE, RANGE_SIZE = 1000, 3
 
 
-def disk_ranges() -> Iterator[int]:
-    return iter(range(UID_FLOOR + UID_STRIDE, UID_END, UID_STRIDE))
+@dataclass(frozen=True)
+class UidBlock:
+    """An install's guests' host uids, fixed for its life, so no disk moves block."""
+
+    first: int
+    count: int
+
+    last = property(lambda self: self.first + self.count - 1)
+
+    def disk_ranges(self) -> Iterator[int]:
+        return iter(range(self.first + STRIDE, self.last + 1, STRIDE))
+
+    def microvm_uids(self) -> Iterator[int]:
+        """A claim names only the first uid of a range, so these stay out of all."""
+        uids = range(self.first, self.last + 1)
+        return (uid for uid in uids if (uid - self.first) % STRIDE >= RANGE_SIZE)
+
+    def project(self, uid: int) -> int:
+        return (uid - self.first) // STRIDE
 
 
-def microvm_uids() -> Iterator[int]:
-    """A claim names only the first uid of a range, so these stay out of every range."""
-    uids = range(UID_FLOOR, UID_END)
-    return (uid for uid in uids if uid % UID_STRIDE >= RANGE_SIZE)
+def configured(config: Mapping) -> UidBlock:
+    """The block an install's config records, or with none the default."""
+    first = config.get("guests", {}).get("first_uid", 200_000)
+    return UidBlock(int(first), 10_000_000)
 
 
 def claim(uid: int, owner: str) -> bool:

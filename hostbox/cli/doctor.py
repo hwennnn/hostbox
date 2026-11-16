@@ -1,12 +1,16 @@
 import os
+import sys
 from dataclasses import asdict
 
 from hostbox.cli.commands import show, table
+from hostbox.cli.host import held, target
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
 from hostbox.host.checks import Report, report
-from hostbox.host.plan import pool_line
+from hostbox.host.install import pool_memory, saved_pool_line
+from hostbox.host.plan import pool_description
 from hostbox.host.probe import probe
+from hostbox.host.sparse import vm_disk_line
 from hostbox.isolation.attacks import ATTACKS, host_root
 from hostbox.isolation.lab import DidNotRun, Lab
 from hostbox.isolation.microvm import MICROVM
@@ -14,12 +18,21 @@ from hostbox.isolation.microvm import MICROVM
 NO_HOST_ROOT = "this row reads the proxy's processes, which needs root on a Linux host"
 
 
-def text(found: Report) -> str:
+def text(
+    found: Report, mac: str | None = None, saved: str = "not in the config"
+) -> str:
     lines = [table([(f.verdict, f.check, f.said) for f in found.findings])]
-    if found.pool:
-        lines.append(f"A pool sized now: {pool_line(found.pool)}.")
+    if saved != "not in the config":
+        lines.append(f"Pool: {saved}.")
+    elif found.pool:
+        limited = any(
+            f.check == "Disk limit" and f.verdict == "ok" for f in found.findings
+        )
+        lines.append(f"A pool sized now: {pool_description(found.pool, limited)}.")
     if found.isolation:
         lines.append(found.isolation["statement"])
+    if mac:
+        lines.append(mac)
     return "\n\n".join([*lines, found.summary])
 
 
@@ -90,6 +103,9 @@ def run(_: None, args) -> int:
             found = contained(client, MICROVM if vm else ATTACKS)
         show(args, found, isolation_text(found))
         return 0 if found["ready"] else 1
-    found = report(probe())
-    show(args, asdict(found), text(found))
+    facts, box = probe(), target()
+    now = pool_memory(box, facts, lambda: held(box))
+    found = report(facts, brief=not args.json, now=now)
+    mac = vm_disk_line() if sys.platform == "darwin" else None
+    show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))
     return 0 if found.ready else 1

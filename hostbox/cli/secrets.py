@@ -2,6 +2,7 @@ import sys
 from getpass import getpass
 
 from hostbox.cli.commands import confirmed, given, show, table
+from hostbox.cli.tokens import on_the_host, picked
 from hostbox.client.client import Client
 
 
@@ -13,16 +14,19 @@ def value() -> str:
 
 def put(client: Client, args) -> None:
     body = {"value": value(), "hosts": args.hosts}
-    made = client.put_secret(
-        args.name, body | given(header=args.header, format=args.format)
-    )
+    more = given(header=args.header, format=args.format)
+    flags = [f"--{k}={v}" for k, v in more.items()]
+    flags += [word for each in args.hosts for word in ("--host", each)]
+    there = on_the_host(picked(args), "set", flags, args.name, "secrets", body["value"])
+    made = there or client.put_secret(args.name, body | more)
     show(args, made, f"{made['name']} stored, version {made['version']}")
 
 
 def ls(client: Client, args) -> None:
+    there = on_the_host(picked(args), "ls", group="secrets")
     found = [
         {"name": x["name"], "hosts": x["hosts"], "version": x["version"]}
-        for x in client.secrets()
+        for x in (there["secrets"] if there else client.secrets())
     ]
     rows = [("NAME", "HOSTS", "VERSION")]
     rows += [(x["name"], ",".join(x["hosts"]), str(x["version"])) for x in found]
@@ -34,5 +38,6 @@ def rm(client: Client, args) -> int:
     if not confirmed(args, f"secret {args.name}"):
         print("Nothing was deleted.", file=sys.stderr)
         return 1
-    show(args, client.delete_secret(args.name), f"{args.name} deleted")
+    there = on_the_host(picked(args), "rm", ["--yes"], args.name, "secrets")
+    show(args, there or client.delete_secret(args.name), f"{args.name} deleted")
     return 0

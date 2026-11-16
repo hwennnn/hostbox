@@ -26,7 +26,7 @@ install)
         HOSTBOX_AGENT="$HOSTBOX_AGENT" scripts/release.sh >out/release.log 2>&1 ||
         fail "the release failed: $(tail -n 5 out/release.log)"
     # A Lima VM on a Mac is a guest of Apple's hypervisor, where the installer picks Docker.
-    sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz --runtime firecracker
+    sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz --runtime firecracker --yes
     ;;
 suite)
     shift

@@ -39,4 +39,5 @@ release:
 kernel:
 	mkdir -p out/kernel
 	docker run --rm --label hostbox.template=kernel -v $(CURDIR)/templates/kernel:/src:ro \
+		-v $(CURDIR)/templates/base/snapshot.sh:/snapshot.sh:ro \
 		-v $(CURDIR)/out/kernel:/out debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 /src/build.sh

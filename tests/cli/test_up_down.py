@@ -4,15 +4,20 @@ import stat
 import subprocess
 import sys
 from argparse import Namespace
+from contextlib import closing
 from time import monotonic, sleep
 
 import pytest
 from cli_rig import CLOSED, Rig
+from test_store import machine
 
+from hostbox.cli.main import main
 from hostbox.cli.service import status
-from hostbox.daemon import CannotStart, owner_token, up
+from hostbox.daemon import NOT_YET, CannotStart, owner_token, up
 from hostbox.dirs import NAMES, Dirs
+from hostbox.host.units import REFUSED
 from hostbox.lock import hold, holder
+from hostbox.store.store import Store
 
 
 def alive(pid):
@@ -76,6 +81,53 @@ def test_up_refuses_a_data_directory_it_does_not_own(tmp_path, monkeypatch):
     assert mode_of(tmp_path / ".hostbox") & 0o777 != 0o700
 
 
+def stored(data, *ids):
+    data.mkdir(mode=0o700, exist_ok=True)
+    with closing(Store(data / "hostbox.sqlite3")) as store, store.transaction() as tx:
+        for id in ids:
+            tx.insert_machine(machine(id))
+        return data / "installs" / store.meta.install_id / "disks"
+
+
+def rows(data):
+    with closing(Store(data / "hostbox.sqlite3")) as store, store.transaction() as tx:
+        return tx.machines_at_work()
+
+
+def test_up_refuses_a_runtime_beside_firecracker_disks(tmp_path):
+    data = tmp_path / ".hostbox"
+    disks = stored(data, "m_1", "m_2")
+    disks.mkdir(parents=True)
+    (disks / "m_1.ext4").write_bytes(b"")
+    before, rig = rows(data), Rig(tmp_path)
+    said = subprocess.run(
+        rig.launch("up", "--runtime", "fake"), env=rig.env(), capture_output=True,
+        text=True, timeout=30,
+    )  # fmt: skip
+    assert said.returncode == REFUSED
+    assert said.stderr.splitlines() == [
+        f"hostbox: cannot start the fake runtime: Firecracker keeps the disks of "
+        f"1 machine here in {disks}; run hostbox up --runtime firecracker"
+    ]  # fmt: skip
+    assert rows(data) == before
+
+
+def test_firecracker_refuses_machines_it_never_kept_a_disk_for(install, monkeypatch):
+    monkeypatch.setattr("hostbox.daemon.uvicorn.Server.run", failing)
+    (install.config / "token").write_text(f"hbo_{'a' * 43}")
+    config = install.config / "config.toml"
+    config.write_text('runtime = "firecracker"\n')
+    disks = stored(install.data, "m_1")
+    with pytest.raises(CannotStart) as refused:
+        up()
+    assert str(refused.value) == (
+        "cannot start the firecracker runtime: the database has 1 machine, and "
+        f"{disks}, where Firecracker keeps their disks, does not exist; put that "
+        f'folder back, or if Docker made them set runtime = "docker" in {config}'
+    )  # fmt: skip
+    assert not disks.exists()
+
+
 def test_the_database_is_owner_only(tmp_path):
     rig = Rig(tmp_path).up()
     rig.stop()
@@ -106,6 +158,7 @@ def test_an_install_leaves_its_read_only_config_directory_alone(install, monkeyp
         "hostbox.daemon.uvicorn.Server.run", lambda *_, **__: served.append(True)
     )
     (install.config / "token").write_text(f"hbo_{'a' * 43}")
+    (install.config / "config.toml").write_text('runtime = "docker"\n')
     install.config.chmod(0o500)
     up("fake")
     assert served == [True]
@@ -165,7 +218,7 @@ def test_a_second_up_is_refused_and_names_the_first(rig):
         rig.launch("up", "--runtime", "fake"), env=rig.env(),
         capture_output=True, text=True, timeout=30,
     )  # fmt: skip
-    assert second.returncode == 1
+    assert second.returncode == NOT_YET
     assert f"already running (pid {pid})" in second.stderr
     assert rig("ls").returncode == 0
 
@@ -245,7 +298,7 @@ raise SystemExit(main(["up", "--runtime", "fake"]))
         [sys.executable, "-c", code], env=other.env(),
         capture_output=True, text=True, timeout=30,
     )  # fmt: skip
-    assert taken.returncode == 1
+    assert taken.returncode == NOT_YET
     assert "cannot listen" in taken.stderr
 
 
@@ -260,3 +313,32 @@ def test_status_gives_the_wall_its_first_line(capsys):
                       pool=lambda: pool)  # fmt: skip
     status(there, Namespace(json=False))
     assert "isolation:  shared kernel.\npool:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("torn", [None, b"", b"\0" * 64, b'runtime = "firec'])
+def test_a_torn_config_is_one_line_that_names_the_installer(
+    install, monkeypatch, capsys, torn
+):
+    monkeypatch.setattr("hostbox.daemon.uvicorn.Server.run", failing)
+    (install.config / "token").write_text(f"hbo_{'a' * 43}")
+    if torn is not None:
+        (install.config / "config.toml").write_bytes(torn)
+    assert main(["up"]) == REFUSED
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "Traceback" not in said
+    assert str(install.config / "config.toml") in said
+    assert "sudo hostbox host install --from RELEASE" in said
+
+
+@pytest.mark.parametrize("torn", [b"", b"\0" * 47, b"hbo_abc", b"\xff\xfe"])
+def test_a_torn_token_is_one_line_that_names_rotate_owner(
+    install, monkeypatch, capsys, torn
+):
+    monkeypatch.setattr("hostbox.daemon.uvicorn.Server.run", failing)
+    (install.config / "token").write_bytes(torn)
+    assert main(["up", "--runtime", "fake"]) == REFUSED
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "Traceback" not in said
+    assert str(install.config / "token") in said
+    assert "sudo hostbox token rotate-owner" in said
+

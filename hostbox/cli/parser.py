@@ -1,6 +1,6 @@
 import re
 import sys
-from argparse import ArgumentParser, ArgumentTypeError
+from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError
 from importlib.metadata import version
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from hostbox.cli import (
     tokens,
 )  # fmt: skip
 from hostbox.cli.terminal import inert
+from hostbox.client.tunnel import HERE
 from hostbox.mcp import server as mcp
 
 MAC = sys.platform == "darwin"
@@ -159,6 +160,14 @@ def add_host(add, plain: ArgumentParser) -> None:
     )
     setup.add_argument("--runtime", choices=["docker", "firecracker"])
     setup.add_argument("--require-vm", action="store_true", help="never use Docker")
+    setup.add_argument(
+        "--dedicated", action="store_true",
+        help="nothing else runs here: size the pool from all of the free disk",
+    )  # fmt: skip
+    setup.add_argument(
+        "--pool-gib", type=positive, metavar="N", help="make the disk pool N GiB"
+    )
+    setup.add_argument("--yes", action="store_true", help="make the changes it lists")
     newer = action("upgrade", host.upgrade, "move to a newer release, or back")
     released(newer, required=False)
     newer.add_argument(
@@ -349,7 +358,9 @@ def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
     verb = group(verbs, common, "secrets", "store credentials the egress proxy sends")
     said = "store a value from stdin or a hidden prompt; HOSTBOX_HOST picks the host"
     put = verb("set", secrets.put, said, plain)
-    put.set_defaults(host=None)
+    # The client of a host saved by ssh:// or lima sends this, so the command
+    # there goes to that host's own hostboxd and to no host saved on it.
+    put.add_argument("--on", dest="host", choices=[HERE], help=SUPPRESS)
     put.add_argument("name", help="what machines select it by")
     many(put, "--host", dest="hosts", required=True, metavar="HOST", help="exact")
     put.add_argument("--header", metavar="H", help="default Authorization")
@@ -421,9 +432,11 @@ def build() -> ArgumentParser:
     )  # fmt: skip
     start.add_argument("--detach", action="store_true", help="run in the background")
     said = "stop every machine, then hostboxd"
-    add("down", mac.down if MAC else service.down, said, here=True).add_argument(
-        "--keep", action="store_true", help="leave the machines as they are"
-    )
+    stop = add("down", mac.down if MAC else service.down, said, here=True)
+    said = "leave the machines as they are"
+    stop.add_argument("--keep", action="store_true", help=said)
+    for verb, does in ((start, "and at every login"), (stop, "and not at login")):
+        verb.add_argument("--at-login", action="store_true", help=f"a Mac: {does}")
     joining = add("connect", connect.connect, "pair with a host and save it", here=True)
     joining.add_argument(
         "target", type=connect.target, help="ssh://USER@ADDR, https://NAME, or local"

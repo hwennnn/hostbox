@@ -11,8 +11,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hostbox.host.down import why_down
 from hostbox.host.own import POOL_IMAGE, POOL_UNIT
 from hostbox.host.plan import VmCheck
+from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE
+from hostbox.runtime.uid_claims import UidBlock, configured
 
 GET_API_VERSION = 0xAE00
 PORT = 8817
@@ -20,6 +23,9 @@ METADATA = ("169.254.169.254", 80)
 HOSTBOXD = "hostboxd"
 DATA = "/var/lib/hostbox"
 LISTEN = "0A"
+DIRTY = ("bytes", "background_bytes", "ratio", "background_ratio")
+TABLE = ("nft", "list", "table", "inet", "hostbox")
+SCRATCH = ("unshare", "--net", "sh", "-c", f'nft -f "$0" && {" ".join(TABLE)}')
 APPLE_VM = ("Apple Inc.", "Apple Virtualization Generic Platform")
 
 
@@ -49,13 +55,27 @@ class HostFacts:
     kvm_denied: bool = False
     install_denied: bool = False
     passwd: str = ""
+    group: str = ""
     subuid: str = ""
     subgid: str = ""
     data_mounted: bool = False
     pool_gib: int = 0
     apple_vm: bool = False
     runtime: str = ""
+    dedicated: bool = False
     data_empty: bool = False
+    guest_uids: UidBlock | None = None
+    swap_total_mib: int = 0
+    swap_used_mib: int = 0
+    listening: tuple[int, ...] = ()
+    dirty: tuple[int, ...] = (64 * 2**20, 16 * 2**20, 20, 10)
+    ip_forward: bool = True
+    nftables_flushes: bool = False
+    pool_choice: int = 0
+    hostboxd: str = ""
+    firewall: str = ""
+    firewall_wanted: str = ""
+    guests_mib: int | None = 0
 
 
 def command(argv: Sequence[str]) -> str:
@@ -73,7 +93,11 @@ def probe(
     metadata: tuple[str, int] = METADATA,
 ) -> HostFacts:
     meminfo, proc = _text(root / "proc/meminfo"), root / "proc"
+    # Read with meminfo, before the slow probes: the two are added together.
+    guests = guests_mib(root / "sys/fs/cgroup" / GUEST_SLICE)
+    config = _config(_text(root / "etc/hostbox/config.toml"))
     docker_version = ("docker", "version", "--format", "{{.Server.Version}}")
+    uid, install_id = run(("id", "-u")).strip(), _text(root / "etc/hostbox/install_id")
     return HostFacts(
         mem_total_mib=_mib(meminfo, "MemTotal"),
         mem_available_mib=_mib(meminfo, "MemAvailable"),
@@ -82,7 +106,7 @@ def probe(
         kvm_failed=_kvm_failed(root / "dev/kvm"),
         virt=run(("systemd-detect-virt", "--vm")).strip() or "none",
         system=run(("uname", "-s")).strip(),
-        uid=run(("id", "-u")).strip(),
+        uid=uid,
         arch=run(("uname", "-m")).strip(),
         systemd=(root / "run/systemd/system").exists(),
         cgroup_controllers=frozenset(
@@ -96,7 +120,7 @@ def probe(
             )
         ),
         port_holder=_port_holder(proc, port),
-        install_id=_text(root / "etc/hostbox/install_id").strip(),
+        install_id=install_id.strip(),
         metadata_reachable=_connects(metadata),
         containers=tuple(run(("docker", "ps", "--format", "{{.Names}}")).split()),
         memory_users=_memory_users(proc),
@@ -105,22 +129,67 @@ def probe(
         kvm_denied=_denied(root / "dev/kvm"),
         install_denied=_closed(root / "etc/hostbox"),
         passwd=_text(root / "etc/passwd"),
+        group=_text(root / "etc/group"),
         subuid=_text(root / "etc/subuid"),
         subgid=_text(root / "etc/subgid"),
         data_mounted=bool(_mount_at_data(_text(proc / "self/mountinfo"))),
         pool_gib=_pool_gib(root),
         apple_vm=in_apple_vm(root),
-        runtime=_installed_runtime(_text(root / "etc/hostbox/config.toml")),
+        runtime=str(config.get("runtime", "")),
+        dedicated=isinstance(pool := config.get("pool"), dict)
+        and pool.get("dedicated") is True,
         data_empty=_empty(root / DATA.lstrip("/")),
+        guest_uids=configured(config) if config.get("runtime") else None,
+        swap_total_mib=(swap := _mib(meminfo, "SwapTotal") or 0),
+        swap_used_mib=swap - (_mib(meminfo, "SwapFree") or 0),
+        listening=_listening(proc),
+        dirty=tuple(int(_text(proc / f"sys/vm/dirty_{name}") or 0) for name in DIRTY),
+        ip_forward=_text(proc / "sys/net/ipv4/ip_forward").strip() == "1",
+        nftables_flushes="flush ruleset" in _text(root / "etc/nftables.conf")
+        and run(("systemctl", "is-enabled", "nftables.service")).strip() == "enabled",
+        hostboxd=why_down(run, uid == "0") if install_id.strip() else "",
+        firewall=install_id and run(TABLE),
+        firewall_wanted=install_id and run((*SCRATCH, f"{root}{FIREWALL_PATH}")),
+        guests_mib=guests,
     )
 
 
-def _installed_runtime(config: str) -> str:
-    """The runtime an install here runs, or nothing where none can be read."""
+def guests_mib(slice_: Path) -> int | None:
+    """What guests hold that `MemAvailable` lacks: the slice's memory less its page
+    cache, which `MemAvailable` counts as available. None where it cannot be read."""
+    if not slice_.is_dir():
+        return 0
     try:
-        return str(tomllib.loads(config).get("runtime", ""))
+        current = int((slice_ / "memory.current").read_text())
+        lines = (slice_ / "memory.stat").read_text().splitlines()
+        rows = (line.split() for line in lines)
+        stat = {row[0]: int(row[1]) for row in rows if len(row) == 2}
+        cache = stat["active_file"] + stat["inactive_file"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return max(current - cache, 0) // 2**20
+
+
+def _listening(proc: Path) -> tuple[int, ...]:
+    """TCP ports something listens on, but SSH, a DNS stub, hostboxd, and a port the
+    kernel picked, as Ubuntu's containerd has on loopback."""
+    rows = (_text(proc / "net/tcp") + _text(proc / "net/tcp6")).splitlines()
+    picked = _text(proc / "sys/net/ipv4/ip_local_port_range") or "32768 60999"
+    low, high = map(int, picked.split())
+    found = {
+        int(row[1].rpartition(":")[2], 16)
+        for row in (line.split() for line in rows)
+        if row[3:4] == [LISTEN]
+    }
+    return tuple(sorted(found - {22, 53, PORT} - set(range(low, high + 1))))
+
+
+def _config(text: str) -> dict:
+    """The install's config here, or nothing where none can be read."""
+    try:
+        return tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        return ""
+        return {}
 
 
 def in_apple_vm(root: Path = Path("/")) -> bool:

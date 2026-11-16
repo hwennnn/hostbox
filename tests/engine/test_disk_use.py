@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -116,10 +117,15 @@ async def test_a_failed_measurement_keeps_the_last_and_tries_again(rig):
 @bounded
 async def test_a_disk_past_its_size_is_named_and_keeps_running(rig):
     await rig.play(T.CREATE)
+    old = replace(rig.machine(), last_error_code=Why.START_FAILED,
+                  last_error_message="old refusal")
+    with rig.store.transaction() as tx:
+        tx.write_machine(old)
     measuring(rig, m_1=GIB + 1)
     await rig.tick()
     machine = rig.machine()
     assert (machine.state, machine.last_error_code) == (S.RUNNING, Why.DISK_OVER_LIMIT)
+    assert machine.last_error_message is None
     assert len(rig.slots()) == 1
     rig.clock.at += timedelta(minutes=5)
     await rig.tick()

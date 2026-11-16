@@ -353,7 +353,7 @@ def test_the_install_output_reads_the_pool_it_made(
     tarball, digest = packed(release)
     monkeypatch.setattr("hostbox.cli.host.target", lambda: box)
     monkeypatch.setattr("hostbox.cli.host.probe", lambda: PLAIN)
-    monkeypatch.setattr("hostbox.cli.host.self_test", lambda _: None)
+    monkeypatch.setattr("hostbox.cli.host.self_test", lambda _, **kwargs: None)
     monkeypatch.setattr("hostbox.cli.host.owner", lambda _: "owner")
     monkeypatch.setattr("hostbox.cli.host.address", lambda: "203.0.113.7")
     assert main(["host", "install", "--from", str(tarball), "--sha256", digest]) == 0

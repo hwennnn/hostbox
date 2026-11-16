@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from install_fakes import FACTS, Machine, tree
+from install_fakes import FACTS, Machine, release_at, tree
 
 from hostbox.cli.main import main
 from hostbox.host import install as host
@@ -14,9 +14,10 @@ from hostbox.host.box import Failed
 from hostbox.host.install import Options
 from hostbox.host.plan import Refused, pool_line, saved_pool
 from hostbox.host.release import sha256
-from hostbox.host.uids import ROW
 from hostbox.host.units import MARK
 from hostbox.lock import hold
+
+ROW = "hostbox:200000:10000000"
 
 
 def test_a_plain_host_gets_no_disk_pool_and_an_honest_statement(box, machine, release):
@@ -36,10 +37,10 @@ def test_a_qualifying_mount_gets_the_disk_pool(box, machine, release):
     assert "disk hold" in done.statement
 
 
-def test_a_small_disk_installs_one_slot(box, machine, release):
+def test_a_small_disk_keeps_compute_capacity(box, machine, release):
     host.install(box, release, replace(FACTS, disk_free_gib=18))
     config = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
-    assert config["pool"]["max_instances"] == 1
+    assert config["pool"]["max_instances"] == 23
     assert config["limits"]["disk_budget_gib"] == 5
 
 
@@ -49,7 +50,8 @@ def test_install_writes_the_plan(box, machine, release):
     config = tomllib.loads((root / "etc/hostbox/config.toml").read_text())
     assert config["runtime"] == "docker"
     assert config["cgroup_parent"] == "hostbox.slice"
-    assert config["pool"]["max_instances"] == 22
+    assert config["pool"]["max_instances"] == 23
+    assert "dedicated" not in config["pool"]
     assert config["isolation"]["boundary"] == "shared_kernel"
     assert config["isolation"]["statement"] == done.statement
     assert "carries no Firecracker" in done.statement and "disk hold" in done.statement
@@ -99,26 +101,6 @@ def test_rerun_changes_nothing(box, machine, release):
     host.install(box, release, busy)
     assert tree(machine.root) == before
     assert machine.changing() == []
-
-
-def holds(machine, version):
-    name, image = f"hostbox-hold-base-{version}", f"hostbox-template-base:{version}"
-    tagged = machine.calls.index(("docker", "tag", version, image))
-    return [
-        call for call in machine.calls[tagged:]
-        if call[:2] == ("docker", "create") and name in call and call[-1] == image
-    ]  # fmt: skip
-
-
-def test_the_base_template_has_a_holder_so_a_prune_leaves_it(box, machine, release):
-    host.install(box, release, FACTS)
-    assert holds(machine, "aaaaaaaaaaaa")
-    create = next(call for call in machine.calls if call[:2] == ("docker", "create"))
-    assert "--network" in create and create[create.index("--network") + 1] == "none"
-    machine.containers.clear()  # a prune of stopped containers took it
-    machine.calls = []
-    host.install(box, release, replace(FACTS, install_id="x", port_holder="hostboxd"))
-    assert [call[:2] for call in machine.changing()] == [("docker", "create")]
 
 
 def subordinate(machine):
@@ -297,6 +279,7 @@ def test_status_says_what_is_installed(box, machine, release):
 
 def status_of(box, monkeypatch, capsys, *flags):
     monkeypatch.setattr("hostbox.cli.host.target", lambda: box)
+    monkeypatch.setattr("hostbox.cli.host.probe", lambda: FACTS)
     assert main(["host", "status", *flags]) == 0
     return capsys.readouterr().out
 
@@ -309,7 +292,7 @@ def test_host_status_says_the_pool_in_a_sentence(
     saved = saved_pool(config["pool"], config["limits"])
     lines = status_of(box, monkeypatch, capsys).splitlines()
     assert lines[1] == f"Pool: {pool_line(saved)}."
-    assert lines[1].startswith("Pool: 22 machines at once, ")
+    assert lines[1].startswith("Pool: up to 23 machines at once, ")
 
 
 def test_host_status_json_keeps_the_pool_as_numbers(
@@ -317,8 +300,9 @@ def test_host_status_json_keeps_the_pool_as_numbers(
 ):
     host.install(box, release, FACTS)
     found = json.loads(status_of(box, monkeypatch, capsys, "--json"))
+    assert found.pop("poolMemory")["short_mib"] == 0
     assert found == host.status(box)
-    assert found["pool"]["max_instances"] == 22
+    assert found["pool"]["max_instances"] == 23
 
 
 @pytest.mark.parametrize("config", ["not = [toml\n", "[pool]\nmax_instances = 1\n"])
@@ -632,3 +616,24 @@ def test_a_change_to_the_host_needs_root_before_it_starts(argv, monkeypatch, cap
     monkeypatch.setattr("hostbox.cli.parser.MAC", False)
     assert main(list(argv)) == 1
     assert "try sudo" in capsys.readouterr().err
+
+
+MAC_VM = replace(
+    FACTS, mem_total_mib=3904, mem_available_mib=3383, cpus=4, disk_free_gib=25
+)
+
+
+def test_a_dedicated_host_sizes_from_its_whole_disk_and_keeps_the_rule(
+    box, machine, release, tmp_path
+):
+    host.install(box, release, MAC_VM, Options(dedicated=True))
+    path = machine.root / "etc/hostbox/config.toml"
+    config, before = tomllib.loads(path.read_text()), path.read_text()
+    assert config["pool"]["dedicated"] is True
+    assert config["pool"]["max_instances"] == 4
+    assert config["limits"]["disk_budget_gib"] == 15
+    host.install(box, release, MAC_VM)
+    host.install(box, release, MAC_VM, Options(resize=True))
+    assert path.read_text() == before
+    host.upgrade(box, release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb"), MAC_VM)
+    assert tomllib.loads(path.read_text())["pool"] == config["pool"]

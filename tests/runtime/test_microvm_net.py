@@ -702,7 +702,7 @@ def test_the_proxy_runs_as_a_uid_of_its_installs_own_that_it_gives_back(
     mine, other = wires.uids
     guests = {ours._read("i-a").uid, theirs._read("i-b").uid}
     assert len({mine, other, 65534, *guests}) == 5
-    assert {mine, other} < set(itertools.islice(uid_claims.microvm_uids(), 8))
+    assert {mine, other} < set(itertools.islice(ours.uids.microvm_uids(), 8))
     assert stubbed("ours", tmp_path, wires)._proxy_uid() == mine
     asyncio.run(theirs.destroy_instance("i-b"))
     asyncio.run(ours.destroy_instance("i-a"))

@@ -23,7 +23,7 @@ def up(_: None, args) -> int:
         started = serve(args.runtime, args.detach)
     except CannotStart as why:
         print(f"hostbox: {why}", file=sys.stderr)
-        return 1
+        return why.code
     if started:
         show(args, started, f"hostboxd running on {started['url']}")
     return 0

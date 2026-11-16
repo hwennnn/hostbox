@@ -6,6 +6,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
+from hostbox import durable
+
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
 
@@ -81,7 +83,10 @@ def put(
         os.chown(file.fileno(), os.geteuid(), gid)
         os.chmod(file.fileno(), mode)
         file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
     fresh.replace(target)
+    durable.sync(target.parent)
     return True
 
 

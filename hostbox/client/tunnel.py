@@ -1,9 +1,15 @@
+import os
 import re
+import secrets
+import select
 import shlex
 import shutil
 import socket
 import subprocess
+import sys
+import termios
 from dataclasses import dataclass
+from getpass import getpass
 from pathlib import Path
 from tempfile import mkdtemp
 from threading import Lock
@@ -18,6 +24,10 @@ HOSTBOXD = "127.0.0.1:8817"
 OPEN_SECONDS = 30
 POLL_SECONDS = 0.02
 OPTIONS = ("-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15")
+# A ControlPath in the owner's SSH config makes even ControlMaster=no hand the work
+# to a live master and exit, so none keeps it off one. ControlMaster=no keeps it
+# from becoming one, whose ControlPersist would outlive our ssh and its forward.
+ALONE = ("-o", "ControlMaster=no", "-o", "ControlPath=none")
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 ADDRESS = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9._:-]*")
 
@@ -29,7 +39,7 @@ class Ssh:
 
     def command(self, *rest: str) -> list[str]:
         port = ["-p", str(self.port)] if self.port else []
-        return ["ssh", *rest, *port, self.destination]
+        return ["ssh", *rest, *ALONE, *port, self.destination]
 
 
 def parse_ssh(address: str) -> Ssh:
@@ -52,25 +62,162 @@ def tunnel_command(ssh: Ssh, path: str) -> list[str]:
 HERE = "."
 
 
-def on_host(ssh: Ssh, *words: str) -> tuple[int | None, str, str]:
+def on_host(
+    ssh: Ssh, *words: str, given: str | None = None
+) -> tuple[int | None, str, str]:
     """sshd joins the words after the destination and hands them to the
-    login shell, so each word is quoted to arrive as typed."""
-    return ran([*ssh.command(), *map(shlex.quote, words)])
+    login shell, so each word is quoted to arrive as typed. What is given
+    goes on the session's stdin, never on a command line."""
+    # A piped value leaves stdin no terminal, while the person still has one.
+    terminal = sys.stdin.isatty() or (given is not None and has_terminal())
+    options = ["-T"] + ([] if terminal else ["-o", "BatchMode=yes"])
+    command = ("sudo", "-n", *words[1:])
+    result = ran([*ssh.command(*options), *map(shlex.quote, command)], given)
+    status, out, said = result
+    # A command that answered ran: only one that said nothing may be sudo's refusal.
+    asks = status == 1 and terminal and not out.strip()
+    if asks and ran([*ssh.command(*options), "sudo", "-n", "true"])[0] == 1:
+        try:
+            if given is not None:
+                return with_password(ssh, command, given)
+            return with_terminal(ssh, words)
+        except OSError:
+            return None, "", "no terminal available for sudo"
+    if status and "command not found" in said:
+        return status, out, "hostbox is not installed or not on sudo's PATH"
+    return status, out, " ".join(said.splitlines())
 
 
-def in_lima(name: str, *words: str) -> tuple[int | None, str, str]:
+def has_terminal() -> bool:
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
+    except OSError:
+        return False
+    return True
+
+
+def with_password(ssh: Ssh, command, given: str) -> tuple[int | None, str, str]:
+    """sudo -S takes the first line of stdin as the password, and the command
+    the rest. Both sudo runs share a parent, so the second uses the first's
+    timestamp, and a wrong password ends the session before the rest is read.
+    The exit keeps the shell from exec'ing the second in its parent's place."""
+    password = getpass("sudo password on host: ")
+    script = (
+        'exec 3<&0; IFS= read -r p; printf "%s\\n" "$p" | '
+        f'{{ sudo -S -p "" -v && {shlex.join(command)} <&3; exit $?; }}'
+    )
+    sent = [*ssh.command("-T"), "sh", "-c", shlex.quote(script)]
+    status, out, said = ran(sent, f"{password}\n{given}")
+    if status and not out.strip():
+        said = "sudo authentication failed, or the command failed"
+    return status, out, said
+
+
+def pty_result(wire: str, marker: str) -> tuple[int | None, str, str]:
+    wire = wire.replace("\r\n", "\n")
+    # The last frame: the shell writes its own last, after anything a user of
+    # the host put on the terminal while the owner typed.
+    end = wire.rfind(f"\n{marker}-end\n")
+    found = re.finditer(r"\n" + re.escape(marker) + r":(\d+)\n", wire[: max(end, 0)])
+    frame = next(iter(reversed(list(found))), None)
+    end = end if frame else -1
+    status, out = (None, "")
+    if end >= 0:
+        status, out = int(frame[1]), wire[frame.end() : end] + "\n"
+    if status == 0:
+        return status, out, ""
+    if status == 127 or (status and "command not found" in wire):
+        said = "hostbox is not installed or not on sudo's PATH"
+    elif status == 1 and not out.strip():
+        said = "sudo authentication failed or cancelled, or command failed (exit 1)"
+    elif status is not None:
+        said = f"the command failed on the host (exit {status})"
+    else:
+        said = "sudo authentication failed or cancelled, or SSH command failed"
+    return status, out, said
+
+
+def with_terminal(ssh: Ssh, words: tuple[str, ...]) -> tuple[int | None, str, str]:
+    marker = "hostbox-" + secrets.token_hex(16)
+    prompt = marker + "-password:"
+    command = shlex.join(("sudo", "-p", prompt, *words[1:]))
+    # The shell holds stdout in memory, separate from sudo's terminal prompt.
+    # Its builtin printf sends the result to our pipe, never an exec argv or file.
+    script = (
+        f"out=$({command}); status=$?; "
+        f'printf \'\\n{marker}:%s\\n%s\\n{marker}-end\\n\' "$status" "$out"'
+    )
+    wire, prompts, warned = b"", 0, False
+    hint = "; pass its code with --pair" if words[2] == "pair" else ""
+    fallback = (
+        "\nsudo on host is waiting for input the client cannot show; "
+        f"run {shlex.join(words)} on host{hint}\n"
+    ).encode()
+    with open("/dev/tty", "r+b", buffering=0) as tty:
+        attrs = termios.tcgetattr(tty)
+        try:
+            with subprocess.Popen(
+                [*ssh.command("-tt"), "sh", "-c", shlex.quote(script)],
+                stdin=tty,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            ) as process:
+                try:
+                    deadline = monotonic() + 120
+                    while True:
+                        if monotonic() >= deadline:
+                            return None, "", "sudo timed out; try again"
+                        if not select.select(
+                            [process.stdout],
+                            [],
+                            [],
+                            max(0, min(5, deadline - monotonic())),
+                        )[0]:
+                            if not warned and not prompts:
+                                tty.write(fallback)
+                                warned = True
+                            continue
+                        chunk = os.read(process.stdout.fileno(), 4096)
+                        if not chunk:
+                            break
+                        wire += chunk
+                        count = wire.count(prompt.encode())
+                        if count > prompts:
+                            text = (
+                                b"sudo password on host: "
+                                if not prompts
+                                else b"\nsudo password incorrect; try again: "
+                            )
+                            tty.write(text)
+                            prompts = count
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait()
+        except (OSError, KeyboardInterrupt):
+            return None, "", "sudo cancelled or SSH command failed"
+        finally:
+            termios.tcsetattr(tty, termios.TCSADRAIN, attrs)
+            if prompts:
+                tty.write(b"\n")
+    return pty_result(wire.decode(errors="replace"), marker)
+
+
+def in_lima(
+    name: str, *words: str, given: str | None = None
+) -> tuple[int | None, str, str]:
     """limactl shell quotes each word for the guest's shell itself."""
     if not PART.fullmatch(name):
         return None, "", f"{name!r} is not a Lima virtual machine's name"
-    return ran(["limactl", "shell", "--workdir", "/", name, *words])
+    return ran(["limactl", "shell", "--workdir", "/", name, *words], given)
 
 
-def ran(command: list[str]) -> tuple[int | None, str, str]:
+def ran(command: list[str], given: str | None = None) -> tuple[int | None, str, str]:
+    stdin = {"stdin": subprocess.DEVNULL} if given is None else {"input": given}
     try:
         done = subprocess.run(
-            command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=OPEN_SECONDS,
-        )  # fmt: skip
+            command, capture_output=True, text=True, timeout=OPEN_SECONDS, **stdin
+        )
     except (OSError, subprocess.TimeoutExpired) as cause:
         return None, "", str(cause)
     return done.returncode, done.stdout, done.stderr.strip()
@@ -78,7 +225,11 @@ def ran(command: list[str]) -> tuple[int | None, str, str]:
 
 def fetch_code(ssh: Ssh) -> str:
     status, out, said = on_host(ssh, "sudo", "hostbox", "pair", f"--host={HERE}")
-    if status == 0 and (lines := out.split()):
+    if (
+        status == 0
+        and (lines := out.split())
+        and re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{4}-?[0-9A-HJKMNP-TV-Z]{4}", lines[-1])
+    ):
         return lines[-1]
     message = f"{said}; run sudo hostbox pair on the host and pass the code with --pair"
     raise HostboxError(made_here("host_unavailable", message, False))
@@ -120,7 +271,10 @@ class Tunnel(httpx.BaseTransport):
         deadline = monotonic() + OPEN_SECONDS
         while monotonic() < deadline:
             if self.process.poll() is not None:
-                said = self.said.read_text().strip()
+                said = self.said.read_text().strip() or (
+                    f"ssh exited at once with status {self.process.returncode}"
+                    " and wrote nothing"
+                )
                 raise httpx.ConnectError(f"ssh to {self.ssh.destination}: {said}")
             if self.listening():
                 return

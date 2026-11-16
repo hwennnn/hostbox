@@ -176,6 +176,13 @@ def test_restart_of_hostboxd_keeps_instances():
     assert "Slice" not in unit
 
 
+@pytest.mark.parametrize("service", [SERVICE, FIRECRACKER_SERVICE])
+def test_a_refusal_is_not_restarted_and_a_crash_is(service):
+    unit = directives(service)
+    assert unit["Restart"] == ["on-failure"] and unit["RestartSec"] == ["2"]
+    assert unit["RestartPreventExitStatus"] == ["78"]
+
+
 def test_unit_narrows_root_as_the_spec_says():
     unit = directives(SERVICE)
     assert unit["ProtectHome"] == ["yes"]
@@ -237,9 +244,9 @@ def test_firecracker_host_opens_the_slice_controllers_to_its_jails():
 DOCKER_POOL_SERVICE = render_units(POOL, SharedKernel("a", "b"), disk_limit=True)[
     "/etc/systemd/system/hostboxd.service"
 ]
-DOCKER_CAPS = {"CAP_DAC_OVERRIDE", "CAP_FOWNER"}
+DOCKER_CAPS = {"CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_NET_ADMIN"}
 FIRECRACKER_CAPS = DOCKER_CAPS | {
-    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_NET_ADMIN", "CAP_SETGID", "CAP_SETPCAP",
+    "CAP_CHOWN", "CAP_KILL", "CAP_MKNOD", "CAP_SETGID", "CAP_SETPCAP",
     "CAP_SETUID", "CAP_SYS_ADMIN", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE",
 }  # fmt: skip
 

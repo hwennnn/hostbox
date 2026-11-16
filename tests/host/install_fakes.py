@@ -17,7 +17,7 @@ FACTS = HostFacts(
 )  # fmt: skip
 READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version",
-    "docker image inspect", "docker container inspect",
+    "docker image inspect", "docker ps", "iptables -n -L", "iptables -S",
 }  # fmt: skip
 
 
@@ -57,11 +57,6 @@ class Machine:
             self.images.add(said)
         elif said.startswith("docker image inspect") and not self.images:
             raise Failed("no such image")
-        elif argv[:3] == ("docker", "container", "inspect"):
-            if argv[3] not in self.containers:
-                raise Failed("no such container")
-        elif argv[:2] == ("docker", "create"):
-            self.containers.add(argv[argv.index("--name") + 1])
         elif argv[:3] == ("docker", "rm", "--volumes"):
             self.containers -= set(argv[3:])
         elif said.startswith("docker ps -a --filter label=hostbox.hold "):

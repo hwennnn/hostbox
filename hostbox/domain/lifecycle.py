@@ -72,6 +72,7 @@ class Observed(NamedTuple):
     ready: bool
     gave_up: bool
     drained: bool = False
+    reason: str | None = None
 
 
 def snapshot_of(operation: Operation) -> types.SnapshotId:
@@ -131,11 +132,24 @@ def withdraw(
     )  # fmt: skip
 
 
+def with_error(machine: Machine, code: MachineError | None, at: datetime,
+               message: str | None = None) -> Machine:
+    return replace(machine, last_error_code=code, last_error_message=message,
+                   last_error_at=at if code else None, updated_at=at)
+
+
 def repaired(machine: Machine, to: S, code: MachineError, at: datetime) -> Machine:
     """Where the reconciler rests a machine. Nothing starts it again by itself."""
     return replace(
-        machine, state=to, desired_state=Want.STOPPED, last_error_code=code,
-        last_error_at=at, updated_at=at,
+        with_error(machine, code, at), state=to, desired_state=Want.STOPPED,
+    )  # fmt: skip
+
+
+def disk_found(machine: Machine, at: datetime) -> Machine:
+    """A machine in error whose disk is listed again. It rests, and does not start."""
+    return replace(
+        machine, state=S.STOPPED, desired_state=Want.STOPPED, last_error_code=None,
+        last_error_message=None, last_error_at=None, updated_at=at,
     )  # fmt: skip
 
 
@@ -189,20 +203,19 @@ def _commit(kind: StepKind, machine: Machine, op: Operation, seen: Observed) -> 
         and not seen.gave_up
     ):
         to = S.STARTING
-    code, reason, when = op.error_code, machine.last_error_code, machine.last_error_at
-    if kind is K.COMMIT_CREATED and seen.gave_up:
-        (code, reason), when = FAILURES[S.STARTING], seen.at
-    if kind in (K.CREATE_FAIL, K.GIVE_UP, K.SUSPEND_FAIL):
-        (code, reason), when = FAILURES[machine.state], seen.at
+    code = op.error_code
+    created = kind is K.COMMIT_CREATED and seen.gave_up
+    if created or kind in (K.CREATE_FAIL, K.GIVE_UP, K.SUSPEND_FAIL):
+        code, reason = FAILURES[S.STARTING if created else machine.state]
         if machine.state is S.RESUMING and not (seen.image or seen.instance):
             reason = MachineError.IMAGE_MISSING
+        machine = with_error(machine, reason, seen.at, seen.reason)
     if seen.drained:
         code = OpError.HOST_UNAVAILABLE
     row = replace(
         machine, state=to, revision=machine.revision + 1, updated_at=seen.at,
         instance_id=machine.instance_id if to in (S.RUNNING, S.STOPPING) else None,
         ready_at=seen.at if to is S.RUNNING else machine.ready_at,
-        last_error_code=reason, last_error_at=when,
     )  # fmt: skip
     op = replace(op, error_code=code, updated_at=seen.at)
     if to not in TRANSITIONAL_STATES:

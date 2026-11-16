@@ -42,6 +42,11 @@ def test_put_refuses_a_symlink_at_its_temporary_name(box, tmp_path):
     assert theirs.read_text() == "foreign data" and not box.at(TOKEN).exists()
 
 
+def test_put_syncs_the_file_then_renames_then_syncs_the_folder(box, synced):
+    put(box, TOKEN, "secret", 0o640, "hostbox")
+    assert synced == ["fsync file", "rename", "fsync folder"]
+
+
 def test_put_writes_nothing_when_nothing_changed(box):
     assert put(box, TOKEN, "secret", 0o640, "hostbox")
     assert not put(box, TOKEN, "secret", 0o640, "hostbox")

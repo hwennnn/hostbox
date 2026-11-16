@@ -128,7 +128,7 @@ async def test_a_full_disk_at_launch_is_unavailable_and_holds_nothing(
     with runtime._disk("m-a").open("rb") as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     await runtime.ensure_instance(SPEC)
-    assert runtime._read("i-a").uid == next(uid_claims.microvm_uids())
+    assert runtime._read("i-a").uid == next(runtime.uids.microvm_uids())
 
 
 @contract

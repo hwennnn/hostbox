@@ -3,7 +3,6 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from time import monotonic
@@ -12,13 +11,15 @@ from typing import NamedTuple
 from hostbox.domain import types as t
 from hostbox.domain.errors import MachineErrorCode as Why
 from hostbox.domain.invariants import on_host
-from hostbox.domain.lifecycle import repaired
+from hostbox.domain.lifecycle import disk_found, repaired, with_error
 from hostbox.domain.types import MachineState as S
 from hostbox.engine.converger import Converger
 from hostbox.runtime import base
 from hostbox.store.store import Store
 
 TICK_SECONDS = 15
+FIRST_LOOK_RETRY_SECONDS = 1
+FIRST_LOOK_WAIT_SECONDS = 25
 MEASURE_EVERY = timedelta(minutes=5)
 HOLDS_NO_SLOT = t.RESTING_STATES - {S.RUNNING}
 HAS_A_DISK = (S.RUNNING, S.STOPPED, S.SUSPENDED)
@@ -122,6 +123,9 @@ class Reconciler:
         self.ticked_at: datetime | None = None
         self.violations: Counter[str] = Counter()
         self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0}
+        self.first_look = asyncio.Event()
+        self.unlisted: str | None = None
+        self._give_up, self._unrepaired = 0.0, False
 
     @property
     def disk_use_bytes(self) -> int:
@@ -183,6 +187,11 @@ class Reconciler:
             repairs = await self._repair_machines(seen)
             if freed or repairs:
                 self._converger.admit()
+            # Requests wait while a row still says what the host no longer has,
+            # but not for ever: after the wait, the next ticks finish the repair.
+            self._give_up = self._give_up or monotonic() + FIRST_LOOK_WAIT_SECONDS
+            if not self._unrepaired or monotonic() >= self._give_up:
+                self.first_look.set()
             repairs += await self._drop_stray_images(seen)
             await self.sweep_snapshots()
             await self._measure(seen, measure, looked)
@@ -236,10 +245,7 @@ class Reconciler:
         for machine in seen.settled():
             over = use.get(machine.id, 0) > machine.disk_gib * 2**30
             if over and machine.last_error_code is not Why.DISK_OVER_LIMIT:
-                row = replace(
-                    machine, last_error_code=Why.DISK_OVER_LIMIT, last_error_at=now,
-                    updated_at=now,
-                )  # fmt: skip
+                row = with_error(machine, Why.DISK_OVER_LIMIT, now)
                 with self._store.transaction() as tx:
                     tx.write_machine(row)
 
@@ -373,18 +379,23 @@ class Reconciler:
         return True
 
     async def _repair_machines(self, seen: _Tick) -> list[dict[str, str]]:
-        repairs = []
+        repairs, self._unrepaired = [], False
         for machine in seen.settled():
-            with suppress(base.RuntimeUnavailable):
+            try:
                 if code := await self._repair(machine, seen.listed):
                     repairs.append({"machineId": machine.id, "repair": code})
+            except base.RuntimeUnavailable:
+                self._unrepaired = True
         return repairs
 
-    async def _repair(self, machine: t.Machine, listed: _Listed) -> Why | None:
+    async def _repair(self, machine: t.Machine, listed: _Listed) -> str | None:
         theirs = [i for i in listed.instances if i.machine_id == machine.id]
         named = [i for i in theirs if i.instance_id == machine.instance_id]
         disks = {d.machine_id for d in listed.disks if d.complete}
         images = {i.machine_id for i in listed.images}
+        lost = machine.last_error_code is Why.DISK_MISSING
+        if machine.state is S.ERROR and lost and machine.id in disks:
+            return self._found(machine)
         if machine.state in HAS_A_DISK and machine.id not in disks:
             return await self._rest(machine, theirs, S.ERROR, Why.DISK_MISSING)
         if machine.state is S.SUSPENDED and machine.id not in images:
@@ -399,6 +410,14 @@ class Reconciler:
         code = Why.OOM_KILLED if oom else Why.INSTANCE_LOST
         return await self._rest(machine, named, S.STOPPED, code)
 
+    def _found(self, machine: t.Machine) -> str | None:
+        at = self._now()
+        with self._store.transaction() as tx:
+            if not tx.repair(machine, disk_found(machine, at)):
+                return None
+            tx.append_event(at, "disk_found", {}, machine.id)
+        return "disk_found"
+
     async def _rest(
         self, machine: t.Machine, doomed: list[base.InstanceStatus], to: S, code: Why
     ) -> Why | None:
@@ -408,12 +427,23 @@ class Reconciler:
         with self._store.transaction() as tx:
             return code if tx.repair(machine, row) else None
 
+    async def looked(self) -> bool:
+        """Whether a tick has compared the runtime with the rows since hostboxd
+        started, waiting for one up to FIRST_LOOK_WAIT_SECONDS. Until then a row
+        can say running for a guest that went with the host."""
+        with suppress(TimeoutError):
+            async with asyncio.timeout(FIRST_LOOK_WAIT_SECONDS):
+                await self.first_look.wait()
+        return self.first_look.is_set()
+
     async def run(self) -> None:
         while True:
             try:
                 await self.tick()
             except base.RuntimeUnavailable as why:
+                self.unlisted = why.reason
                 logging.warning("the reconciler cannot list the runtime: %s", why)
             except Exception:
                 logging.exception("a reconciler tick failed")
-            await self._sleep(TICK_SECONDS)
+            first = not self.first_look.is_set()
+            await self._sleep(FIRST_LOOK_RETRY_SECONDS if first else TICK_SECONDS)

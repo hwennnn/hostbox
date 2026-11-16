@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from hostbox.domain.types import OperationPhase as Phase
 from hostbox.domain.types import OperationState as OpState
 from hostbox.engine.metrics import Metrics
 from hostbox.engine.orphans import kill_orphan
+from hostbox.engine.reasons import clean_reason
 from hostbox.runtime import base
 from hostbox.store.store import Store
 
@@ -32,6 +34,20 @@ PHASES = {
     K.DESTROY: Phase.DESTROYING, K.DROP_IMAGE: Phase.DESTROYING,
     K.REMOVE_DISK: Phase.REMOVING_DISK, Saving.SAVE: Phase.COPYING_DISK,
 }  # fmt: skip
+
+
+_SAID = {
+    base.DiskMissing: "the machine's disk is missing",
+    base.DiskBusy: "the machine's disk is in use",
+    base.ImageMissing: "the machine's suspended image is missing",
+}
+
+
+def _said(error: Exception) -> str:
+    """hostbox's own words for a failure that carries only an id."""
+    if isinstance(error, base.Unsupported):
+        return f"this runtime does not support {error.capability}"
+    return _SAID.get(type(error), type(error).__name__)
 
 
 class _Stale(Exception):
@@ -97,11 +113,13 @@ class Converger:
         self._sleep = sleep
         self._tasks: dict[t.MachineId, asyncio.Task[None]] = {}
         self._images: dict[t.MachineId, asyncio.Lock] = {}
+        self._diagnostics: dict[t.MachineId, tuple[str, str, set[str]]] = {}
         self._image_users: Counter[t.MachineId] = Counter()
         self.draining = False
         self.saving: set[t.SnapshotId] = set()
         self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
         self.snapshot_retired: Callable[[], None] = lambda: None
+        self.unwalled: Callable[[], str | None] = lambda: None
         self.metrics = Metrics()
 
     def kick(self, machine_id: t.MachineId) -> None:
@@ -132,40 +150,75 @@ class Converger:
             task.cancel()
 
     async def _drive(self, machine_id: t.MachineId) -> None:
-        attempt = _Attempt()
+        attempt, active, reason, causes = _Attempt(), None, None, set()
         while True:
             with self._store.transaction() as tx:
                 machine = tx.machine(machine_id)
                 operation = tx.active_operation(machine_id)
             if operation is None:
+                self._diagnostics.pop(machine_id, None)
                 return
+            if operation.id != active:
+                attempt, active = _Attempt(), operation.id
+                prior, reason, causes = self._diagnostics.get(
+                    machine_id, (None, None, set())
+                )
+                if prior != active:
+                    reason, causes = None, set()
             now = self._now()
+            listing_error = None
             try:
                 async with self._image(machine_id):
                     seen, listed = await self._observe(machine, now), True
-            except base.RuntimeUnavailable:
+            except base.RuntimeUnavailable as error:
+                listing_error = error
                 seen, listed = _assumed(machine, now), False
             drained = self._drained(machine)
             gave_up = attempt.gave_up(now) or self._never_fits(machine) or drained
-            seen = seen._replace(gave_up=gave_up, drained=drained)
+            starting = operation.type in (t.OperationType.CREATE, t.OperationType.START)
+            why = reason or ("runtime did not become ready" if starting else None)
+            if self._never_fits(machine):
+                why = "machine no longer fits the pool"
+            if drained:
+                why = "host is draining"
+            seen = seen._replace(gave_up=gave_up, drained=drained, reason=why)
             step = next_step(machine, operation, seen)
             if step is None:
                 return
+            failing = (step.operation.error_code and not operation.error_code
+                       and (reason is not None or starting))
+            if failing:
+                step = step._replace(
+                    operation=replace(step.operation, error_message=why),
+                )
             try:
                 blind = not listed and not (step.kind in ENDS_ONLY and gave_up)
                 if not blind or step.machine.state not in t.RESTING_STATES:
                     await self._perform(machine, seen, step)
+                    if failing:
+                        logging.warning("%s gave up: %s", operation.id, why)
                 if blind:
-                    raise base.RuntimeUnavailable("cannot list the runtime")
+                    raise listing_error
                 attempt = _Attempt()
             except _Stale:
                 pass
             except _Parked:
                 return
-            except (base.DiskMissing, base.Unsupported):
-                attempt.deadline = now
-            except (base.RuntimeUnavailable, base.DiskBusy, base.ImageMissing):
-                await self._sleep(attempt.next_delay(now))
+            except (base.DiskMissing, base.Unsupported, base.RuntimeUnavailable,
+                    base.DiskBusy, base.ImageMissing) as error:
+                with self._store.transaction() as tx:
+                    values = [s.value for s in tx.secrets()]
+                said = getattr(error, "reason", None) or _said(error)
+                reason = clean_reason(said or type(error).__name__, values)
+                if reason not in causes:
+                    logging.warning("%s runtime failure: %s", operation.id,
+                                    clean_reason(str(error), values))
+                    causes.add(reason)
+                self._diagnostics[machine_id] = (active, reason, causes)
+                if isinstance(error, (base.DiskMissing, base.Unsupported)):
+                    attempt.deadline = now
+                else:
+                    await self._sleep(attempt.next_delay(now))
 
     @asynccontextmanager
     async def _image(self, machine_id: t.MachineId) -> AsyncIterator[None]:
@@ -241,9 +294,15 @@ class Converger:
                 self._refuse_unsaved(m)
                 await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
             case K.LAUNCH:
+                if why := self.unwalled():
+                    raise base.RuntimeUnavailable(why)
                 status = await runtime.ensure_instance(self._spec(m))
+                if status.phase == "exited" and m.state is not S.RESUMING:
+                    await runtime.destroy_instance(status.instance_id)
                 if status.phase != "ready":
-                    raise base.RuntimeUnavailable(f"{status.instance_id} is not ready")
+                    raise base.RuntimeUnavailable(
+                        f"guest {status.phase}: {status.exit_reason or 'not ready'}"
+                    )
                 for row in self._restored_orphans(m):
                     await kill_orphan(self._store, runtime, row)
             case K.SNAP_IMAGE:

@@ -2,6 +2,7 @@ import json
 import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from errno import ECONNREFUSED
 from math import ceil
 from random import uniform
 from time import monotonic, sleep
@@ -25,6 +26,7 @@ EVENT_TIMEOUT = httpx.Timeout(45, connect=5)
 PING_TIMEOUT = httpx.Timeout(5, connect=5)
 TRANSFER_TIMEOUT = httpx.Timeout(300, connect=5)
 ENDED = ("succeeded", "failed")
+UP = "hostbox up starts it"
 NO_CONTENT = 204
 
 
@@ -87,6 +89,7 @@ class Client:
         self, url: str, token: str | None, transport=None, headers: dict | None = None
     ) -> None:
         self.url, self.token, self.tunneled = url, token, transport is not None
+        self.lima: str | None = None
         headers = dict(headers or {})
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -112,8 +115,7 @@ class Client:
             said = "the token or a header has a character HTTP refuses"
             raise HostboxError(made_here("bad_request", said, False), 400) from None
         except httpx.TransportError as cause:
-            said = f"cannot reach hostboxd at {self.url}; is it up? ({cause})"
-            raise HostboxError(made_here("host_unavailable", said, safe)) from cause
+            raise self.unreached(cause, safe) from cause
         if response.status_code == NO_CONTENT:
             return {}
         if response.headers.get("content-type") == "image/png":
@@ -121,6 +123,28 @@ class Client:
         if response.is_success:
             return response.json()
         raise refused(response)
+
+    def stopped(self, cause: BaseException | None) -> HostboxError | None:
+        """Nothing on the Mac listens on the port while its virtual machine is stopped,
+        so a refused connect names it, and nothing reached hostboxd."""
+        while self.lima and cause is not None:
+            if isinstance(cause, OSError) and cause.errno == ECONNREFUSED:
+                said = f"the virtual machine {self.lima} is stopped: {UP}"
+                return HostboxError(made_here("host_unavailable", said, False))
+            cause = cause.__cause__ or cause.__context__
+        return None
+
+    def unreached(self, cause: httpx.TransportError, safe: bool) -> HostboxError:
+        died = f" in the virtual machine {self.lima}, which may have died: {UP} again"
+        hint = died if self.lima else "; is it up?"
+        said = f"cannot reach hostboxd at {self.url}{hint} ({cause})"
+        error = made_here("host_unavailable", said, safe)
+        return self.stopped(cause) or HostboxError(error)
+
+    def lost(self, cause: httpx.TransportError, what: str, again: bool) -> HostboxError:
+        said = f"lost hostboxd at {self.url}; {what} ({cause})"
+        error = made_here("host_unavailable", said, again)
+        return self.stopped(cause) or HostboxError(error)
 
     def request(
         self, method: str, path: str, *, body: dict | None = None,
@@ -210,8 +234,7 @@ class Client:
                     elif line == ": ping" and (found or monotonic() >= deadline):
                         break
         except httpx.TransportError as cause:
-            said = f"lost hostboxd at {self.url}; call again ({cause})"
-            raise HostboxError(made_here("host_unavailable", said, True)) from cause
+            raise self.lost(cause, "call again", True) from cause
         return {"events": found, "last": last}
 
     def machines(self, state: str | None = None, metadata=()) -> list[dict]:
@@ -261,8 +284,7 @@ class Client:
                     raise refused(response)
                 yield from events(response.iter_lines())
         except httpx.TransportError as cause:
-            said = f"lost hostboxd at {self.url}; the command may have run ({cause})"
-            raise HostboxError(made_here("host_unavailable", said, False)) from cause
+            raise self.lost(cause, "the command may have run", False) from cause
 
     def files(self, machine: str, path: str | None = None) -> dict:
         asked = {"path": path} if path else None
@@ -289,8 +311,7 @@ class Client:
                     raise refused(response)
                 yield response.iter_bytes()
         except httpx.TransportError as cause:
-            said = f"lost hostboxd at {self.url}; the file did not come whole ({cause})"
-            raise HostboxError(made_here("host_unavailable", said, True)) from cause
+            raise self.lost(cause, "the file did not come whole", True) from cause
 
     def hold_lease(
         self, machine: str, lease: str, ttl_seconds: int | None = None

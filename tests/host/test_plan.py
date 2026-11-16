@@ -7,8 +7,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from hostbox.host.plan import (
+    DEDICATED_RESERVE_GIB,
     MIN_DISK_FREE_GIB,
     NESTED_LINE,
+    Pool,
     Refused,
     VmCheck,
     pick_runtime,
@@ -58,19 +60,19 @@ def test_pool_leaves_headroom(mem_total, fraction, cpus, overhead):
 
 
 @given(st.integers(MIN_DISK_FREE_GIB, 2**20))
-def test_the_slots_fit_the_disk_budget_at_the_default_disk(disk_free):
+def test_disk_keeps_its_reserve_without_capping_slots(disk_free):
     pool = size_pool(2**20, 2**20, 64, disk_free, overhead_mib=0)
     room = min(disk_free // 2, disk_free - 10)
     budget = pool.disk_budget_gib
     assert pool_image_gib(budget) <= room < pool_image_gib(budget + 1)
-    assert 1 <= pool.max_instances
-    assert pool.max_instances * 5 <= pool.disk_budget_gib
+    assert pool.max_instances == 64
+    assert pool.disk_budget_gib >= 5
 
 
-def test_the_disk_budget_caps_the_slots_on_a_small_host():
-    for disk_free, slots in ((18, 1), (25, 1), (26, 2), (40, 3), (46, 4)):
+def test_small_disks_do_not_reduce_compute_capacity():
+    for disk_free in (18, 25, 26, 40, 46):
         pool = size_pool(16384, 15300, 8, disk_free, overhead_mib=0)
-        assert pool.max_instances == slots
+        assert pool.max_instances == 23
 
 
 def test_firecracker_only_when_a_test_vm_booted():
@@ -153,7 +155,7 @@ def test_a_saved_pool_keeps_the_cpus_of_the_slice():
 
 def test_the_rest_of_the_sizing_table():
     pool = size_pool(16384, 15300, 8, 220, overhead_mib=5)
-    assert (pool.max_instances, pool.slice_memory_max_mib) == (20, 12953)
+    assert (pool.max_instances, pool.slice_memory_max_mib) == (22, 12953)
     assert (pool.slice_cpus, pool.disk_budget_gib) == (7, 104)
     assert size_pool(16384, 15300, 8, 45, overhead_mib=5).disk_budget_gib == 19
     assert pool.max_machine_mem_mib == 8192
@@ -169,7 +171,11 @@ def test_the_rest_of_the_sizing_table():
 def test_the_pool_line_says_what_each_number_counts():
     said = pool_line(size_pool(3904, 3383, 4, 46, overhead_mib=0))
     assert "4 machines at once" in said
-    assert "24 vCPUs shared on 3 CPUs" in said
+    assert pool_line(size_pool(3904, 3383, 4, 25, overhead_mib=0)).startswith(
+        "up to 4 machines at once, "
+    )
+    assert "a cap of 24 vCPUs on 3 CPUs" in said
+    assert "shared with the host" in said
     assert "20 GiB for all disks and snapshots" in said
 
 
@@ -199,3 +205,43 @@ def test_firecracker_there_says_it_stops_at_the_60th_microvm():
     assert line.startswith("This host stops every machine at its 60th microVM start")
     assert statement(Vm(), nested=True, apple_vm=True) == f"{plain}\n{nested}\n{line}"
     assert line not in statement(Vm(), nested=True)
+
+
+# hostbox's virtual machine on a Mac with 26 to 28 GiB free: a 30 GiB disk, 3.5 GiB
+# used, and the release copied in twice and unpacked while the installer probes.
+MAC_VM = (3904, 3383, 4, 25)
+
+
+def test_hostboxs_own_vm_sizes_from_its_whole_free_disk_less_the_reserve():
+    pool = size_pool(*MAC_VM, overhead_mib=0, dedicated=True)
+    assert pool.max_instances >= 2 and pool.disk_budget_gib >= 2 * 5
+    room = MAC_VM[3] - DEDICATED_RESERVE_GIB
+    budget = pool.disk_budget_gib
+    assert pool_image_gib(budget) <= room < pool_image_gib(budget + 1)
+    assert pool.dedicated
+
+
+def test_a_dedicated_host_keeps_only_the_fixed_memory_headroom():
+    assert size_pool(16384, 15300, 8, 240, overhead_mib=0).headroom_mib == 3276
+    alone = size_pool(16384, 15300, 8, 240, overhead_mib=0, dedicated=True)
+    assert (alone.headroom_mib, alone.mem_budget_mib) == (1024, 14080)
+
+
+def test_a_dedicated_host_needs_the_reserve_and_one_default_pool():
+    least = DEDICATED_RESERVE_GIB + pool_image_gib(5)
+    assert size_pool(16384, 15300, 8, least, overhead_mib=0, dedicated=True)
+    with pytest.raises(Refused, match=f"under {least} GiB"):
+        size_pool(16384, 15300, 8, least - 1, overhead_mib=0, dedicated=True)
+
+
+@pytest.mark.parametrize(
+    ("host", "pool"),
+    [
+        (MAC_VM, Pool(1024, 2304, 2534, 24, 3, 4, 9, 2304)),
+        ((16384, 15300, 8, 240), Pool(3276, 11776, 12953, 56, 7, 23, 114, 8192)),
+        ((11000, 6000, 4, 80), Pool(2200, 3584, 3942, 24, 3, 7, 36, 3584)),
+        ((7922, 7287, 4, 46), Pool(1584, 5632, 6195, 24, 3, 11, 20, 5632)),
+    ],
+)
+def test_a_shared_host_sizes_compute_and_disk_separately(host, pool):
+    assert size_pool(*host, overhead_mib=0) == pool

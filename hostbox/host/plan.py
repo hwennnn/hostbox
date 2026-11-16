@@ -5,6 +5,7 @@ DEFAULT_MACHINE_MEM_MIB = 512
 CPU_SHARE = 8
 DISK_LEFT_FREE_GIB = 10
 POOL_RESERVE_GIB = 2
+DEDICATED_RESERVE_GIB = 7
 DEFAULT_MACHINE_DISK_GIB = 5
 
 
@@ -20,7 +21,25 @@ def budget_in(room_gib: int) -> int:
     return budget
 
 
-MIN_DISK_FREE_GIB = DISK_LEFT_FREE_GIB + pool_image_gib(DEFAULT_MACHINE_DISK_GIB)
+def min_disk_free_gib(dedicated: bool = False) -> int:
+    left = DEDICATED_RESERVE_GIB if dedicated else DISK_LEFT_FREE_GIB
+    return left + pool_image_gib(DEFAULT_MACHINE_DISK_GIB)
+
+
+def pool_room_gib(disk_free: int, dedicated: bool = False) -> int:
+    if dedicated:
+        return disk_free - DEDICATED_RESERVE_GIB
+    return min(disk_free // 2, disk_free - DISK_LEFT_FREE_GIB)
+
+
+def free_for_pool(pool_gib: int, dedicated: bool = False) -> int:
+    """The free space a pool of this size was made from, which gives back its room."""
+    if dedicated:
+        return pool_gib + DEDICATED_RESERVE_GIB
+    return max(2 * pool_gib, pool_gib + DISK_LEFT_FREE_GIB)
+
+
+MIN_DISK_FREE_GIB = min_disk_free_gib()
 
 VM_STATEMENT = """\
 Isolation: virtual machine.
@@ -103,6 +122,7 @@ class Pool:
     max_instances: int
     disk_budget_gib: int
     max_machine_mem_mib: int
+    dedicated: bool = False
 
 
 def pick_runtime(
@@ -132,6 +152,14 @@ def _slice_mib(budget: int) -> int:
     return budget * 11 // 10
 
 
+def mem_budget(
+    mem_total: int, mem_available: int, swap_used: int = 0, dedicated: bool = False
+) -> tuple[int, int]:
+    """The headroom, and the memory budget the sizing rule gives from these."""
+    headroom = 1024 if dedicated else max(1024, mem_total // 5)
+    return headroom, (mem_available - swap_used - headroom) // 256 * 256
+
+
 def size_pool(
     mem_total: int,
     mem_available: int,
@@ -140,23 +168,30 @@ def size_pool(
     *,
     overhead_mib: int,
     cpu_share: int = CPU_SHARE,
+    dedicated: bool = False,
+    swap_used: int = 0,
+    room_gib: int = 0,
+    guests: int = 0,
 ) -> Pool:
-    headroom = max(1024, mem_total // 5)
-    budget = (mem_available - headroom) // 256 * 256
+    """Pages swapped out belong to programs that read them back, so swap in use is
+    memory taken, which `MemAvailable` does not count. What guests use is out of
+    `MemAvailable` too, and is the pool's own."""
+    available = mem_available + guests
+    headroom, budget = mem_budget(mem_total, available, swap_used, dedicated)
     reservation = DEFAULT_MACHINE_MEM_MIB + overhead_mib
     if budget < reservation:
+        used = f" plus {guests} MiB that machines use" if guests else ""
+        swap = f" minus {swap_used} MiB of swap in use and" if swap_used else " minus"
         raise Refused(
-            f"MemAvailable {mem_available} MiB minus headroom {headroom} MiB leaves a "
-            f"pool of {max(budget, 0)} MiB, and one default machine reserves "
+            f"MemAvailable {mem_available} MiB{used}{swap} headroom {headroom} MiB "
+            f"leaves a pool of {max(budget, 0)} MiB, and one default machine reserves "
             f"{reservation} MiB."
         )
-    if disk_free < MIN_DISK_FREE_GIB:
-        raise Refused(
-            f"{disk_free} GiB free for /var/lib/hostbox, under {MIN_DISK_FREE_GIB} GiB."
-        )
+    if disk_free < (least := min_disk_free_gib(dedicated)):
+        raise Refused(f"{disk_free} GiB free for /var/lib/hostbox, under {least} GiB.")
     slice_cpus = max(cpus - 1, 1)
     vcpu_budget = slice_cpus * cpu_share
-    disk_budget = budget_in(min(disk_free // 2, disk_free - DISK_LEFT_FREE_GIB))
+    disk_budget = budget_in(room_gib or pool_room_gib(disk_free, dedicated))
     return Pool(
         headroom_mib=headroom,
         mem_budget_mib=budget,
@@ -166,20 +201,52 @@ def size_pool(
         max_instances=min(
             budget // reservation,
             vcpu_budget,
-            disk_budget // DEFAULT_MACHINE_DISK_GIB,
             64,
         ),
         disk_budget_gib=disk_budget,
         max_machine_mem_mib=min(budget, 8192),
+        dedicated=dedicated,
     )
 
 
 def pool_line(pool: Pool) -> str:
+    machines = f"{pool.max_instances} machine{'s' * (pool.max_instances != 1)}"
+    cpus = f"{pool.slice_cpus} CPU{'s' * (pool.slice_cpus != 1)}"
+    shared = "" if pool.dedicated else " shared with the host"
     return (
-        f"{pool.max_instances} machines at once, {pool.mem_budget_mib} MiB of memory, "
-        f"{pool.vcpu_budget} vCPUs shared on {pool.slice_cpus} CPUs, "
+        f"up to {machines} at once, {pool.mem_budget_mib} MiB of memory, "
+        f"a cap of {pool.vcpu_budget} vCPUs on {cpus}{shared}, "
         f"{pool.disk_budget_gib} GiB for all disks and snapshots"
     )
+
+
+def pool_description(pool: Pool, limited: bool, fresh: Pool | None = None) -> str:
+    disks = pool.disk_budget_gib // DEFAULT_MACHINE_DISK_GIB
+    if not limited:
+        advice = "The budget counts what disks and snapshots really hold"
+    else:
+        advice = f"Disk budget holds {disks} default 5 GiB disk{'s' * (disks != 1)}; "
+        if disks < pool.max_instances:
+            room = pool_image_gib((disks + 1) * DEFAULT_MACHINE_DISK_GIB)
+            advice += f"{disks + 1} default machines need a pool of at least {room} GiB"
+        else:
+            limits = {
+                "memory": pool.mem_budget_mib // DEFAULT_MACHINE_MEM_MIB,
+                "vCPUs": pool.vcpu_budget,
+                "cap of 64": 64,
+            }
+            why = " and ".join(k for k, v in limits.items() if v <= pool.max_instances)
+            why = why or f"saved cap of {pool.max_instances}"
+            advice += (
+                f"concurrency is limited by {why}; "
+                "a bigger pool gives no more machines"
+            )
+    if fresh and pool.max_instances < fresh.max_instances:
+        advice += (
+            "; sudo hostbox host resize "
+            f"would give up to {fresh.max_instances} machines at once"
+        )
+    return f"{pool_line(pool)}.\n{advice}"
 
 
 def saved_pool(pool: dict, limits: dict) -> Pool:
@@ -193,6 +260,7 @@ def saved_pool(pool: dict, limits: dict) -> Pool:
         max_instances=pool["max_instances"],
         disk_budget_gib=limits["disk_budget_gib"],
         max_machine_mem_mib=limits["max_machine_mem_mib"],
+        dedicated=pool.get("dedicated", False),
     )
 
 

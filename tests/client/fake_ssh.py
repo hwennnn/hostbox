@@ -18,13 +18,18 @@ with open(os.environ["FAKE_SSH_LOG"], "a") as log:
     drained = stat.S_ISREG(os.fstat(2).st_mode)
     said = {"argv": argv, "pid": os.getpid(), "quiet": stdin, "drained": drained}
     print(json.dumps(said), file=log)
+if "FAKE_SSH_LEAVES" in os.environ:
+    sys.exit(0)
 if refusal := os.environ.get("FAKE_SSH_REFUSES"):
     sys.exit(print(refusal, file=sys.stderr) or 255)
 if "-N" not in argv:
+    while argv[0].startswith("-"):
+        argv = argv[2:] if argv[0] in ("-o", "-p") else argv[1:]
     url, home = os.environ["FAKE_SSH_URL"], os.environ["FAKE_SSH_HOME"]
     path = f"{os.environ['FAKE_SSH_BIN']}:/usr/bin:/bin"
     there = {"HOME": home, "HOSTBOX_URL": url, "PATH": path}
-    print("Welcome to the host")
+    if "FAKE_SSH_QUIET" not in os.environ:
+        print("Welcome to the host")
     # Like sshd: the words after the destination are joined and given to a shell.
     shell = ["/bin/sh", "-c", " ".join(argv[1:])]
     done = subprocess.run(shell, env=there, capture_output=True, text=True)

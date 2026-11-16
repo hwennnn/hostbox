@@ -172,6 +172,47 @@ async def test_missing_disk_ends_in_error(rig, state):
 
 
 @bounded
+@pytest.mark.parametrize("state", [S.RUNNING, S.STOPPED, S.SUSPENDED])
+async def test_a_disk_listed_again_returns_its_machine_to_stopped(rig, state):
+    await in_state(rig, state)
+    disk = rig.host.disks.pop("m_1")
+    disk.files["/data/kept"] = b"mine"
+    await rig.tick()
+    assert rig.machine().state is S.ERROR
+    launches = len(calls(rig, "ensure_instance"))
+    rig.host.disks["m_1"] = disk
+    report = await rig.tick()
+    machine = rig.machine()
+    assert (machine.state, machine.desired_state) == (S.STOPPED, Want.STOPPED)
+    assert machine.last_error_code is None
+    assert report["repairs"] == [{"machineId": "m_1", "repair": "disk_found"}]
+    found = [e for e in events(rig) if e.kind == "disk_found"]
+    assert [(e.machine_id, e.data) for e in found] == [("m_1", {})]
+    assert (await rig.tick())["repairs"] == []
+    assert len(calls(rig, "ensure_instance")) == launches
+    await rig.check_rules()
+    await rig.play(T.START)
+    assert rig.machine().state is S.RUNNING
+    assert rig.host.disks["m_1"].files["/data/kept"] == b"mine"
+
+
+@bounded
+async def test_a_disk_that_stays_gone_keeps_its_machine_in_error(rig):
+    await in_state(rig, S.STOPPED)
+    del rig.host.disks["m_1"]
+    await rig.tick()
+
+    async def part_made():
+        return [base.DiskInfo("m_1", 0, complete=False)]
+
+    for listing in (rig.runtime.list_disks, part_made):
+        rig.runtime.list_disks = listing
+        assert (await rig.tick())["repairs"] == []
+        machine = rig.machine()
+        assert (machine.state, machine.last_error_code) == (S.ERROR, Why.DISK_MISSING)
+
+
+@bounded
 async def test_missing_disk_waits_for_its_instance_to_go(rig):
     await rig.play(T.CREATE)
     held = rig.machine()

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 . /src/pin
+sh /snapshot.sh
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends bc bison build-essential ca-certificates curl flex \
     git libelf-dev libssl-dev >/dev/null

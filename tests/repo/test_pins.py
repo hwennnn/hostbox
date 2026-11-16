@@ -9,7 +9,7 @@ from repo_docs import ROOT
 
 DIGEST = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\S+")
-IMAGE_LINE = re.compile(r"^(?:FROM\s+(\S+)|COPY\s+--from=(\S+))", re.MULTILINE)
+IMAGE_REF = re.compile(r"^(?:FROM\s+(\S+)(?:\s+AS\s+(\S+))?|COPY\s+--from=(\S+))", re.M)
 USES = re.compile(r"^[ -]*uses:\s*(.*)$", re.MULTILINE)
 SHA256 = re.compile(r"[0-9a-f]{64}")
 CHECK = ROOT / ".github/workflows/check.yml"
@@ -20,8 +20,13 @@ BARE_UV = re.compile(r"(?:^|[\s(\"])uvx?\s", re.MULTILINE)
 def dockerfile_images():
     proxy = ROOT / "hostbox/egress/Dockerfile"
     for path in [*sorted((ROOT / "templates").glob("*/Dockerfile")), proxy]:
-        for match in IMAGE_LINE.finditer(path.read_text()):
-            yield match[1] or match[2]
+        stages = set()
+        for match in IMAGE_REF.finditer(path.read_text()):
+            image = match[1] or match[3]
+            if image not in stages:
+                yield image
+            if match[2]:
+                stages.add(match[2])
 
 
 def make_images():
@@ -88,10 +93,6 @@ def test_the_release_build_requires_hashes():
     assert re.search(r"^uv_version=\d+\.\d+\.\d+$", script, re.MULTILINE)
     for arch in ("x86_64", "aarch64"):
         assert re.search(rf"{arch}\) uv_sha256={SHA256.pattern} ;;", script)
-    for client in ("arm64", "amd64"):
-        assert re.search(
-            rf"{client}\) machine=\w+ wheel_arch=\w+ sha256={SHA256.pattern} ;;", script
-        )
     assert script.index("sha256sum --check") < script.index("tar -xzf")
     assert "command -v uv" not in script
     assert not BARE_UV.search(script), BARE_UV.search(script)

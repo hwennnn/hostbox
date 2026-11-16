@@ -11,6 +11,7 @@ from hostbox.runtime import base, uid_claims
 from hostbox.runtime import firecracker as fc
 from hostbox.runtime import microvm_net as net
 from hostbox.runtime.firecracker import FirecrackerRuntime
+from hostbox.runtime.uid_claims import UidBlock
 
 RESTORE = base.InstanceSpec(
     "i-a", "m-a", "ours", "run-1", "sha256:b", 2, 256, base.NoNetwork(), {}, True
@@ -71,6 +72,46 @@ def test_a_restore_changes_owners_only_through_descriptors(given):
     _restore(given)
     uid = int(given.argvs[-1][2])
     assert {inode for inode, to in given.chowned if to == uid} == inodes
+
+
+def test_the_vmm_is_first_to_die_when_the_host_runs_out_of_memory(
+    given, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(fc, "SLICE", tmp_path / "slice")
+    monkeypatch.setattr(fc, "PROC", tmp_path / "proc")
+
+    def jailer(*argv):
+        group = tmp_path / "slice" / str(argv[argv.index("--id") + 1])
+        group.mkdir(parents=True)
+        (group / "cgroup.procs").write_text("77\n78\n")
+        (tmp_path / "proc" / "77").mkdir(parents=True)
+        (tmp_path / "proc" / "77" / "oom_score_adj").write_text("0\n")
+
+    monkeypatch.setattr(fc, "_run", lambda *argv: "--id" in argv and jailer(*argv))
+    monkeypatch.setattr(given, "_alive", lambda _: False)
+    _restore(given)
+    assert (tmp_path / "proc" / "77" / "oom_score_adj").read_text() == "500"
+
+
+def test_a_vmm_forked_after_the_first_read_is_adjusted_too(
+    given, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(fc, "SLICE", tmp_path / "slice")
+    monkeypatch.setattr(fc, "PROC", tmp_path / "proc")
+    group = tmp_path / "slice" / "9"
+    group.mkdir(parents=True)
+    (group / "cgroup.procs").write_text("77\n")
+
+    def forks(_):  # The listed jailer exits and its child, at 0, takes its place.
+        (tmp_path / "proc" / "78").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "proc" / "78" / "oom_score_adj").write_text("0\n")
+        (group / "cgroup.procs").write_text("78\n")
+        monkeypatch.setattr(fc.time, "sleep", lambda _: None)
+
+    monkeypatch.setattr(fc.time, "sleep", forks)
+    monkeypatch.setattr(given, "_group", lambda _: group)
+    given._first_to_die(None)
+    assert (tmp_path / "proc" / "78" / "oom_score_adj").read_text() == "500"
 
 
 def test_a_symlink_where_an_image_file_should_be_is_refused(given, tmp_path):
@@ -140,7 +181,7 @@ def test_a_dangling_file_does_not_stop_list_images(given, tmp_path):
 @pytest.mark.parametrize("gone", ["disks", "images"])
 def test_a_uid_that_still_owns_a_file_is_skipped(given, monkeypatch, tmp_path, gone):
     mine = os.getuid()
-    monkeypatch.setattr(uid_claims, "microvm_uids", lambda: iter([mine, OTHER_UID]))
+    monkeypatch.setattr(UidBlock, "microvm_uids", lambda _: iter([mine, OTHER_UID]))
     for path in given._disk("m-a"), *(given.images / "m-a").iterdir():
         path.unlink()
     shutil.rmtree(_built(tmp_path, "theirs", "m-z").installs / "theirs" / gone)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import shutil
 import tempfile
 from unittest.mock import AsyncMock, Mock, patch
@@ -102,3 +103,17 @@ def test_docker_keeps_a_start_cut_off_after_sending_as_may_have_run():
 def test_docker_says_a_create_hung_up_on_without_an_answer_was_not_sent():
     with pytest.raises(base.NotSent):
         asyncio.run(engine_that_goes(answer_start=True, answer_create=False))
+
+
+@pytest.mark.parametrize("body", [{"message": "engine refused"}, {"message": None}, {}])
+def test_engine_error_keeps_request_context_and_a_separate_reason(body, monkeypatch):
+    raw = b"HTTP/1.0 500 Internal Server Error\r\n\r\n" + json.dumps(body).encode()
+    monkeypatch.setattr(docker_socket, "find_docker_socket", lambda: "fake")
+    monkeypatch.setattr(asyncio, "open_unix_connection", AsyncMock(
+        return_value=(Mock(read=AsyncMock(return_value=raw)), Mock()),
+    ))
+    with pytest.raises(base.RuntimeUnavailable) as raised:
+        asyncio.run(docker_socket.Engine().request("POST", "/containers/create"))
+    reason = body.get("message") or "HTTP 500"
+    assert raised.value.reason == reason
+    assert str(raised.value) == f"POST /containers/create: {reason}"

@@ -8,7 +8,14 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response
 from starlette.exceptions import HTTPException
 
-from hostbox.api.auth import MCP, admit, admitted, owner_token, refuse_an_ended_answer
+from hostbox.api.auth import (
+    MCP,
+    PUBLIC,
+    admit,
+    admitted,
+    owner_token,
+    refuse_an_ended_answer,
+)
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import Seats
 from hostbox.api.host import Host
@@ -20,6 +27,8 @@ from hostbox.api.routes import ROUTES, refresh_templates, ulid
 from hostbox.desktop.control import Controls
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.engine.converger import Converger
+from hostbox.engine.firewall import Firewall
+from hostbox.engine.holders import keep_held
 from hostbox.engine.orphans import kill_orphans
 from hostbox.engine.reaper import Reaper
 from hostbox.engine.reconciler import Reconciler
@@ -33,14 +42,25 @@ SAID = {
 }
 
 
+async def after_the_first_look(reconciler: Reconciler) -> None:
+    """After a reboot the rows say running for guests that are gone, until the
+    reconciler's first look. Every request but the public ones waits for it."""
+    if not await reconciler.looked():
+        why = reconciler.unlisted or "its first listing has not finished"
+        said = f"hostboxd cannot list the runtime yet: {why}"
+        raise ApiError(Http.HOST_UNAVAILABLE, said, True, retry_after=1)
+
+
 def create_app(
     store, runtime, host: Host, token: str,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     token_file: Path | None = None,
     mcp: Callable | None = None,
     port: int = 8817,
+    firewall: Firewall | None = None,
 ) -> FastAPI:  # fmt: skip
     converger = Converger(store, runtime, host.budget)
+    converger.unwalled = lambda: app.state.firewall and app.state.firewall.down
     reaper = Reaper(store, runtime, converger, now=now)
     reconciler = Reconciler(store, runtime, converger, now=now)
     sampler = Sampler(store, runtime, reconciler, converger.metrics, now=now)
@@ -55,6 +75,10 @@ def create_app(
             reaper.run(), reconciler.run(), sampler.run(),
             kill_orphans(store, runtime, orphans),
         )  # fmt: skip
+        if hold := getattr(runtime, "hold_templates", None):  # Docker's alone
+            tasks += (keep_held(hold),)
+        if app.state.firewall:
+            tasks += (app.state.firewall.run(),)
         ticking = [asyncio.create_task(task) for task in tasks]
         yield
         for task in ticking:
@@ -70,7 +94,7 @@ def create_app(
     app.state.store, app.state.runtime = store, runtime
     app.state.converger, app.state.reaper = converger, reaper
     app.state.reconciler, app.state.metrics = reconciler, converger.metrics
-    app.state.sampler = sampler
+    app.state.sampler, app.state.firewall = sampler, firewall
     app.state.host, app.state.now = host, now
     app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
     app.state.pairing, app.state.token = Pairing(), token
@@ -105,6 +129,8 @@ def create_app(
                 if error.code not in FAILED:
                     raise
                 raise limits.failed(request, error) from None
+            if (request.method, request.url.path) not in PUBLIC:
+                await after_the_first_look(reconciler)
             response = await call_next(request)
             refuse_an_ended_answer(request)
         except ApiError as error:

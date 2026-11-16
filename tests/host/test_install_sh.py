@@ -12,12 +12,19 @@ from hostbox.host.install import connect_lines
 ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "install.sh"
 SCRIPTS = (SCRIPT, *ROOT.glob("scripts/release*.sh"), ROOT / "scripts/install-job.sh")
+SCRIPTS += (ROOT / "scripts/journey.sh", *ROOT.glob("scripts/lima/busy-server*.sh"))
 TEMPLATE = ROOT / "templates/base"
 BRANCH = re.compile(r"(^|\s)(if|case|while|for|until)\s|&&|\|\|")
 
 
 def after_the_preflight():
     return SCRIPT.read_text().split("# preflight: end\n", 1)[1]
+
+
+def without_the_preflight(**values):
+    head, rest = SCRIPT.read_text().split("# preflight: nothing above", 1)
+    given = "".join(f"{name}={value}\n" for name, value in values.items())
+    return f"{head}{given}{rest.split('# preflight: end', 1)[1]}"
 
 
 def test_the_tarball_decides_no_owner_or_mode():
@@ -62,7 +69,7 @@ def test_install_sh_stops_with_the_reason_and_says_what_is_missing():
 
 def test_install_sh_verifies_before_it_unpacks():
     lines = after_the_preflight().splitlines()
-    check = next(i for i, line in enumerate(lines) if "sha256sum --check" in line)
+    check = next(i for i, line in enumerate(lines) if line.endswith("| check"))
     unpack = next(i for i, line in enumerate(lines) if line.startswith("tar "))
     assert check < unpack
 
@@ -86,10 +93,10 @@ def test_install_sh_checks_the_sums_then_the_tarball(tmp_path, change):
     if change == "unlisted":
         sums.write_text(other)
         stamp = sha256(sums.read_bytes())
-    rest = after_the_preflight()
-    verify = rest[rest.index('echo "$SHA256') : rest.index("umask")]
-    script = f"set -eu\nSHA256={stamp}\ntarball={tarball}\nsums={sums}\n{verify}"
-    done = subprocess.run(["sh", "-c", script], capture_output=True)
+    given = {"SHA256": stamp, "tarball": tarball, "sums": sums, "platform": "true"}
+    done = subprocess.run(
+        ["sh", "-c", without_the_preflight(**given)], capture_output=True
+    )
     assert (done.returncode == 0) == (change is None), done.stderr
 
 
@@ -110,10 +117,9 @@ def test_install_sh_hands_the_tarball_and_its_checked_hash_over(tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/tar").write_text(STUB_TAR % (tmp_path / "handed"))
     (tmp_path / "bin/tar").chmod(0o755)
-    rest = after_the_preflight()
     stamp = sha256(sums.read_bytes())
-    script = f"set -eu\nSHA256={stamp}\ntarball={tarball}\nsums={sums}\n{rest}"
-    script = script[: script.rindex("}")]
+    given = {"SHA256": stamp, "tarball": tarball, "sums": sums, "platform": "Linux"}
+    script = without_the_preflight(**given)
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-c", script, "sh", "--force"], env=env)
     assert done.returncode == 0

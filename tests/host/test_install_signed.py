@@ -17,7 +17,9 @@ def cli(monkeypatch, box):
     monkeypatch.setattr("hostbox.cli.host.target", lambda: box)
     monkeypatch.setattr("hostbox.cli.host.probe", lambda: FACTS)
     tested = []
-    monkeypatch.setattr("hostbox.cli.host.self_test", tested.append)
+    monkeypatch.setattr(
+        "hostbox.cli.host.self_test", lambda client, **_: tested.append(client)
+    )
     monkeypatch.setattr("hostbox.cli.host.owner", lambda _: "owner")
     monkeypatch.setattr("hostbox.cli.host.address", lambda: "203.0.113.7")
     return tested

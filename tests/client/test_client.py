@@ -1,5 +1,6 @@
 import json
 import socket
+from errno import ECONNREFUSED
 
 import httpx
 import pytest
@@ -308,3 +309,46 @@ def test_an_empty_machine_is_sent_so_the_host_refuses_it():
     with pytest.raises(HostboxError):
         client.pair("ABCD-EFGH", "")
     assert json.loads(script.requests[0].content)["machineId"] == ""
+
+
+def refused_connect():
+    dropped = httpx.ConnectError("refused")
+    dropped.__cause__ = ConnectionRefusedError(ECONNREFUSED, "Connection refused")
+    return dropped
+
+
+def on_a_mac(*answers):
+    client, script = scripted(*answers)
+    client.lima = "hostbox"
+    return client, script
+
+
+def test_only_a_refused_connect_says_the_vm_is_stopped(slept):
+    answer = httpx.Response(200, json={})
+    client, script = on_a_mac(httpx.ConnectError("no buffer"), answer)
+    assert client.machine("t") == {}
+    assert len(script.requests) == 2
+    client, script = on_a_mac(refused_connect())
+    with pytest.raises(HostboxError) as caught:
+        client.machine("t")
+    assert len(script.requests) == 1 and "is stopped" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.wait_events(None, None, 1),
+        lambda c: list(c.exec_events("t", {"cmd": "true"})),
+        lambda c: c.file_bytes("t", "/data/a").__enter__(),
+    ],
+)
+def test_a_stream_names_a_stopped_vm_and_tells_nobody_to_call_again(call):
+    client, _ = on_a_mac(refused_connect())
+    with pytest.raises(HostboxError) as caught:
+        call(client)
+    assert "virtual machine hostbox is stopped" in caught.value.message
+    assert caught.value.retryable is False
+    client, _ = scripted(refused_connect())
+    with pytest.raises(HostboxError) as caught:
+        call(client)
+    assert "lost hostboxd" in caught.value.message

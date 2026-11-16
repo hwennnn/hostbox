@@ -1,3 +1,4 @@
+import asyncio
 import re
 import subprocess
 import sys
@@ -9,12 +10,16 @@ import pytest
 from test_lifecycle_contract import finish, serving
 
 from hostbox.daemon import (
+    NOT_YET,
     CannotStart,
     allowing,
     host_from,
     runtime_kind,
     started_runtime,
 )
+from hostbox.engine.holders import HOLD_SECONDS, keep_held
+from hostbox.host.units import REFUSED
+from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.docker import DockerRuntime
 from hostbox.store.store import Store
 
@@ -46,7 +51,7 @@ def test_up_serves_the_fake_runtime_on_loopback(tmp_path):
         url = bound_url(process)
         served = {"Host": url.removeprefix("http://")}
         healthy = httpx.get(f"{url}/healthz", headers=served)
-        assert healthy.json()["status"] == "ok"
+        assert healthy.json()["status"] in ("starting", "ok")
         token = (tmp_path / ".hostbox/token").read_text()
         assert re.fullmatch(r"hbo_[A-Za-z0-9_-]{43}", token)
         assert (tmp_path / ".hostbox/token").stat().st_mode & 0o777 == 0o600
@@ -121,7 +126,7 @@ def test_a_runtime_this_hostbox_lacks_is_named(tmp_path):
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     run = [sys.executable, "-m", "hostbox", "up"]
     done = subprocess.run(run, capture_output=True, text=True, env=env, timeout=30)
-    assert done.returncode == 1
+    assert done.returncode == REFUSED
     assert "no qemu runtime" in done.stderr
 
 
@@ -140,12 +145,21 @@ def test_up_says_when_it_cannot_reach_docker(tmp_path):
     assert "cannot reach Docker" in done.stderr
 
 
+def test_docker_out_of_reach_is_not_a_refusal(monkeypatch):
+    gone = AsyncMock(side_effect=RuntimeUnavailable("not running"))
+    monkeypatch.setattr(DockerRuntime, "version", gone)
+    with pytest.raises(CannotStart, match="cannot reach Docker") as caught:
+        started_runtime("docker", {}, "ours")
+    assert caught.value.code == NOT_YET
+
+
 def test_firecracker_without_its_binaries_says_so(monkeypatch):
     monkeypatch.setattr(
         "hostbox.runtime.firecracker.shutil.which", lambda _, path=None: None
     )
-    with pytest.raises(CannotStart, match="jailer and firecracker"):
+    with pytest.raises(CannotStart, match="jailer and firecracker") as refused:
         started_runtime("firecracker", {}, "ours")
+    assert refused.value.code == REFUSED
 
 
 def test_a_docker_policy_reads_each_machines_hosts_from_the_store(
@@ -171,3 +185,18 @@ def test_a_configured_loopback_name_on_another_port_stops_up(tmp_path):
     _, said = serve(tmp_path).communicate(timeout=30)
     assert "hostbox: [server] allowed_hosts entry 'localhost:8817'" in said
     assert "Traceback" not in said
+
+
+def test_only_an_installed_hostboxd_holds_templates(monkeypatch):
+    """A developer's hostboxd shares an engine whose templates are not its own."""
+    monkeypatch.setattr(DockerRuntime, "version", AsyncMock(return_value="29.9.2"))
+    assert started_runtime("docker", {}, "ours", installed=True)[0].holding("shop")
+    assert started_runtime("docker", {}, "ours")[0].holding is None
+
+
+def test_holding_runs_at_start_and_again_after_a_failure():
+    passes = AsyncMock(side_effect=[RuntimeUnavailable("gone"), None])
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(keep_held(passes, sleep))
+    assert passes.await_count == 2 and sleep.await_args.args == (HOLD_SECONDS,)

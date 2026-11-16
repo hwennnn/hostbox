@@ -1,24 +1,28 @@
 import re
+from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
 from hostbox.host.plan import (
     DEFAULT_MACHINE_DISK_GIB,
-    DISK_LEFT_FREE_GIB,
-    MIN_DISK_FREE_GIB,
     SIXTY_LINE,
     Pool,
     Refused,
     VirtualMachine,
     budget_in,
+    free_for_pool,
     isolation,
+    mem_budget,
+    min_disk_free_gib,
     pick_runtime,
     pool_image_gib,
+    pool_room_gib,
     size_pool,
 )
 from hostbox.host.probe import HOSTBOXD, METADATA, PORT, HostFacts
-from hostbox.host.uids import LAST, overlaps, reserved
-from hostbox.runtime.uid_claims import UID_FLOOR
+from hostbox.host.uids import chosen, holders, reserved, span
+from hostbox.host.units import FIREWALL_PATH
+from hostbox.runtime.uid_claims import configured
 
 ARCHITECTURES = ("x86_64", "aarch64")
 CONTROLLERS = frozenset({"memory", "pids", "cpu", "cpuset", "io"})
@@ -43,12 +47,46 @@ class Finding:
 
 
 @dataclass(frozen=True)
+class PoolMemory:
+    budget_mib: int
+    held_mib: int | None
+    may_take_mib: int
+    room_mib: int
+    short_mib: int
+
+
+@dataclass(frozen=True)
 class Report:
     findings: tuple[Finding, ...]
     ready: bool
     summary: str
     pool: Pool | None
     isolation: dict[str, object] | None
+    pool_memory: PoolMemory | None = None
+
+
+def fits_now(budget_mib: int, held_mib: int | None, f: HostFacts) -> PoolMemory:
+    """What the pool may still take, its budget less what machines hold, against the
+    budget the sizing rule gives now. Held unknown counts the whole budget."""
+    _, room = mem_budget(
+        f.mem_total_mib, f.mem_available_mib, f.swap_used_mib, f.dedicated
+    )
+    room, may_take = max(room, 0), budget_mib - (held_mib or 0)
+    return PoolMemory(budget_mib, held_mib, may_take, room, max(may_take - room, 0))
+
+
+def short_line(m: PoolMemory) -> str:
+    if m.held_mib is None:
+        took = (
+            f"the pool's whole {m.budget_mib} MiB, "
+            "as hostboxd did not say what machines hold"
+        )
+    else:
+        took = f"the {m.may_take_mib} MiB the pool may still take"
+    return (
+        f"{m.room_mib} MiB is left after the headroom, under {took}; "
+        "sudo hostbox host resize"
+    )
 
 
 def _must(passed: bool, found: str, needed: str) -> tuple[Verdict, str]:
@@ -63,20 +101,32 @@ def _cgroup(f: HostFacts) -> tuple[Verdict, str]:
     return _must(not missing, found, "every limit is a cgroup v2 limit")
 
 
-def _memory(f: HostFacts) -> tuple[Verdict, str]:
+def _memory(f: HostFacts, now: PoolMemory | None) -> tuple[Verdict, str]:
     if f.mem_total_mib is None or f.mem_available_mib is None:
         return Verdict.STOP, "no MemTotal and MemAvailable in /proc/meminfo"
+    if now and now.short_mib:
+        found = f"{f.mem_available_mib} of {f.mem_total_mib} MiB available"
+        return Verdict.WARN, f"{found}; {short_line(now)}"
     try:
-        _sized(f, MIN_DISK_FREE_GIB)
+        _sized(f, min_disk_free_gib(f.dedicated))
     except Refused as why:
         return Verdict.STOP, str(why)
-    return Verdict.OK, f"{f.mem_available_mib} of {f.mem_total_mib} MiB available"
+    found = f"{f.mem_available_mib} of {f.mem_total_mib} MiB available"
+    if f.swap_used_mib:
+        return Verdict.NOTE, (
+            f"{found}, and {f.swap_used_mib} of {f.swap_total_mib} MiB of swap in use, "
+            "which the plan counts as taken"
+        )
+    return Verdict.OK, found
 
 
 def _sized(f: HostFacts, disk_free_gib: int) -> Pool:
+    """Memory guests use is out of `MemAvailable` but is the pool's own, so a resize
+    with machines running gives what it gives with them stopped."""
     return size_pool(
         f.mem_total_mib, f.mem_available_mib, f.cpus, disk_free_gib,
-        overhead_mib=DOCKER_OVERHEAD_MIB,
+        overhead_mib=DOCKER_OVERHEAD_MIB, dedicated=f.dedicated,
+        swap_used=f.swap_used_mib, room_gib=f.pool_choice, guests=f.guests_mib or 0,
     )  # fmt: skip
 
 
@@ -130,6 +180,8 @@ def _port(f: HostFacts) -> tuple[Verdict, str]:
 
 
 def _existing(f: HostFacts) -> tuple[Verdict, str]:
+    if f.install_id and f.hostboxd:
+        return Verdict.WARN, f"install {f.install_id}; {f.hostboxd}"
     if f.install_id:
         said = f"install {f.install_id}; the installer repairs or upgrades it"
         return Verdict.NOTE, said
@@ -145,31 +197,73 @@ def _metadata(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK, f"{address} does not answer"
 
 
-def _workloads(f: HostFacts) -> tuple[Verdict, str]:
-    users = ", ".join(f"{name} {mib} MiB" for name, mib in f.memory_users)
+def _generated_name(name: str) -> bool:
+    """Whether a part of the name, between dashes and underscores, looks random."""
+    return any(
+        len(part) >= 12
+        and (
+            re.fullmatch(r"[a-f0-9]+", part, re.I)
+            or (re.search(r"[a-z]", part, re.I) and re.search(r"\d", part))
+        )
+        for part in re.split(r"[-_]", name)
+    )
+
+
+def workload_summary(f: HostFacts, *, brief: bool = True) -> str:
+    users = f.memory_users
+    if brief:
+        counts = Counter(name for name, _ in users)
+        totals = Counter()
+        for name, mib in users:
+            totals[name] += mib
+        users = tuple(
+            (f"{name} x{counts[name]}" if counts[name] > 1 else name, mib)
+            for name, mib in totals.most_common()
+        )
+    largest = ", ".join(f"{name} {mib} MiB" for name, mib in users)
     parts = []
     if f.containers:
-        parts.append(f"containers: {', '.join(f.containers)}")
+        containers = f"containers: {', '.join(f.containers)}"
+        if brief:
+            count = len(f.containers)
+            names = sorted(
+                f.containers, key=lambda name: (_generated_name(name), name)
+            )[:5]
+            head = f"{count} running container{'s' * (count != 1)}"
+            while True:
+                more = f" and {count - len(names)} more" if count > len(names) else ""
+                containers = head + (f": {', '.join(names)}{more}" if names else "")
+                # Leave room for the verdict and row title in doctor's table.
+                if not names or len(containers) + len(largest) + 11 <= 170:
+                    break
+                names.pop()
+        parts.append(containers)
     elif f.docker_denied:
         parts.append("containers: could not check")
-    if users:
-        parts.append(f"largest: {users}")
-    return (Verdict.NOTE, "; ".join(parts)) if parts else (Verdict.OK, "none found")
+    if largest:
+        parts.append(f"largest: {largest}")
+    return "; ".join(parts) if parts else "none found"
+
+
+def _workloads(f: HostFacts) -> tuple[Verdict, str]:
+    busy = f.containers or f.docker_denied or f.memory_users
+    return Verdict.NOTE if busy else Verdict.OK, workload_summary(f)
 
 
 def _room(f: HostFacts) -> int:
     """The free space hostbox's pool was sized from, which gives back its budget."""
     if f.pool_gib:
-        return max(2 * f.pool_gib, f.pool_gib + DISK_LEFT_FREE_GIB)
+        return free_for_pool(f.pool_gib, f.dedicated)
     return f.disk_free_gib
 
 
 def _disk(f: HostFacts) -> tuple[Verdict, str]:
     if not f.pool_gib:
+        least = min_disk_free_gib(f.dedicated)
         return _must(
-            f.disk_free_gib >= MIN_DISK_FREE_GIB,
+            f.disk_free_gib >= least,
             f"{f.disk_free_gib} GiB free for /var/lib/hostbox",
-            f"needs {MIN_DISK_FREE_GIB} GiB",
+            f"needs {least} GiB",
         )
     pool, budget = f"hostbox's pool of {f.pool_gib} GiB", budget_in(f.pool_gib)
     if budget < DEFAULT_MACHINE_DISK_GIB:
@@ -190,21 +284,22 @@ def _disk(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK, found
 
 
-def _pool_made(f: HostFacts) -> int:
-    """The disk budget of the pool an install would make here, or 0 for none."""
+def pool_made(f: HostFacts) -> int:
+    """The size of the pool's image an install would make here, or 0 for none."""
     if f.quota_mount or f.data_mounted or f.pool_gib or not f.data_empty:
         return 0
-    return budget_in(min(f.disk_free_gib // 2, f.disk_free_gib - DISK_LEFT_FREE_GIB))
+    budget = budget_in(pool_room_gib(f.disk_free_gib, f.dedicated))
+    return f.pool_choice or pool_image_gib(budget) * bool(budget)
 
 
 def _disk_limit(f: HostFacts) -> tuple[Verdict, str]:
     if f.quota_mount:
         return Verdict.OK, "/var/lib/hostbox is XFS with project quota"
-    if budget := _pool_made(f):
+    if image := pool_made(f):
         return Verdict.OK, (
-            f"the installer makes a disk pool of {pool_image_gib(budget)} GiB at "
+            f"the installer makes a disk pool of {image} GiB at "
             f"/var/lib/hostbox-pool.img, of the {f.disk_free_gib} GiB free, and "
-            f"limits each disk in it, {budget} GiB for all of them"
+            f"limits each disk in it, {budget_in(image)} GiB for all of them"
         )
     return Verdict.NOTE, (
         "disks are not limited: /var/lib/hostbox is not an XFS mount with project quota"
@@ -212,15 +307,44 @@ def _disk_limit(f: HostFacts) -> tuple[Verdict, str]:
 
 
 def _guest_uids(f: HostFacts) -> tuple[Verdict, str]:
-    span = f"{UID_FLOOR} to {LAST}"
-    if taken := overlaps(f.passwd, f.subuid, f.subgid):
-        return Verdict.STOP, f"{span} are for guests; {'; '.join(taken)}"
-    if reserved(f.subuid) and reserved(f.subgid):
-        return Verdict.OK, f"{span} are reserved for hostbox"
-    return Verdict.OK, f"{span} are free; the installer reserves them"
+    default = configured({})
+    if (block := f.guest_uids) is None:
+        found, said = chosen(f.passwd + f.group, f.subuid, f.subgid)
+        if found is None:
+            return Verdict.STOP, said
+        return Verdict.OK if found == default else Verdict.NOTE, said
+    if taken := holders(block, f.passwd + f.group, f.subuid, f.subgid):
+        return Verdict.STOP, f"{span(block)} are for guests; {'; '.join(taken)}"
+    said = f"{span(block)} are free; the installer reserves them"
+    if reserved(block, f.subuid) and reserved(block, f.subgid):
+        said = f"{span(block)} are reserved for hostbox"
+    if block == default:
+        return Verdict.OK, said
+    taken = f"{span(default)} were taken"
+    return Verdict.NOTE, f"{said}, as /etc/hostbox/config.toml records: {taken}"
 
 
-def _rows(f: HostFacts) -> dict[str, tuple[Verdict, str]]:
+def _firewall(f: HostFacts) -> tuple[Verdict, str]:
+    """A warning, not a stop: an install loads the table, so it must not be refused."""
+    if not f.install_id:
+        return Verdict.OK, "table inet hostbox: the installer loads it"
+    if f.uid != "0":
+        return Verdict.WARN, f"could not check: uid {f.uid} cannot list nftables"
+    if not f.firewall_wanted:
+        return Verdict.WARN, f"could not load {FIREWALL_PATH} in a network namespace"
+    mend = (
+        ", so guests may reach this host's ports and 169.254.0.0/16: hostboxd's "
+        "journal says why it did not load it again, and sudo systemctl restart "
+        "hostboxd loads it"
+    )
+    if not f.firewall:
+        return Verdict.WARN, f"table inet hostbox is not loaded{mend}"
+    if f.firewall != f.firewall_wanted:
+        return Verdict.WARN, f"table inet hostbox differs from {FIREWALL_PATH}{mend}"
+    return Verdict.OK, f"table inet hostbox is loaded as {FIREWALL_PATH} has it"
+
+
+def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]]:
     return {
         "Root": _must(f.uid == "0", f"uid {f.uid}", "run as root"),
         "Init system": _must(
@@ -235,7 +359,7 @@ def _rows(f: HostFacts) -> dict[str, tuple[Verdict, str]]:
             f.distribution in SUPPORTED, f.distribution or "no /etc/os-release",
             "the installer stops unless --force",
         ),
-        "Memory": _memory(f),
+        "Memory": _memory(f, now),
         "CPUs": (Verdict.OK, str(f.cpus)),
         "Disk": _disk(f),
         "Disk limit": _disk_limit(f),
@@ -247,6 +371,7 @@ def _rows(f: HostFacts) -> dict[str, tuple[Verdict, str]]:
         "Metadata service": _metadata(f),
         "Other workloads": _workloads(f),
         "Guest uids": _guest_uids(f),
+        "Firewall": _firewall(f),
     }  # fmt: skip
 
 
@@ -265,10 +390,13 @@ def _summary(f: HostFacts, stops: int) -> str:
     return "Ready to install."
 
 
-def _pool(f: HostFacts, rows: dict[str, tuple[Verdict, str]]) -> Pool | None:
-    if rows["Memory"][0] is Verdict.STOP or _room(f) < MIN_DISK_FREE_GIB:
+def _pool(f: HostFacts) -> Pool | None:
+    if f.mem_total_mib is None or f.mem_available_mib is None:
         return None
-    return _sized(f, _room(f))
+    try:
+        return _sized(f, _room(f))
+    except Refused:
+        return None
 
 
 def _isolation(f: HostFacts) -> dict[str, object] | None:
@@ -279,12 +407,17 @@ def _isolation(f: HostFacts) -> dict[str, object] | None:
     if f.apple_vm and f.kvm_failed is None and f.runtime == "firecracker":
         return isolation(VirtualMachine(), f.virt != "none", apple_vm=True)
     wall = pick_runtime(f.kvm_failed, False, f.virt, apple_vm=f.apple_vm)
-    limited = f.quota_mount or bool(_pool_made(f))
+    limited = f.quota_mount or bool(pool_made(f))
     return isolation(wall, f.virt != "none", disk_limit=limited)
 
 
-def report(f: HostFacts) -> Report:
-    rows = _rows(f)
+def report(
+    f: HostFacts, *, brief: bool = True, now: PoolMemory | None = None
+) -> Report:
+    rows = _rows(f, now)
+    if not brief:
+        verdict, _ = rows["Other workloads"]
+        rows["Other workloads"] = verdict, workload_summary(f, brief=False)
     findings = tuple(Finding(name, *row) for name, row in rows.items())
     waved = WAVED_WHEN_INSTALLED if f.install_id else frozenset()
     stops = sum(
@@ -295,6 +428,7 @@ def report(f: HostFacts) -> Report:
         findings=findings,
         ready=not stops,
         summary=_summary(f, stops),
-        pool=_pool(f, rows),
+        pool=_pool(f),
         isolation=_isolation(f),
+        pool_memory=now,
     )

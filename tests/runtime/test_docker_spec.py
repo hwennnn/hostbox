@@ -16,8 +16,6 @@ from hostbox.runtime.base import SHELL
 from hostbox.runtime.disk_pool import DiskPool, whole_disk
 from hostbox.runtime.docker import (
     LAUNCH,
-    UID_FLOOR,
-    UID_STRIDE,
     DockerRuntime,
     _Exec,
     copy_body,
@@ -105,6 +103,7 @@ def test_create_body_has_every_isolation_setting():
             "MemorySwap": 256 * 2**20,
             "NanoCpus": 2 * 10**9,
             "PidsLimit": 512,
+            "OomScoreAdj": 500,
             "Ulimits": [{"Name": "nofile", "Soft": 65536, "Hard": 65536}],
             "LogConfig": {
                 "Type": "local",
@@ -112,6 +111,13 @@ def test_create_body_has_every_isolation_setting():
             },
         },
     }
+
+
+def test_only_a_guest_is_first_to_die_when_the_host_runs_out_of_memory():
+    proxy = egress.create_body("ours", "img", "hostbox-egress-ours")["HostConfig"]
+    dns = egress.deny_dns_body("img", "hostbox-m-a", "ours")["HostConfig"]
+    assert base.GUEST_OOM_SCORE_ADJ == 500
+    assert "OomScoreAdj" not in proxy and "OomScoreAdj" not in dns
 
 
 def test_create_body_has_no_host_path():
@@ -529,7 +535,7 @@ def test_a_pool_disk_counts_what_its_project_holds(tmp_path, monkeypatch):
     tool.write_text(f"#!/bin/sh\nprintf '{rows}'\n")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    uids = {"m-a": UID_FLOOR + UID_STRIDE, "m-b": UID_FLOOR + 3 * UID_STRIDE}
+    uids = {"m-a": 201_000, "m-b": 203_000}
     labels = [{"hostbox.machine": m, "hostbox.uid": str(u)} for m, u in uids.items()]
     engine = AsyncMock()
     engine.request.return_value = (200, {"Volumes": [{"Labels": x} for x in labels]})

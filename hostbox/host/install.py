@@ -10,9 +10,11 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from hostbox.host import boot
+from hostbox import durable
+from hostbox.host import boot, checks
 from hostbox.host.box import Box, Failed, fits, read
-from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, report
+from hostbox.host.changes import listed, others
+from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
 from hostbox.host.disk import (
     make_pool,
     mount_pool,
@@ -21,6 +23,7 @@ from hostbox.host.disk import (
     pool_unit,
     remove_pool,
 )
+from hostbox.host.down import why_down
 from hostbox.host.own import (
     APPLYING,
     BACKUPS,
@@ -55,13 +58,18 @@ from hostbox.host.own import (
     write,
 )
 from hostbox.host.plan import (
+    DEDICATED_RESERVE_GIB,
+    DEFAULT_MACHINE_DISK_GIB,
+    DISK_LEFT_FREE_GIB,
     Pool,
     Refused,
     SharedKernel,
     VirtualMachine,
+    budget_in,
     isolation,
     pick_runtime,
-    pool_line,
+    pool_description,
+    pool_image_gib,
     saved_pool,
 )
 from hostbox.host.probe import PORT, HostFacts
@@ -70,17 +78,17 @@ from hostbox.host.release import (
     add_template,
     add_vm,
     check_unfinished,
-    holder_name,
     keep_tags,
     numbers,
     point_link,
     unhold,
     unpack,
 )
-from hostbox.host.uids import reserve
+from hostbox.host.uids import chosen, reserve
 from hostbox.host.units import FIREWALL_PATH, render_units
 from hostbox.host.units import GUEST_SLICE as GUESTS
 from hostbox.lock import holder
+from hostbox.runtime.uid_claims import UidBlock, configured
 from hostbox.store.store import META, MIGRATIONS, SCHEMA_VERSION, Store, migrate
 
 INSTALL_LABEL = "hostbox.install"
@@ -107,6 +115,8 @@ class Options:
     expose: bool = False
     require_vm: bool = False
     runtime: str | None = None
+    dedicated: bool = False
+    pool_gib: int | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +211,7 @@ def add_base(box: Box, home: Path, release: Release, wall: Wall) -> None:
         add_template(box, home, release, "base")
 
 
-def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
+def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
     wanted, amazon = [], facts.distribution.startswith("amzn")
     vm = isinstance(wall, VirtualMachine)
     engine = vm or bool(facts.docker_version) or box.asks("docker", "--version")
@@ -211,6 +221,12 @@ def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
         wanted.append("nftables")
     if not box.asks("xfs_quota", "-V"):
         wanted.append("xfsprogs")
+    return wanted
+
+
+def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
+    wanted, amazon = needed(box, facts, wall), facts.distribution.startswith("amzn")
+    vm = isinstance(wall, VirtualMachine)
     if wanted and amazon:
         box.run(("dnf", "install", "-y", *wanted))
     elif wanted:
@@ -256,6 +272,8 @@ def rendered(
         f"nested = {json.dumps(table['nested'])}",
         f"statement = {json.dumps(table['statement'])}",
     ]
+    if (block := guests(facts)) != configured({}):
+        extra += ["\n[guests]", f"first_uid = {block.first}"]
     if names:
         extra += ["\n[server]", f"allowed_hosts = {json.dumps(list(names))}"]
     return files | {CONFIG: files[CONFIG] + "\n".join(extra) + "\n"}
@@ -269,12 +287,30 @@ def said(wall: Wall, facts: HostFacts) -> dict[str, object]:
 def saved_config(box: Box) -> dict:
     try:
         return tomllib.loads(read(box, CONFIG))
-    except tomllib.TOMLDecodeError:
+    except ValueError:  # Not TOML, or not text: a power loss leaves either.
         return {}
 
 
 def allowed_hosts(config: dict) -> list[str]:
     return config.get("server", {}).get("allowed_hosts", [])
+
+
+def kept_rule(box: Box, facts: HostFacts, options: Options) -> HostFacts:
+    """What an install is, dedicated and its guests' uids, every later run keeps."""
+    config = saved_config(box)
+    kept = config.get("pool", {}).get("dedicated") is True
+    uids = configured(config) if config.get("runtime") else facts.guest_uids
+    dedicated = facts.dedicated or options.dedicated or kept
+    return replace(facts, dedicated=dedicated, guest_uids=uids)
+
+
+def guests(facts: HostFacts) -> UidBlock:
+    """The block the config records, or for a new install the one chosen now."""
+    ids = facts.passwd + facts.group
+    block = facts.guest_uids or chosen(ids, facts.subuid, facts.subgid)[0]
+    if block is None:
+        raise Refused("no block of guest uids is free: run hostbox doctor")
+    return block
 
 
 def pool_for(config: dict, found: Report, resize: bool) -> Pool:
@@ -323,6 +359,14 @@ def settle(box: Box, changed: Sequence[str], pool: Pool) -> None:
         box.run(("sysctl", "-p", str(box.at(SYSCTL))))
 
 
+def on_disk(box: Box) -> None:
+    """What the run made, and what the tools it ran wrote, such as the accounts and
+    the units systemctl enabled, before it says it is done."""
+    for place in (OPT, LINK, CONFIG_DIR, SERVICE, DATA):
+        found = box.at(place)
+        durable.syncfs(found if found.is_dir() else found.parent)
+
+
 def start(box: Box, changed: Sequence[str]) -> None:
     if not box.asks("systemctl", "is-active", "--quiet", "hostboxd"):
         box.run(("systemctl", "enable", "--now", "hostboxd"))
@@ -332,13 +376,53 @@ def start(box: Box, changed: Sequence[str]) -> None:
     remove(box, APPLYING)
 
 
+def pool_size(facts: HostFacts, gib: int | None) -> int:
+    """The pool's size is the owner's to choose once, and every later run keeps it."""
+    free, least = facts.disk_free_gib, pool_image_gib(DEFAULT_MACHINE_DISK_GIB)
+    left = DEDICATED_RESERVE_GIB if facts.dedicated else DISK_LEFT_FREE_GIB
+    most = free - left
+    if gib is None or gib == facts.pool_gib:
+        return 0
+    if facts.pool_gib:
+        raise Refused(
+            f"hostbox's pool is {facts.pool_gib} GiB, and a rerun keeps it: nothing "
+            "grows or shrinks it, so leave out --pool-gib, or delete every machine "
+            "with hostbox host uninstall --purge and install again"
+        )
+    if facts.quota_mount or facts.data_mounted or not facts.data_empty:
+        raise Refused(
+            f"--pool-gib sizes the disk pool hostbox makes, and {DATA} is a mount "
+            "already or holds files, so it makes none: leave out --pool-gib"
+        )
+    if least <= gib <= most:
+        return gib
+    why = (
+        f"holds {budget_in(gib)} GiB of disks, under one default machine's "
+        f"{DEFAULT_MACHINE_DISK_GIB} GiB"
+        if gib < least
+        else f"leaves {max(free - gib, 0)} of the {free} GiB free, under the {left} "
+        "GiB that stays free for everything else"
+    )
+    fits = f"give --pool-gib {least} to {most}" if most >= least else (
+        f"{free} GiB is free, so free {least + left - free} GiB more first"
+    )  # fmt: skip
+    raise Refused(f"a pool of {gib} GiB {why}: {fits}")
+
+
 def install(
-    box: Box, release: Release, facts: HostFacts, options: Options | None = None
-) -> Done:
+    box: Box, release: Release, facts: HostFacts, options: Options | None = None,
+    confirm: Callable[[list[str]], bool] | None = None,
+) -> Done:  # fmt: skip
+    """`confirm` hears what a first install on a host with other work changes for the
+    whole host, before anything changes, and says whether to go on."""
     options = options or Options()
     check_host(box, options.adopt)
+    facts = kept_rule(box, facts, options)
+    size = pool_size(pool_room(box, facts), options.pool_gib)
+    facts = replace(facts, pool_choice=size)
     found, old = report(pool_room(box, facts)), installed_version(box)
-    preflight(found, installed_here(box) or owned_pool(box), options.force)
+    existing = installed_here(box) or owned_pool(box)
+    preflight(found, existing, options.force)
     check_unfinished(box, release)
     if old and numbers(old) > numbers(release.version):
         raise Refused(
@@ -349,7 +433,16 @@ def install(
         return upgrade(box, release, facts, options=options)
     wall = rerun_wall(box, facts, options, release)
     config = saved_config(box)
-    pool = pool_for(config, found, options.resize)
+    pool = replace(pool_for(config, found, options.resize), dedicated=facts.dedicated)
+    if options.pool_gib:
+        limited = facts.quota_mount or bool(pool_made(facts))
+        print(f"Pool: {pool_description(pool, limited, found.pool)}.", flush=True)
+    if confirm and not (existing or facts.dedicated) and others(facts):
+        vm, block = isinstance(wall, VirtualMachine), guests(facts)
+        room = pool_room(box, facts)  # what an unfinished pool gives back is free
+        lines = listed(box, room, pool, vm, needed(box, facts, wall), block)
+        if not confirm(lines):
+            raise Refused("nothing is changed")
     packages(box, facts, wall)
     facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
     add_user(box)
@@ -357,7 +450,7 @@ def install(
     point_link(box, release.version)
     install_id = identity(box, options.adopt)
     owner_token(box)
-    reserve(box)
+    reserve(box, guests(facts))
     names = allowed_hosts(config)
     changed = lay_down(box, rendered(pool, wall, facts, names))
     if box.expose and options.expose and not names:
@@ -370,6 +463,7 @@ def install(
     url = f"https://{names[0]}" if names else None
     statement = said(wall, facts)["statement"]
     facts = replace(facts, runtime=saved_config(box).get("runtime", ""))
+    on_disk(box)
     return Done(install_id, statement, url, tuple(changed), facts)
 
 
@@ -384,19 +478,30 @@ def stop_hostboxd(box: Box) -> None:
     check_stopped(box, "the database is untouched")
 
 
+def checked(path: Path) -> str:
+    """Read and write, so that closing removes the WAL the backup's header names."""
+    with closing(sqlite3.connect(path)) as data:
+        return data.execute("PRAGMA integrity_check").fetchone()[0]
+
+
 def back_up(box: Box, database: Path, target: Path) -> None:
+    """The backup is checked as the disk holds it, before its name is published."""
     target.parent.mkdir(mode=0o700, exist_ok=True)
     names = (*SETTINGS, POOL_UNIT)
     files = {name: read(box, name) for name in names if box.at(name).exists()}
     write(box, f"{BACKUPS}/.{target.stem}.json", json.dumps(files), mode=0o600)
     fresh = spare(target)
-    with closing(sqlite3.connect(f"file:{database}?mode=rw", uri=True)) as old:
-        with closing(sqlite3.connect(fresh)) as copy:
-            old.backup(copy)
-            checked = copy.execute("PRAGMA integrity_check").fetchone()[0]
-    if checked != "ok":
-        raise Failed(f"the backup failed its integrity check: {checked}")
-    fresh.replace(target)
+    try:
+        with closing(sqlite3.connect(f"file:{database}?mode=rw", uri=True)) as old:
+            with closing(sqlite3.connect(fresh)) as copy:
+                old.backup(copy)
+        durable.sync(fresh)
+        if (found := checked(fresh)) != "ok":
+            raise Failed(f"the backup failed its integrity check: {found}")
+        os.rename(fresh, target)
+    finally:
+        fresh.unlink(missing_ok=True)
+    durable.sync(target.parent)
 
 
 def unfinished(box: Box) -> dict[str, str] | None:
@@ -429,7 +534,7 @@ def check_upgrade(
                 f"{name} is missing, and a rollback to {old} needs it back. Run "
                 f"hostbox host install --from the {old} release, then upgrade"
             )
-    preflight(report(facts), True, True)
+    preflight(report(kept_rule(box, facts, options)), True, True)
     return old, kept_wall(box, facts, release, options)
 
 
@@ -444,10 +549,8 @@ def named_templates(database: Path) -> set[tuple[str, str]]:
 
 
 def remove_template(box: Box, marker: Path) -> bool:
-    """The engine refuses to remove an image by id while it has two tags, or while
-    its holder uses it."""
+    """The engine refuses to remove an image by id while it has two tags."""
     version = marker.name
-    box.asks("docker", "rm", "--volumes", holder_name(marker.parent.name, version))
     box.asks("docker", "rmi", f"hostbox-template-{marker.parent.name}:{version}")
     if box.asks("docker", "image", "inspect", version):
         return box.asks("docker", "rmi", version)
@@ -476,6 +579,7 @@ def upgrade(
 ) -> Done:
     options = options or Options()
     old, wall = check_upgrade(box, release, facts, options)
+    facts = kept_rule(box, facts, options)
     facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
     resuming = unfinished(box) is not None
     home = unpack(box, release)
@@ -483,8 +587,10 @@ def upgrade(
         add_base(box, home, release, wall)
         if isinstance(wall, SharedKernel):
             take_latest(box, release)
-        reserve(box)
+        reserve(box, guests(facts))
         stop_hostboxd(box)
+        if isinstance(wall, SharedKernel):
+            unhold(box)  # for the prune below, or the old version should this fail
     except (Failed, OSError):
         # The old version still runs, or will: it lists a base by `latest` and removes
         # one by id, which the engine refuses while the base holds a second tag.
@@ -509,15 +615,18 @@ def upgrade(
     identity(box, options.adopt)
     point_link(box, release.version)
     config = saved_config(box)
-    pool = saved_pool(config["pool"], config["limits"])
+    pool = replace(
+        saved_pool(config["pool"], config["limits"]), dedicated=facts.dedicated
+    )
     changed = lay_down(box, rendered(pool, wall, facts, allowed_hosts(config)))
+    prune_templates(box, release, Release.at(box.at(OPT) / old / "release"))
     try:
         apply(box, changed, pool)
     except Failed as why:
         raise Failed(f"{why}. {FINISH}") from why
-    prune_templates(box, release, Release.at(box.at(OPT) / old / "release"))
     remove_homes(box, old, release.version)
     remove(box, UPGRADING)
+    on_disk(box)
     url = f"https://{names[0]}" if (names := allowed_hosts(config)) else None
     statement = said(wall, facts)["statement"]
     return Done(read(box, INSTALL_ID).strip(), statement, url, tuple(changed), facts)
@@ -545,21 +654,13 @@ def rollback(box: Box) -> str:
     if not backup.exists():
         raise Refused(f"no backup at {backup}")
     current = installed_version(box)
-    if saved_config(box).get("runtime") == "docker":
-        # A release that knows no holders cannot remove a version a holder uses.
-        unhold(box)
     files = json.loads(read(box, f"{BACKUPS}/.{previous}.json") or "{}")
-    fresh = spare(database)
-    try:
-        shutil.copy(backup, fresh)
-        stop_hostboxd(box)
-        if not moving:
-            write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
-        fresh.replace(database)
-    finally:
-        fresh.unlink(missing_ok=True)
-    for suffix in ("-wal", "-shm"):
-        remove(box, f"{DATABASE}{suffix}")
+    stop_hostboxd(box)
+    if saved_config(box).get("runtime") == "docker":
+        unhold(box)  # a release that knows no holders cannot remove a held version
+    if not moving:
+        write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
+    restore(box, backup, database)
     changed = lay_down(box, files) if files else unapplied(box)
     config = saved_config(box)
     try:
@@ -573,7 +674,20 @@ def rollback(box: Box) -> str:
     except Failed as why:
         raise Failed(f"{why}. {FINISH}") from why
     remove(box, UPGRADING)
+    on_disk(box)
     return previous
+
+
+def restore(box: Box, backup: Path, database: Path) -> None:
+    """The last connection to close folds the WAL in and removes it, so none is left
+    to pair with the backup. The copy is on disk before its name is."""
+    with suppress(sqlite3.Error), closing(sqlite3.connect(database)) as data:
+        data.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for suffix in ("-wal", "-shm"):
+        remove(box, f"{DATABASE}{suffix}")
+    durable.sync(database.parent)
+    with backup.open("rb") as found:
+        durable.publish(database, lambda copy: shutil.copyfileobj(found, copy))
 
 
 def take_latest(box: Box, release: Release) -> None:
@@ -695,22 +809,71 @@ def status(box: Box) -> dict | None:
     version, config = installed_version(box), saved_config(box)
     if version is None:
         return None
+    running = box.asks("systemctl", "is-active", "--quiet", "hostboxd")
     return {
         "version": version,
         "installId": read(box, INSTALL_ID).strip(),
         "runtime": config.get("runtime"),
         "pool": config.get("pool", {}),
-        "hostboxd": box.asks("systemctl", "is-active", "--quiet", "hostboxd"),
+        "hostboxd": running,
+        "why": "" if running else why_down(box.run, os.geteuid() == 0),
         "isolation": config.get("isolation", {}).get("statement", ""),
     }
 
 
-def saved_pool_line(box: Box) -> str:
-    config = saved_config(box)
+def disks_limited(config: dict) -> bool:
+    # A Firecracker disk is a fixed-size file; Docker limits one only on the disk pool.
+    return config.get("runtime") == "firecracker" or bool(config.get("disk_pool"))
+
+
+def saved_pool_line(box: Box, facts: HostFacts) -> str:
     try:
-        return pool_line(saved_pool(config["pool"], config["limits"]))
-    except KeyError:
+        config = saved_config(box)
+        fresh = report(pool_room(box, kept_rule(box, facts, Options()))).pool
+        return pool_description(
+            saved_pool(config["pool"], config["limits"]), disks_limited(config), fresh
+        )
+    except (KeyError, OSError):  # No install, or a config this user may not read.
         return "not in the config"
+
+
+def pool_memory(
+    box: Box, facts: HostFacts, held: Callable[[], int | None]
+) -> checks.PoolMemory | None:
+    """hostboxd is asked what machines hold only when the whole budget does not fit."""
+    try:
+        budget = saved_config(box)["pool"]["mem_budget_mib"]
+    except (KeyError, OSError):  # No install, or a config this user may not read.
+        return None
+    if facts.mem_total_mib is None or facts.mem_available_mib is None:
+        return None
+    facts = kept_rule(box, facts, Options())
+    whole = checks.fits_now(budget, None, facts)
+    if not whole.short_mib or facts.hostboxd:
+        return whole
+    return checks.fits_now(budget, held(), facts)
+
+
+def resize_notes(facts: HostFacts, fresh: Pool, reserved: int | None) -> list[str]:
+    """What a new budget counts, and what running machines reserve beyond it."""
+    used, notes = facts.guests_mib, []
+    if used is None:
+        notes.append(
+            "hostbox could not read what machines use now from "
+            f"/sys/fs/cgroup/{GUESTS}, so the new budget counts it as taken."
+        )
+    elif used:
+        notes.append(f"The new budget counts the {used} MiB machines use now.")
+    if reserved is None:
+        notes.append("hostboxd did not say what running machines reserve.")
+    elif reserved > fresh.mem_budget_mib:
+        notes.append(
+            f"Running machines reserve {reserved} MiB, more than the new "
+            f"{fresh.mem_budget_mib} MiB. They keep running, and no machine starts "
+            f"until they reserve less; past {fresh.slice_memory_max_mib} MiB between "
+            "them, the kernel ends processes in them."
+        )
+    return notes
 
 
 def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) -> bool:
@@ -719,6 +882,7 @@ def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) 
     if not config:
         raise Refused("hostbox is not installed here; run the installer first")
     old = saved_pool(config["pool"], config["limits"])
+    facts = kept_rule(box, facts, Options())
     found = report(pool_room(box, facts))
     fresh = pool_for(config, found, True)
     if not confirmed(old, fresh):

@@ -10,7 +10,7 @@ from time import monotonic
 from urllib.parse import quote
 
 from hostbox.client import jobs
-from hostbox.client.client import Client, HostboxError, made_here
+from hostbox.client.client import UP, Client, HostboxError, made_here
 from hostbox.client.wake import woken
 
 TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict, "array": list}
@@ -1072,6 +1072,8 @@ def next_step(tool: str, error: dict, tools: Collection[str]) -> str:
     code = error["code"]
     if code == "not_found":
         steps = not_found(error["message"])
+    elif code == "host_unavailable" and UP in error["message"]:
+        steps = TELL.format(said="hostbox up starts the host")
     elif code in BY_RETRYABLE:
         steps = BY_RETRYABLE[code][bool(error["retryable"])]
     elif code == "unsupported_on_runtime":

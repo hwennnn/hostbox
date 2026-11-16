@@ -39,7 +39,7 @@ def outside(said):
     return json.dumps({k: v for k, v in said.items() if k != "guestOutput"})
 
 
-def test_what_a_runtime_says_reaches_an_agent_nowhere_but_the_log(
+def test_start_diagnostics_are_the_only_runtime_words_in_errors(
     host, monkeypatch, caplog
 ):
     client, runtime = host
@@ -55,12 +55,13 @@ def test_what_a_runtime_says_reaches_an_agent_nowhere_but_the_log(
     assert answers[0]["code"] == "start_failed"
     machine = told(client, "get_machine", machine="t")
     assert machine["lastError"]["code"] == "start_failed"
-    answers += [machine, told(client, "list_operations", machine="t")]
+    assert answers[0]["message"] == machine["lastError"]["message"] == MARK
+    assert MARK in outside(told(client, "list_operations", machine="t"))
     monkeypatch.undo()
     told(client, "start_machine", machine="t")
 
     runtime.faults.unavailable = MARK
-    answers += [
+    answers = [
         told(client, "exec", machine="t", cmd="true"),
         told(client, "read_file", machine="t", path="/data/home/x"),
         told(client, "reap_now"),

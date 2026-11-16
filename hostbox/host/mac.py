@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from hostbox.host import opt
 from hostbox.host.box import Failed
 from hostbox.host.plan import Refused
 from hostbox.host.probe import PORT
-from hostbox.runtime.uid_claims import UID_END, UID_FLOOR
+from hostbox.runtime.uid_claims import configured
 
 NAME = "hostbox"
 GIB = 2**30
@@ -32,12 +33,13 @@ IMAGE = {
     "arch": "aarch64",
     "digest": "sha256:1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55",
 }
+FIRST, END = configured({}).first, configured({}).last + 1
 MOVE = f"""#!/bin/sh
 set -eu
 for file in /etc/subuid /etc/subgid; do
   [ -f "$file" ] || continue
   awk -F: -v OFS=: -v user='{{{{.User}}}}' \\
-    '$1 == user && $2 < {UID_END} && $2 + $3 > {UID_FLOOR} {{ $2 = {UID_END} }} 1' \\
+    '$1 == user && $2 < {END} && $2 + $3 > {FIRST} {{ $2 = {END} }} 1' \\
     "$file" > "$file.hostbox"
   cat "$file.hostbox" > "$file"
   rm "$file.hostbox"
@@ -171,12 +173,34 @@ def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> Non
         said = step(check, run, (*SHELL, "sudo", "sha256sum", kept))
         if said.split()[:1] != [digest]:
             raise Failed(f"{check} failed: the copy is not {digest}. {LEFT}")
-        steps = zip(HANDOVER, handover(work, kept, digest, flags), strict=True)
+        own = handover(work, kept, digest, ("--dedicated", *flags))
+        steps = zip(HANDOVER, own, strict=True)
         for name, argv in steps:
-            step(name, run, (*SHELL, "sudo", *argv))
+            said = step(name, run, (*SHELL, "sudo", *argv))
+            if name == HANDOVER[-1]:
+                for line in said.splitlines():
+                    if line.startswith(("Self-test passed:", "Self-test skipped:")):
+                        print(line)
     finally:
         with suppress(Failed):
             run((*SHELL, "sudo", "rm", "-rf", work, f"{GUEST}{tarball.name}"))
+
+
+def lima_1(said: str) -> bool:
+    return tuple(map(int, re.findall(r"\d+", said)[:1])) >= (1,)
+
+
+def limactl(run: Run) -> str:
+    """No limactl 1.0 or newer on PATH: the Lima this release pins."""
+    print("hostbox: finding limactl ...", file=sys.stderr)
+    with suppress(Failed):
+        if lima_1(said := run(("limactl", "--version"))):
+            return said
+    step(f"fetching Lima {opt.VERSION}", lambda _: opt.fetch(run), (), NOTHING)
+    said = step("running the Lima it fetched", run, ("limactl", "--version"), NOTHING)
+    if not lima_1(said):
+        raise Refused(f"hostbox needs Lima 1.0 or newer, and found {said.strip()}")
+    return said
 
 
 def make(
@@ -184,9 +208,7 @@ def make(
     taken: Callable[[], str | None], ready: Callable[[], None],
     flags: Sequence[str] = (),
 ) -> dict:  # fmt: skip
-    said = step("finding limactl", run, ("limactl", "--version"), NOTHING)
-    if tuple(map(int, re.findall(r"\d+", said)[:1])) < (1,):
-        raise Refused(f"hostbox needs Lima 1.0 or newer, and found {said.strip()}")
+    limactl(run)
     there = found(run)
     if (there is None or ours(there)["status"] != "Running") and (who := taken()):
         raise Refused(

@@ -3,7 +3,8 @@
 # SHA256SUMS, and an install.sh that pins it. Run it on the target's arch.
 # HOSTBOX_KERNEL and HOSTBOX_AGENT, naming the guest kernel and hostbox-agent, add
 # Firecracker: the pinned firecracker and jailer, the kernel, and base.ext4.
-# --clients adds the Mac client tarballs: uv, Python, and the wheels.
+# --clients adds the Mac client tarballs: Python and the wheels, which install.sh puts in
+# a venv with Python's own pip.
 set -eu
 
 uv_version=0.11.33
@@ -86,13 +87,11 @@ clients=
 [ "${1:-}" != --clients ] || clients="arm64 amd64"
 for client in $clients; do
     case $client in
-        arm64) machine=aarch64 wheel_arch=arm64 sha256=d75e3d2bfc203d17388edaabd3aa37958edbcbfc36219e3ee0d31bb080b4baa2 ;;
-        amd64) machine=x86_64 wheel_arch=x86_64 sha256=f1b919f740bd6be1d014ff58c4271b0779a32198adfb19ad9c5d1c4d9b2b4301 ;;
+        arm64) machine=aarch64 wheel_arch=arm64 ;;
+        amd64) machine=x86_64 wheel_arch=x86_64 ;;
     esac
     folder=hostbox-$version-client-darwin-$client
     mkdir -p "$out/$folder/wheels"
-    fetch_uv "$machine-apple-darwin" "$sha256" "$out/download/$client"
-    cp "$out/download/$client/uv" "$out/$folder/uv"
     "$uv" python install --quiet --no-bin --install-dir "$out/python" "cpython-3.13-macos-$machine-none"
     mv "$(find "$out/python" -mindepth 1 -maxdepth 1 -type d -name "cpython-3.13*-macos-$machine-none" | head -n 1)" \
         "$out/$folder/python"

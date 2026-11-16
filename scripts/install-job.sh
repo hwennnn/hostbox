@@ -16,7 +16,7 @@ installer=out/release/install.sh
 
 start=$(now)
 # shellcheck disable=SC2024
-sudo sh "$installer" --from "$tarball" >install.log 2>&1 || {
+sudo sh "$installer" --from "$tarball" --yes >install.log 2>&1 || {
     cat install.log
     fail "the installer failed"
 }

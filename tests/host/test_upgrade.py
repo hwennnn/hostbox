@@ -21,10 +21,11 @@ from hostbox.host.install import Options
 from hostbox.host.own import HOST_SIGNERS, SETTINGS
 from hostbox.host.plan import Refused
 from hostbox.host.release import sha256
-from hostbox.host.uids import ROW
 from hostbox.host.units import MARK
 from hostbox.lock import hold
 from hostbox.store.store import SCHEMA_VERSION, Store
+
+ROW = "hostbox:200000:10000000"
 
 NEW_SCHEMA = SCHEMA_VERSION + 1
 GOOD = {SCHEMA_VERSION: ("CREATE TABLE added (a INTEGER)",)}
@@ -289,27 +290,14 @@ def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
         rows_in = (("base", "named1111111", "stopped"), ("base", "gone", "deleted"))
         database.executemany("INSERT INTO machines VALUES (?, ?, ?)", rows_in)
         database.execute("INSERT INTO snapshots VALUES ('base', 'snapped22222')")
+    machine.containers |= {"hostbox-hold-base-orphan333333", "hostbox-hold-base-x"}
     host.upgrade(box, newer, FACTS)
     assert sorted(path.name for path in templates.iterdir()) == [
         "aaaaaaaaaaaa", "bbbbbbbbbbbb", "named1111111", "snapped22222",
     ]  # fmt: skip
     assert ("docker", "rmi", "orphan333333") in machine.calls
     assert ("docker", "rmi", "named1111111") not in machine.calls
-    released = machine.calls.index(
-        ("docker", "rm", "--volumes", "hostbox-hold-base-orphan333333")
-    )
-    assert released < machine.calls.index(("docker", "rmi", "orphan333333"))
-    assert "hostbox-hold-base-named1111111" in machine.containers
-
-
-def test_an_upgrade_gives_each_version_it_keeps_a_holder(
-    box, machine, installed, newer
-):
-    machine.containers.clear()
-    host.upgrade(box, newer, FACTS)
-    assert {"hostbox-hold-base-aaaaaaaaaaaa", "hostbox-hold-base-bbbbbbbbbbbb"} <= (
-        machine.containers
-    )
+    assert machine.containers == set()
 
 
 def test_each_template_version_keeps_a_tag_of_its_own_across_the_upgrade(
@@ -368,7 +356,7 @@ def remove_template_before_holders(box, marker):
 
 
 def test_a_rollback_leaves_no_holder_to_a_release_that_knows_none(
-    box, machine, installed, newer
+    box, machine, installed, release, newer
 ):
     host.upgrade(box, newer, FACTS)
     machine.containers.add("hostbox-hold-shop-cccccccccccc")
@@ -377,7 +365,22 @@ def test_a_rollback_leaves_no_holder_to_a_release_that_knows_none(
     assert machine.containers == set()
     said = [" ".join(call) for call in machine.calls]
     removed = next(i for i, call in enumerate(said) if call.startswith("docker rm "))
-    assert removed < said.index("systemctl stop hostboxd")
+    stopped = said.index("systemctl stop hostboxd")  # hostboxd makes them
+    assert stopped < removed < said.index("systemctl enable --now hostboxd")
+    marker = machine.root / "var/lib/hostbox/templates/base/aaaaaaaaaaaa"
+    assert remove_template_before_holders(box, marker)
+    # A rerun with only `latest` left needs no version tag: hostboxd makes holders.
+    host.install(box, release, replace(FACTS, install_id="x", port_holder="hostboxd"))
+    assert not any(call[:2] == ("docker", "create") for call in machine.calls)
+
+
+def test_a_failed_upgrade_leaves_no_holder_to_the_release_that_still_runs(
+    box, machine, installed, newer
+):
+    machine.containers |= {"hostbox-hold-base-aaaaaaaaaaaa", "hostbox-hold-shop-c"}
+    with pytest.raises(Failed, match="0.1.0 still runs"):
+        host.upgrade(box, newer, FACTS, NEW_SCHEMA, BAD)
+    assert machine.containers == set()
     marker = machine.root / "var/lib/hostbox/templates/base/aaaaaaaaaaaa"
     assert remove_template_before_holders(box, marker)
 
@@ -523,6 +526,7 @@ def test_rollback_restores_the_backup(box, machine, installed, newer):
 
 
 SERVICE_FILE = "etc/systemd/system/hostboxd.service"
+PREVENT = "RestartPreventExitStatus=78\n"
 BACKUP = "var/lib/hostbox/backup/0.1.0.sqlite3"
 TABLES = "SELECT name, sql FROM sqlite_master ORDER BY name"
 
@@ -636,6 +640,31 @@ def test_rollback_of_an_interrupted_upgrade_writes_the_old_unit(
     back_on_the_old_unit(box, machine, shipped)
 
 
+def test_rerun_upgrade_and_rollback_each_write_their_own_versions_unit(
+    box, machine, release, newer, monkeypatch
+):
+    render, service = host.render_units, "/" + SERVICE_FILE
+
+    def before(*args, **kwargs):
+        files = render(*args, **kwargs)
+        return files | {service: files[service].replace(PREVENT, "")}
+
+    unit = machine.root / SERVICE_FILE
+    monkeypatch.setattr("hostbox.host.install.render_units", before)
+    host.install(box, release, FACTS)
+    shipped = unit.read_text()
+    assert PREVENT not in shipped
+    monkeypatch.setattr("hostbox.host.install.render_units", render)
+    host.install(box, release, FACTS)
+    assert PREVENT in unit.read_text()
+    monkeypatch.setattr("hostbox.host.install.render_units", before)
+    host.install(box, release, FACTS)
+    monkeypatch.setattr("hostbox.host.install.render_units", render)
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert PREVENT in unit.read_text()
+    back_on_the_old_unit(box, machine, shipped)
+
+
 SAVED = "var/lib/hostbox/backup/.0.1.0.json"
 
 
@@ -734,17 +763,21 @@ ROLLBACK_STEPS = ("systemctl stop", "systemctl daemon-reload", "systemctl set-pr
 def test_a_rollback_interrupted_in_a_write_resumes(
     box, machine, upgraded, monkeypatch, n, landed
 ):
-    real, count = Path.replace, iter(range(n - 1, -1, -1))
+    count = iter(range(n - 1, -1, -1))
 
-    def replacing(path, target):
-        if next(count) != 0:
-            return real(path, target)
-        if landed:
-            real(path, target)
-        raise Interrupted(path)
+    def renaming(real):
+        def replacing(path, target):
+            if next(count) != 0:
+                return real(path, target)
+            if landed:
+                real(path, target)
+            raise Interrupted(path)
+
+        return replacing
 
     with monkeypatch.context() as patch, pytest.raises(Interrupted):
-        patch.setattr(Path, "replace", replacing)
+        patch.setattr(os, "replace", renaming(os.replace))
+        patch.setattr(os, "rename", renaming(os.rename))
         host.rollback(box)
     no_copy_left(machine)
     rolled_back(box, machine, upgraded, by_the_link(box))

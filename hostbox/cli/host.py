@@ -1,25 +1,30 @@
+import io
 import os
 import socket
 import subprocess
 import sys
 import tarfile
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, suppress
+from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from typing import TextIO
+from uuid import uuid4
 
 from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
 from hostbox.client.client import Client, HostboxError
 from hostbox.host import install as host
+from hostbox.host import self_test as proof
 from hostbox.host.box import Box, Failed, read, strict
-from hostbox.host.checks import Report, Verdict, report
+from hostbox.host.checks import Report, Verdict, report, short_line
 from hostbox.host.install import TOKEN, Options
 from hostbox.host.own import HOST_SIGNERS
-from hostbox.host.plan import Pool, Refused, pool_line
+from hostbox.host.plan import Pool, Refused, pool_description, saved_pool
 from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
 from hostbox.host.signed import kept, verify
@@ -65,15 +70,98 @@ def owner(box: Box) -> Client:
     return Client(URL, read(box, TOKEN))
 
 
-def self_test(client: Client) -> None:
-    machine = client.settle(client.create({"templateId": "base"}))
+def held(box: Box) -> int | None:
+    """What running machines reserve of the pool's memory, or None with no answer."""
     try:
-        answer = client.exec(machine["id"], SELF_TEST)
+        with closing(owner(box)) as client:
+            pool = client.request("GET", "/v1/pool", budget=0, timeout=5)
+            return pool["slots"]["memReservedMiB"]
+    except (HostboxError, OSError, KeyError, TypeError):
+        return None
+
+
+def accepted(client: Client, existing: bool) -> dict | None:
+    """hostboxd judges its own pool: with failFast a create that gets no slot now
+    makes nothing. A refusal while nothing holds a slot is not a full pool."""
+    body = {
+        "templateId": "base", "persistentDiskGiB": 1, "failFast": True,
+        "name": f"hostbox-self-test-{uuid4().hex}", "deleteAfterSeconds": 300,
+    }  # fmt: skip
+    deadline = monotonic() + READY_SECONDS
+    while True:
+        try:
+            return client.create(body)
+        except HostboxError as why:
+            if why.code not in ("quota_exceeded", "no_capacity"):
+                raise
+            slots, late = client.pool()["slots"], monotonic() >= deadline
+            disk = why.code == "quota_exceeded"
+            if disk or slots["held"]:
+                if not existing:
+                    room = "1 GiB of disk budget" if disk else "one slot"
+                    raise Failed(
+                        "the self-test needs capacity; the install is in place; "
+                        f"free {room}, then run the same install command again"
+                    ) from why
+                held = f"{slots['held']} of {slots['maxInstances']} slots are held"
+                room = "" if disk else f": {held}"
+                print(f"Self-test skipped: {why.message}{room}")
+                return None
+            if late and existing and client.operations(state="running"):
+                print(f"Self-test skipped: {why.message}: work ahead is being made")
+                return None
+            if late:
+                said = "the self-test got no slot though nothing holds one"
+                raise Failed(f"{said}; try journalctl -u hostboxd") from why
+            sleep(1)
+
+
+def self_test(client: Client, *, existing: bool = False) -> bool:
+    made = accepted(client, existing)
+    if made is None:
+        return False
+    machine_id = made["machineId"]
+    try:
+        machine = client.settle(made, seconds=READY_SECONDS)
+        if machine["state"] != "running" or "machineId" in machine:
+            raise Failed(
+                "the self-test machine did not start; try journalctl -u hostboxd"
+            )
+        answer = client.exec(machine_id, SELF_TEST)
+        if answer.get("exitCode") != 0 or answer.get("timedOut"):
+            raise Failed(f"the self-test failed: {answer}")
     finally:
-        client.settle(client.delete(machine["id"], confirm=machine["id"]))
-    if answer.get("exitCode") != 0:
-        raise Failed(f"the self-test failed: {answer}")
+        failure = f"{sys.exception()}; " if sys.exception() else ""
+        try:
+            deleted = client.settle(
+                client.delete(machine_id, confirm=machine_id), seconds=READY_SECONDS
+            )
+        except HostboxError as why:
+            raise Failed(
+                f"{failure}self-test cleanup failed: {why}; "
+                f"run hostbox rm --yes {machine_id}"
+            ) from why
+        if deleted["state"] != "deleted":
+            raise Failed(
+                f"{failure}self-test cleanup did not finish; "
+                f"run hostbox rm --yes {machine_id}"
+            )
     print(f"Self-test passed: a new machine ran {SELF_TEST['cmd']}, and is deleted.")
+    return True
+
+
+def may_skip(box: Box) -> bool:
+    """Whether this host has run a command in a guest: a version here passed, or
+    the store holds an exec that ended well. A guest that only runs proves less."""
+    passed = any(proof.passed(box, home.name) for home in host.homes(box))
+    return passed or proof.ran_guest(box)
+
+
+def tested(box: Box, version: str, existing: bool) -> None:
+    before = proof.result(box, version)
+    proof.save(box, version, b"pending\n")
+    passed = self_test(owner(box), existing=existing)
+    proof.save(box, version, b"passed\n" if passed else before)
 
 
 @contextmanager
@@ -107,21 +195,59 @@ def noted(found: Report) -> None:
             print(f"{finding.check}: {finding.said}")
 
 
+def tty(path: str = "/dev/tty") -> TextIO | None:
+    """A terminal cannot seek, so it is two streams, one to read and one to write."""
+    with suppress(OSError):
+        pair = io.BufferedRWPair(io.FileIO(path), io.FileIO(path, "w"))
+        return io.TextIOWrapper(pair, write_through=True)
+
+
+def agreed(yes: bool, terminal: Callable[[], TextIO | None] = tty):
+    """The installer is often piped into sh, so it asks on the terminal, not stdin."""
+
+    def confirm(lines: list[str]) -> bool:
+        print("\n".join(lines), flush=True)
+        if yes or (answers := terminal()) is None:
+            if not yes:
+                said = "no terminal to ask on: run it again with --yes to go on"
+                print(f"hostbox: {said}", file=sys.stderr)
+            return yes
+        with closing(answers):
+            print("Continue? [y/N] ", end="", file=answers, flush=True)
+            return answers.readline().strip().lower() in ("y", "yes")
+
+    return confirm
+
+
 def install(_: None, args) -> int:
     box, facts = target(), probe()
     options = Options(
         force=args.force, adopt=args.adopt, resize=args.resize,
         expose=args.expose, require_vm=args.require_vm, runtime=args.runtime,
+        dedicated=args.dedicated, pool_gib=args.pool_gib,
     )  # fmt: skip
     try:
+        previous = host.installed_version(box)
         with checked(box, args.source, args.sha256) as (folder, _, _):
-            done = host.install(box, Release.at(folder), facts, options)
-        if done.changed:
-            self_test(owner(box))
+            existing = may_skip(box)
+            release = Release.at(folder)
+            done = host.install(box, release, facts, options, agreed(args.yes))
+        if (
+            done.changed
+            or previous != release.version
+            or not proof.passed(box, release.version)
+        ):
+            tested(box, release.version, existing)
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
     noted(report(done.facts))
+    print(f"Pool: {host.saved_pool_line(box, done.facts)}.")
+    if args.resize:
+        config = host.saved_config(box)
+        pool = saved_pool(config["pool"], config["limits"])
+        for note in host.resize_notes(done.facts, pool, held(box)):
+            print(note)
     print(done.statement)
     user = os.environ.get("SUDO_USER", "root")
 
@@ -149,11 +275,16 @@ def upgrade(_: None, args) -> int:
                 given = ("--from", tarball, "--sha256", digest)
                 fresh = (home / "bin/hostbox", "host", "upgrade", *given)
                 return subprocess.call(fresh)
+            existing = may_skip(box)
             done = host.upgrade(box, release, facts)
+        tested(box, release.version, existing)
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
-    print(f"Upgraded to {release.version}.\n{done.statement}")
+    print(
+        f"Upgraded to {release.version}.\n"
+        f"Pool: {host.saved_pool_line(box, done.facts)}.\n{done.statement}"
+    )
     return 0
 
 
@@ -196,7 +327,13 @@ def size_of(folder: Path) -> int:
 
 def resize(_: None, args) -> int:
     def confirmed(old: Pool, fresh: Pool) -> bool:
-        print(f"Now: {pool_line(old)}.\nNew: {pool_line(fresh)}.")
+        limited = host.disks_limited(host.saved_config(box))
+        print(
+            f"Now: {pool_description(old, limited, fresh)}.\n"
+            f"New: {pool_description(fresh, limited)}."
+        )
+        for note in host.resize_notes(facts, fresh, held(box)):
+            print(note)
         if args.yes:
             return True
         if not sys.stdin.isatty():
@@ -206,7 +343,8 @@ def resize(_: None, args) -> int:
 
     try:
         as_root()
-        return 0 if host.resize(target(), probe(), confirmed) else 1
+        box, facts = target(), probe()
+        return 0 if host.resize(box, facts, confirmed) else 1
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
@@ -218,11 +356,16 @@ def status(_: None, args) -> int:
     if found is None:
         print("hostbox is not installed here.", file=sys.stderr)
         return 1
+    facts = probe()
+    now = host.pool_memory(box, facts, lambda: held(box))
+    found["poolMemory"] = asdict(now) if now else None
+    short = f"Memory: {short_line(now)}.\n" if now and now.short_mib else ""
     said = (
         f"hostbox {found['version']}, install {found['installId']}, "
         f"runtime {found['runtime']}, "
         f"hostboxd {'running' if found['hostboxd'] else 'not running'}.\n"
-        f"Pool: {host.saved_pool_line(box)}.\n{found['isolation']}"
+        + (f"{found['why']}\n" if found["why"] else "")
+        + f"Pool: {host.saved_pool_line(box, facts)}.\n{short}{found['isolation']}"
     )
     show(args, found, said)
     return 0

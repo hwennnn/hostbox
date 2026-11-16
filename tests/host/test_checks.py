@@ -8,8 +8,8 @@ from hostbox.cli.doctor import text
 from hostbox.cli.host import noted
 from hostbox.host.checks import Verdict, report
 from hostbox.host.plan import VmCheck
-from hostbox.host.probe import HOSTBOXD, HostFacts
-from hostbox.host.uids import ROW
+from hostbox.host.probe import HOSTBOXD, HostFacts, probe
+from hostbox.runtime.uid_claims import configured
 
 HOSTS = (Path(__file__).parents[2] / "docs/spec/hosts.md").read_text()
 READY = HostFacts(
@@ -19,8 +19,9 @@ READY = HostFacts(
     cgroup_controllers=frozenset({"memory", "pids", "cpu", "io", "cpuset"}),
     distribution="ubuntu 24.04", docker_version="29.9.2", tailscale_running=True,
     port_holder="", install_id="", metadata_reachable=False, containers=(),
-    memory_users=(), docker_denied=False, quota_mount=True,
+    memory_users=(), docker_denied=False, quota_mount=True, guest_uids=configured({}),
 )  # fmt: skip
+ROW = "hostbox:200000:10000000"
 
 
 def row(facts, check):
@@ -45,7 +46,7 @@ def test_a_ready_host_has_nothing_to_say():
     found = report(READY)
     assert {f.verdict for f in found.findings} == {Verdict.OK}
     assert found.ready
-    assert found.pool.max_instances == 22
+    assert found.pool.max_instances == 23
 
 
 @pytest.mark.parametrize(
@@ -206,7 +207,7 @@ def test_the_disk_check_stops_where_the_self_test_would_fail():
     assert row(replace(READY, disk_free_gib=17), "Disk").verdict is Verdict.STOP
     enough = report(replace(READY, disk_free_gib=18))
     assert enough.ready and enough.pool.disk_budget_gib == 5
-    assert enough.pool.max_instances == 1
+    assert enough.pool.max_instances == 23
 
 
 def test_the_pool_shows_on_a_host_that_only_lacks_root():
@@ -283,10 +284,10 @@ def test_what_stays_outside_the_guest_range_stops_nothing(rows):
     assert row(facts, "Guest uids").verdict is Verdict.OK
 
 
-def test_the_row_for_this_range_is_the_only_one_hostbox_owns():
+def test_no_row_of_hostbox_holds_its_block_against_it():
     assert row(replace(READY, subuid=f"{ROW}\n"), "Guest uids").verdict is Verdict.OK
-    wrong = row(replace(READY, subuid="hostbox:200000:65536\n"), "Guest uids")
-    assert wrong.verdict is Verdict.STOP
+    older = row(replace(READY, subuid="hostbox:200000:65536\n"), "Guest uids")
+    assert older.verdict is Verdict.OK
 
 
 def test_doctor_says_whether_the_range_is_free_or_reserved():
@@ -353,3 +354,50 @@ def test_doctor_on_a_firecracker_install_there_does_not_say_shared_kernel():
         report(replace(installed, runtime="docker")).isolation["boundary"]
         == "shared_kernel"
     )
+
+
+def test_a_dedicated_host_is_sized_from_its_whole_free_disk():
+    facts = replace(READY, disk_free_gib=25, dedicated=True)
+    assert report(facts).pool.disk_budget_gib == 15
+    assert report(replace(facts, dedicated=False)).pool.disk_budget_gib == 9
+
+
+@pytest.mark.parametrize("dedicated", [False, True])
+def test_hostboxs_pool_gives_back_its_budget_under_either_rule(dedicated):
+    facts = replace(READY, pool_gib=19, disk_free_gib=19, dedicated=dedicated)
+    assert report(facts).pool.disk_budget_gib == 16
+
+
+TABLE = 'table inet hostbox {\n\tchain input {\n\t\tiifname "hostbox-*" drop\n\t}\n}\n'
+WALLED = replace(READY, install_id="i_1", firewall_wanted=TABLE)
+
+
+@pytest.mark.parametrize(
+    ("facts", "verdict", "words"),
+    [
+        (READY, Verdict.OK, "the installer loads it"),
+        (replace(WALLED, firewall=TABLE), Verdict.OK, "as /etc/hostbox/firewall.nft"),
+        (WALLED, Verdict.WARN, "is not loaded"),
+        (replace(WALLED, firewall=TABLE.replace("drop", "accept")), Verdict.WARN,
+         "differs from /etc/hostbox/firewall.nft"),
+        (replace(WALLED, uid="1000"), Verdict.WARN, "could not check"),
+    ],
+)  # fmt: skip
+def test_the_firewall_row_compares_the_table_with_the_installed_file(
+    facts, verdict, words
+):
+    found = row(facts, "Firewall")
+    assert (found.verdict, words in found.said) == (verdict, True), found.said
+    assert report(replace(facts, uid="0")).ready
+
+
+def test_the_probe_lists_the_table_and_the_installed_file_apart(tmp_path):
+    (tmp_path / "etc/hostbox").mkdir(parents=True)
+    (tmp_path / "etc/hostbox/install_id").write_text("i_1")
+    scratch = (
+        "unshare --net sh -c nft -f \"$0\" && nft list table inet hostbox "
+        f"{tmp_path}/etc/hostbox/firewall.nft"
+    )
+    said = {"id -u": "0\n", "nft list table inet hostbox": TABLE, scratch: TABLE}
+    found = probe(tmp_path, lambda argv: said.get(" ".join(argv), ""))
+    assert (found.firewall, found.firewall_wanted) == (TABLE, TABLE)

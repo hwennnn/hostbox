@@ -130,6 +130,17 @@ async def test_each_vmm_runs_jailed_under_its_own_uid_netns_and_cgroup(
 
 
 @contract
+async def test_the_vmm_and_not_hostboxd_dies_first_when_the_host_is_out_of_memory(
+    firecracker_runtimes,
+):
+    runtime, own = firecracker_runtimes(), Path("/proc/self/oom_score_adj")
+    before = own.read_text()
+    await launch(runtime)
+    assert Path(f"/proc/{vmm_pid(runtime)}/oom_score_adj").read_text() == "500\n"
+    assert own.read_text() == before
+
+
+@contract
 async def test_destroy_leaves_no_process_network_cgroup_or_jail(firecracker_runtimes):
     runtime = firecracker_runtimes()
     await launch(runtime)

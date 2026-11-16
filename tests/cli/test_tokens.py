@@ -6,7 +6,7 @@ import stat
 import httpx
 import pytest
 
-from hostbox.cli.tokens import create, paste
+from hostbox.cli.tokens import create, paste, rotate_owner
 from hostbox.client.client import Client, HostboxError
 
 VALUE = re.compile(r"hba_[A-Za-z0-9_-]{43}")
@@ -71,6 +71,15 @@ def test_rotate_owner_leaves_agent_tokens_working(hostbox):
     assert hostbox("ls").returncode == 0
     assert hostbox("ls", HOSTBOX_TOKEN=value).returncode == 0
     assert hostbox("token", "ls", HOSTBOX_TOKEN=value).returncode == 3
+
+
+def test_rotate_owner_syncs_the_token_before_and_after_its_rename(
+    tmp_path, monkeypatch, synced
+):
+    monkeypatch.setenv("HOSTBOX_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "token").write_text("hbo_old")
+    rotate_owner(None, argparse.Namespace(host=None, json=True))
+    assert synced == ["fsync file", "rename", "fsync folder"]
 
 
 def test_a_code_made_before_rotate_owner_does_not_pair_after_it(hostbox):

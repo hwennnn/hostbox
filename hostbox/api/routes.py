@@ -154,6 +154,8 @@ def act(
             if state.converger.draining:
                 said = "hostboxd is draining; it starts nothing until the drain ends"
                 raise ApiError(Http.HOST_UNAVAILABLE, said, True)
+            if why := state.converger.unwalled():
+                raise ApiError(Http.HOST_UNAVAILABLE, why, True, retry_after=2)
             refuse_no_room(state, tx, row, operation, fail_fast)
         if kind is Kind.CREATE:
             tx.insert_machine(row)
@@ -368,10 +370,13 @@ def labels(request: Request) -> list[tuple[str, str]]:
     return [(key, value) for key, _, value in pairs]
 
 
-async def healthz(_: Request) -> Response:
-    return JSONResponse(
-        {"service": "hostboxd", "status": "ok", "version": version("hostbox")}
-    )
+async def healthz(request: Request) -> Response:
+    looked = request.app.state.reconciler.first_look.is_set()
+    status = "ok" if looked else "starting"
+    said = {"service": "hostboxd", "status": status, "version": version("hostbox")}
+    if down := request.app.state.converger.unwalled():
+        said |= {"status": "degraded", "reason": down}
+    return JSONResponse(said)
 
 
 async def get_host(request: Request) -> Response:

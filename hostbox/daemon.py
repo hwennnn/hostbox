@@ -5,6 +5,7 @@ import secrets
 import socket
 import sys
 import tomllib
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,16 +19,19 @@ from hostbox.dirs import INSTALL, dirs
 from hostbox.domain import types as t
 from hostbox.domain.capabilities import Capabilities
 from hostbox.engine.converger import network
+from hostbox.engine.firewall import Firewall
 from hostbox.host.own import TOKEN_FORM
 from hostbox.host.plan import SharedKernel, VirtualMachine, isolation
 from hostbox.host.probe import PORT, command, in_apple_vm
+from hostbox.host.units import FIREWALL_PATH, REFUSED
 from hostbox.lock import claim, hold, holder
 from hostbox.mcp.server import remote
 from hostbox.runtime.base import ProxyOnly, Runtime, RuntimeUnavailable
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker import DockerRuntime
 from hostbox.runtime.fake import FakeRuntime
-from hostbox.runtime.firecracker import FirecrackerRuntime
+from hostbox.runtime.firecracker import FirecrackerRuntime, disks_of
+from hostbox.runtime.uid_claims import configured
 from hostbox.store.store import Store
 
 ADDRESS = "127.0.0.1"
@@ -41,10 +45,19 @@ FAKE_TEMPLATE = t.Template(
     id="base", version="fake", digest="sha256:fake", desktop=False, min_mem_mib=256
 )
 FAKE_DESKTOP = replace(FAKE_TEMPLATE, id="desktop", desktop=True, min_mem_mib=2048)
+NOT_YET = 1
 
 
 class CannotStart(Exception):
-    pass
+    """What only the owner can put right: systemd does not start hostboxd again."""
+
+    code = REFUSED
+
+
+class NotYet(CannotStart):
+    """What can come right by itself, so systemd starts hostboxd again."""
+
+    code = NOT_YET
 
 
 def listen(address: str, port: int) -> socket.socket:
@@ -63,14 +76,63 @@ def owner_token(path: Path) -> str:
         made = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(made, "w") as file:
             file.write(f"hbo_{secrets.token_urlsafe(32)}")
-    token = path.read_text()
+    token = path.read_text(errors="replace")
     if not re.fullmatch(TOKEN_FORM, token):
-        raise CannotStart(f"{path} is not a hostbox token")
+        sudo = "sudo " if path.parent == INSTALL.config else ""
+        mend = f"{sudo}hostbox token rotate-owner writes a new one"
+        raise CannotStart(f"{path} is not a hostbox token: {mend}")
     return token
+
+
+def read_config(path: Path) -> dict:
+    """The installer always writes the config and its runtime, so an install's config
+    missing or without one is no reason to guess, and run machines on another."""
+    install = path.parent == INSTALL.config
+    then = "sudo hostbox host install --from RELEASE" if install else "hostbox up"
+    if not path.exists() and install:
+        raise CannotStart(f"{path} is missing: run {then}, which writes it again")
+    if not path.exists():
+        return {}
+    try:
+        config = tomllib.loads(path.read_text(errors="replace"))
+        if "runtime" in config or path.parent != INSTALL.config:
+            return config
+        why = "it names no runtime"
+    except tomllib.TOMLDecodeError as error:
+        why = str(error)
+    raise CannotStart(f"{path} cannot be read ({why}): move it away and run {then}")
 
 
 def runtime_kind(asked: str | None, config: dict) -> str:
     return asked or config.get("runtime", "docker")
+
+
+def machines(count: int) -> str:
+    return f"{count} machine{'s' * (count != 1)}"
+
+
+def made_by(kind: str, data: Path, how: str) -> None:
+    """Refuses a runtime that cannot have made the stored machines, before its
+    reconciler reads every disk as gone. Firecracker's disk folder is the record."""
+    with closing(Store(data / "hostbox.sqlite3")) as store, store.transaction() as tx:
+        rows = tx.machines_at_work()
+        live = {m.id for m in rows if m.state is not t.MachineState.DELETED}
+        disks = disks_of(data, store.meta.install_id)
+    kept = live & {path.stem for path in disks.glob("*.ext4")}
+    if kind == "firecracker" and live and not disks.is_dir():
+        said, other = (
+            f"the database has {machines(len(live))}, and {disks}, where Firecracker "
+            "keeps their disks, does not exist; put that folder back, or if Docker "
+            "made them", "docker",
+        )  # fmt: skip
+    elif kind != "firecracker" and kept:
+        said, other = (
+            f"Firecracker keeps the disks of {machines(len(kept))} here in {disks};",
+            "firecracker",
+        )
+    else:
+        return
+    raise CannotStart(f"cannot start the {kind} runtime: {said} {how.format(other)}")
 
 
 def granting(store: Store):
@@ -103,7 +165,7 @@ def allowing(store: Store):
 
 def started_runtime(
     kind: str, config: dict, install_id: str, grant=lambda name: None,
-    allowed=None,
+    allowed=None, installed: bool = False,
 ) -> tuple[Runtime, dict]:  # fmt: skip
     if kind == "fake":
         capabilities = Capabilities(True, False, False, False, 0)
@@ -113,11 +175,12 @@ def started_runtime(
             capabilities, install_id, None, templates, state_dir, recording=False
         )
         return runtime, {}
+    uids = configured(config)
     if kind == "firecracker":
         try:
             runtime = FirecrackerRuntime(
                 install_id, dirs().data, allowed=allowed, grant=grant,
-                authority=dirs().data / "egress-authority.json",
+                authority=dirs().data / "egress-authority.json", uids=uids,
             )  # fmt: skip
         except RuntimeUnavailable as why:
             raise CannotStart(f"cannot run Firecracker: {why.reason}") from why
@@ -131,11 +194,12 @@ def started_runtime(
     runtime = DockerRuntime(
         install_id, cgroup_parent=parent, pool=pool, grant=grant, allowed=allowed,
         authority=dirs().data / "egress-authority.json",
+        holding=(lambda template_id: True) if installed else None, uids=uids,
     )  # fmt: skip
     try:
         version = asyncio.run(runtime.version())
     except RuntimeUnavailable as why:
-        raise CannotStart(f"cannot reach Docker: {why.reason}") from why
+        raise NotYet(f"cannot reach Docker: {why.reason}") from why
     wall = isolation(HOSTBOX_UP_WALL, False, runtime.capabilities().disk_limit)
     return runtime, {"runtime_version": version, **wall}
 
@@ -170,7 +234,7 @@ def confirmed(url: str, pid: int, log: Path) -> dict:
     try:
         Client(url, None).healthz()
     except HostboxError as error:
-        raise CannotStart(f"hostboxd did not start; read {log}") from error
+        raise NotYet(f"hostboxd did not start; read {log}") from error
     return {"url": url, "pid": pid}
 
 
@@ -187,17 +251,19 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
     token_file = where.config / "token"
     token = owner_token(token_file)
     path = where.config / "config.toml"
-    config = tomllib.loads(path.read_text()) if path.exists() else {}
+    config = read_config(path)
     if (kind := runtime_kind(asked, config)) not in RUNTIMES:
         raise CannotStart(f"this hostbox has no {kind} runtime")
     pid_file, log = where.run / "hostboxd.pid", where.run / "hostboxd.log"
     if (lock := hold(pid_file)) is None:
-        raise CannotStart(f"hostboxd is already running (pid {holder(pid_file)})")
+        raise NotYet(f"hostboxd is already running (pid {holder(pid_file)})")
+    how = "run hostbox up --runtime {}" if asked else f'set runtime = "{{}}" in {path}'
+    made_by(kind, where.data, how)
     port = int(os.environ.get("HOSTBOX_PORT", PORT))
     try:
         listener = listen(ADDRESS, port)
     except OSError as error:
-        raise CannotStart(f"cannot listen on {ADDRESS}:{port}: {error}") from error
+        raise NotYet(f"cannot listen on {ADDRESS}:{port}: {error}") from error
     served = listener.getsockname()[1]
     url = f"http://{ADDRESS}:{served}"
     (where.run / "hostboxd.url").write_text(url)
@@ -209,12 +275,15 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         claim(lock)
     store = Store(where.data / "hostbox.sqlite3")
     runtime, facts = started_runtime(
-        kind, config, store.meta.install_id, granting(store), allowing(store)
-    )
+        kind, config, store.meta.install_id, granting(store), allowing(store),
+        installed=where.config == INSTALL.config,
+    )  # fmt: skip
     host = host_from(config, **facts)
     try:
         app = create_app(
-            store, runtime, host, token, token_file=token_file, mcp=remote, port=served
+            store, runtime, host, token, token_file=token_file, mcp=remote, port=served,
+            firewall=Firewall(Path(FIREWALL_PATH)) if where.config == INSTALL.config
+            else None,
         )
     except ValueError as error:
         raise CannotStart(str(error)) from error

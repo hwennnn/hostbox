@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import httpx
 
+from hostbox import durable
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress import authority
@@ -34,6 +35,7 @@ from hostbox.runtime.held_output import HeldOutput
 
 BOOT_ARGS = Path(__file__).with_name("boot-args")
 SLICE = Path("/sys/fs/cgroup/hostbox.slice")
+PROC = Path("/proc")
 NETNS = Path("/var/run/netns")
 VMM_MEM_MIB, PIDS_MAX, OVERHEAD_MIB, MIN_MEM_MIB = 64, 64, 12, 256
 GUEST_UID, BOOT_SECONDS, FLUSH_SECONDS, SNAPSHOT_SECONDS = 1000, 30, 5, 300
@@ -66,6 +68,10 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # O_PATH is Linux's, where a microVM runs. Elsewhere no socket opens, and none is there.
 NODE = getattr(os, "O_PATH", os.O_NONBLOCK) | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def disks_of(root: Path, install_id: str) -> Path:
+    return root / "installs" / install_id / "disks"
 
 
 def found(name: str) -> str | None:
@@ -215,21 +221,19 @@ def _held_socket(jail: Path, name: str, uid: int) -> int:
     return held
 
 
-def _sync(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _run(*argv: object) -> None:
-    done = subprocess.run(
-        [str(word) for word in argv],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True,
-    )  # fmt: skip
+    try:
+        done = subprocess.run(
+            [str(word) for word in argv],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        )  # fmt: skip
+    except OSError as error:
+        why = f"{Path(str(argv[0])).name}: {error.strerror}"
+        raise base.RuntimeUnavailable(why) from error
     if done.returncode:
-        raise base.RuntimeUnavailable(f"{argv[0]}: {done.stderr.strip()[-300:]}")
+        lines = (line.strip() for line in reversed(done.stderr.splitlines()))
+        tail = next(filter(None, lines), "")
+        raise base.RuntimeUnavailable(f"{argv[0]}: {tail[-300:]}")
 
 
 def _name(name: str) -> None:
@@ -251,6 +255,13 @@ class _Vm:
     net: int | None = None
     hosts: tuple[str, ...] = ()
     secrets: dict[str, str] = field(default_factory=dict)
+
+
+_SHAPE: dict[str, Any] = {
+    "instance_id": str, "machine_id": str, "uid": int, "run": str, "env": dict,
+    "started_at": str, "phase": str, "mem_mib": int, "net": (int, type(None)),
+    "hosts": (list, tuple), "secrets": dict,
+}  # fmt: skip
 
 
 class _Exec(HeldOutput):
@@ -296,12 +307,14 @@ class FirecrackerRuntime:
         allowed: Callable[[], dict[str, list[str]]] | None = None,
         grant: Callable[[str], dict | None] = lambda name: None,
         authority: Path | None = None,
+        uids: uid_claims.UidBlock | None = None,
     ) -> None:
         """`allowed` reads each machine's hosts as the store holds them. With none, a
         running guest's hosts cannot change. `grant` reads a secret as the proxy
         takes it, and `authority` is the file that keeps the install's authority."""
         self.install_id, self.root, self.allowed = install_id, root, allowed
         self.grant, self.authority = grant, authority
+        self.uids = uids or uid_claims.configured({})
         self.ca: dict[str, str] | None = None
         self.proxy: subprocess.Popen | None = None
         self.sent: tuple[int, dict] | None = None
@@ -316,7 +329,7 @@ class FirecrackerRuntime:
         self.boot_args = BOOT_ARGS.read_text().strip()
         self.installs, self.templates = root / "installs", root / "templates"
         self.jails = root / "jail"
-        self.disks = self.installs / install_id / "disks"
+        self.disks = disks_of(root, install_id)
         self.images = self.installs / install_id / "images"
         self.snapshots = self.installs / install_id / "snapshots"
         self.records = self.installs / install_id / "instances"
@@ -339,6 +352,9 @@ class FirecrackerRuntime:
             uid_claims.claim(vm.uid, self.owner)
             if self._alive(vm):
                 alive.append(vm.machine_id)
+        for left in _listed(self.records, ".*.tmp"):  # a write a power loss cut
+            left.unlink(missing_ok=True)
+        self._adopt_jails()
         for machine in alive + list(self._held_machines().values()):
             with suppress(base.DiskBusy, FileNotFoundError):
                 self._lock(machine)
@@ -383,20 +399,47 @@ class FirecrackerRuntime:
         return self.records / f"{instance_id}.json"
 
     def _read(self, instance_id: str) -> _Vm | None:
-        with suppress(FileNotFoundError):
-            return _Vm(**json.loads(self._record(instance_id).read_text()))
-        return None
+        """A record that cannot be read is gone, and its instance with it: the uid
+        it named is then a stray, found by its claim and its jail."""
+        path = self._record(instance_id)
+        try:
+            found = json.loads(path.read_bytes())
+            # A field this release does not know came from a newer one: a rollback
+            # reads the record without it, and never ends a guest over it.
+            vm = _Vm(**{k: v for k, v in dict(found).items() if k in _SHAPE})
+            for name, shape in _SHAPE.items():
+                value = getattr(vm, name)
+                if not isinstance(value, shape) or isinstance(value, bool):
+                    raise ValueError(f"{name} is a {type(value).__name__}")
+            datetime.fromisoformat(vm.started_at)
+            if vm.instance_id != instance_id:
+                raise ValueError("it names another instance")
+            return vm
+        except FileNotFoundError:
+            return None
+        except (ValueError, TypeError) as error:
+            durable.unreadable(path, error)
+            return None
 
     def _vms(self) -> list[_Vm]:
         found = [self._read(path.stem) for path in _listed(self.records, "*.json")]
         return [vm for vm in found if vm is not None]
 
     def _save(self, vm: _Vm) -> _Vm:
-        path = self._record(vm.instance_id)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(asdict(vm)))
-        temporary.rename(path)
+        durable.write(self._record(vm.instance_id), json.dumps(asdict(vm)).encode())
         return vm
+
+    def _adopt_jails(self) -> None:
+        """A reboot empties /run, so a jail whose record was lost has no claim. Its
+        `data` is a link to one of this install's disks, whatever the files in it
+        say, so its uid is claimed again and the jail is swept as a stray."""
+        disks = {(s.st_dev, s.st_ino): p.stem for p, s in _sized(self.disks, "*.ext4")}
+        for folder in _listed(self.jails / "firecracker", "[0-9]*"):
+            with suppress(OSError, ValueError):
+                data = (folder / "root" / "data").lstat()
+                machine = disks.get((data.st_dev, data.st_ino))
+                if machine and uid_claims.claim(uid := int(folder.name), self.owner):
+                    durable.write(self._named(uid), machine.encode())
 
     def _owns(self, vm: _Vm) -> bool:
         return self._holds(vm.uid)
@@ -470,6 +513,7 @@ class FirecrackerRuntime:
             owner = f"root_owner={GUEST_UID}:{GUEST_UID}"
             _run("mkfs.ext4", "-q", "-F", "-m", "0", "-E", owner, "-d", tree, temporary)
             shutil.rmtree(tree)
+            durable.sync(temporary)
             temporary.rename(blank)
         return blank
 
@@ -482,7 +526,9 @@ class FirecrackerRuntime:
             _run(*COPY, self._snapshot(source), temporary)
             if temporary.stat().st_size < size_gib * 2**30:
                 os.truncate(temporary, size_gib * 2**30)
+        durable.sync(temporary)
         temporary.rename(disk)
+        durable.sync(self.disks)
 
     @_declared
     async def ensure_disk(self, machine_id, size_gib, source) -> None:
@@ -517,11 +563,11 @@ class FirecrackerRuntime:
         temporary = path.with_suffix(".tmp")
         try:
             _run(*COPY, self._disk(machine_id), temporary)
-            _sync(temporary)
+            durable.sync(temporary)
             temporary.rename(path)
         finally:
             temporary.unlink(missing_ok=True)
-        _sync(self.snapshots)
+        durable.sync(self.snapshots)
 
     def _keep_locked(self, machine_id: str, snapshot_id: str) -> None:
         """The thread owns the lock: cancelling the await does not stop the copy."""
@@ -595,6 +641,28 @@ class FirecrackerRuntime:
             self.jailer, self.firecracker, str(self.jails), vm.uid, spec.mem_mib,
             spec.vcpus, fsize, *vmm_args,
         ))  # fmt: skip
+        self._first_to_die(vm)
+
+    def _first_to_die(self, vm: _Vm) -> None:
+        """Every process in the microVM's cgroup gets the adjustment, read back
+        until two reads in a row find none without it: the jailer's last fork may
+        land after the first read. A pid that is gone has nothing left to adjust."""
+        want, clean = str(base.GUEST_OOM_SCORE_ADJ), 0
+        for _ in range(100):
+            try:
+                pids = (self._group(vm) / "cgroup.procs").read_text().split()
+            except FileNotFoundError:
+                return
+            clean += 1
+            for pid in pids:
+                with suppress(FileNotFoundError, ProcessLookupError):
+                    score = PROC / pid / "oom_score_adj"
+                    if score.read_text().strip() != want:
+                        score.write_text(want)
+                        clean = 0
+            if clean == 2:
+                return
+            time.sleep(0.005)
 
     def _join(self, vm: _Vm) -> None:
         with self.wiring:
@@ -642,12 +710,10 @@ class FirecrackerRuntime:
         """The install's authority, made once with the openssl the proxy signs with."""
         if self.ca or self.authority is None:
             return
-        if not self.authority.exists():
-            made = json.dumps(authority.authority()).encode()
-            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with os.fdopen(os.open(self.authority, only, 0o600), "wb") as file:
-                file.write(made)
-        self.ca = json.loads(self.authority.read_text())
+        self.ca = durable.read_json(self.authority)
+        if self.ca is None:
+            self.ca = authority.authority()
+            durable.write(self.authority, json.dumps(self.ca).encode())
 
     def _mended(self) -> None:
         with self.wiring:
@@ -681,7 +747,7 @@ class FirecrackerRuntime:
     def _claim_proxy_uid(self) -> int:
         uid_claims.CLAIMS.mkdir(parents=True, exist_ok=True)
         held = self._held_uids()
-        for uid in uid_claims.microvm_uids():
+        for uid in self.uids.microvm_uids():
             jailed = (self.jails / "firecracker" / str(uid)).exists()
             if uid not in held and not jailed:
                 if uid_claims.claim(uid, self.egress_owner):
@@ -794,7 +860,7 @@ class FirecrackerRuntime:
     def _claim_uid(self, machine_id: str, index: int | None = None) -> int:
         uid_claims.CLAIMS.mkdir(parents=True, exist_ok=True)
         held = self._held_uids()
-        for uid in uid_claims.microvm_uids():
+        for uid in self.uids.microvm_uids():
             if uid in held:
                 continue
             folder = self.jails / "firecracker" / str(uid)
@@ -893,7 +959,7 @@ class FirecrackerRuntime:
         shutil.rmtree(doomed, ignore_errors=True)
         with suppress(FileNotFoundError):
             (self.images / machine_id).rename(doomed)
-        _sync(self.images)
+        durable.sync(self.images)
         shutil.rmtree(doomed, ignore_errors=True)
 
     def _unlink_image(self, vm: _Vm) -> None:
@@ -901,7 +967,7 @@ class FirecrackerRuntime:
         jail = self._jail(vm)
         for name in ("state", "mem"):
             (jail / name).unlink(missing_ok=True)
-        _sync(jail)
+        durable.sync(jail)
 
     async def _resume(self, vm: _Vm) -> _Vm:
         await asyncio.to_thread(self._unlink_image, vm)
@@ -940,7 +1006,9 @@ class FirecrackerRuntime:
                 finally:
                     connection[1].close()
             if time.monotonic() > deadline:
-                raise base.RuntimeUnavailable(f"{vm.instance_id} did not answer")
+                raise base.RuntimeUnavailable(
+                    "boot timed out: the guest agent did not answer"
+                )
             await asyncio.sleep(0.002)
         return vm
 
@@ -1083,7 +1151,7 @@ class FirecrackerRuntime:
                 os.close(folder)
             try:
                 owners = os.fstat(descriptor)[4:6]
-                if max(owners) >= uid_claims.UID_FLOOR:
+                if max(owners) >= self.uids.first:
                     os.fchown(descriptor, 0, 0)
             finally:
                 os.close(descriptor)
@@ -1133,9 +1201,12 @@ class FirecrackerRuntime:
             only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             with os.fdopen(os.open(temporary / "secrets", only, 0o600), "w") as file:
                 file.write(json.dumps(vm.secrets))
-        _sync(temporary)
+        for name in ("run", "net", "secrets"):
+            with suppress(FileNotFoundError):
+                durable.sync(temporary / name)
+        durable.sync(temporary)
         temporary.rename(self.images / vm.machine_id)
-        _sync(self.images)
+        durable.sync(self.images)
 
     @_declared
     async def suspend_instance(self, instance_id: str) -> None:

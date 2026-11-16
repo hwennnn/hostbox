@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from hostbox.host import opt
 from hostbox.host.box import Failed
-from hostbox.host.mac import FORWARDS, Vm, handover, make, plan, template
+from hostbox.host.mac import FORWARDS, Vm, bootstrap, handover, make, plan, template
 from hostbox.host.plan import Refused
 
 GIB = 2**30
@@ -133,6 +134,20 @@ POOL = "Pool: 1 machines at once, 8448 MiB of memory, 9 GiB for all disks."
 OURS = {key: json.loads(template(Vm(4, 4), True))[key] for key in LISTED}
 
 
+@pytest.mark.parametrize("result", ["passed: ran uname", "skipped: disk budget spent"])
+def test_the_mac_shows_the_linux_self_test_result(tmp_path, capsys, result):
+    lima = Lima(tmp_path)
+    line = f"Self-test {result}"
+
+    def run(argv):
+        return (
+            f"{line}\nhostbox connect elsewhere\n" if "install" in argv else lima(argv)
+        )
+
+    bootstrap(run, lima.tarball, DIGEST, ())
+    assert capsys.readouterr().out == line + "\n"
+
+
 def test_the_host_is_made_step_by_step(tmp_path, capsys):
     lima = Lima(tmp_path)
     made = lima.make()
@@ -145,7 +160,8 @@ def test_the_host_is_made_step_by_step(tmp_path, capsys):
     create = lima.calls[3]
     assert create[:4] == ("limactl", "create", "--tty=false", "--name=hostbox")
     kept = f"{WORK}/{lima.tarball.name}"
-    inner = [(*SHELL, "sudo", *argv) for argv in handover(WORK, kept, DIGEST)]
+    own = ("--dedicated",)
+    inner = [(*SHELL, "sudo", *argv) for argv in handover(WORK, kept, DIGEST, own)]
     assert lima.calls == [
         ("limactl", "--version"),
         ("limactl", "list", "--format", "json"),
@@ -175,14 +191,20 @@ def test_a_refused_nested_vm_is_asked_for_once_more_without(tmp_path):
     assert lima.saved == [("K7QX-29PD", "i-1")]
 
 
-def test_no_limactl_or_an_old_one_stops_before_anything_is_made(tmp_path):
-    lima = Lima(tmp_path, broken=[("limactl", "--version")])
-    with pytest.raises(Failed, match="finding limactl"):
-        lima.make()
+def test_no_limactl_or_an_old_one_fetches_the_pinned_lima_first(tmp_path, monkeypatch):
     lima = Lima(tmp_path)
     lima.version = "limactl version 0.23.2"
-    with pytest.raises(Refused, match="1.0 or newer"):
+
+    def fetch(run):
+        lima.version = "limactl version 2.2.1"
+
+    monkeypatch.setattr(opt, "fetch", fetch)
+    lima.make()
+    assert [call[1] for call in lima.calls[:3]] == ["--version", "--version", "list"]
+    lima = Lima(tmp_path, broken=[("limactl", "--version")])
+    with pytest.raises(Failed, match="running the Lima it fetched"):
         lima.make()
+    assert lima.calls == [("limactl", "--version")] * 2
 
 
 def test_a_vm_named_hostbox_that_hostbox_did_not_make_is_refused(tmp_path):

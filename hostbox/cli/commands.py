@@ -3,7 +3,7 @@ import sys
 from uuid import uuid4
 
 from hostbox.cli.terminal import inert, legible
-from hostbox.client.client import Client
+from hostbox.client.client import Client, HostboxError
 
 
 def show(args, value: object, text: str) -> None:
@@ -41,8 +41,24 @@ def report(client: Client, args, answer: dict) -> None:
         show(args, final, inert(f"{final['name']} {final['state']}"))
 
 
+WIDER = (
+    "; a token of scope all may: make one with hostbox token create NAME --all, "
+    "then run this again with HOSTBOX_TOKEN set to it"
+)
+
+
 def create(client: Client, args) -> None:
-    report(client, args, client.create(create_body(args)))
+    try:
+        answer = client.create(create_body(args))
+    except HostboxError as error:
+        if error.code != "permission_denied" or not (args.secret or args.allow):
+            raise
+        # The same words whatever was named, so they tell an own token nothing.
+        host = getattr(args, "chosen", None)
+        said = error.message + WIDER + (f" and HOSTBOX_HOST={host}" if host else "")
+        error.message = error.error["message"] = said
+        raise
+    report(client, args, answer)
 
 
 def table(given: list[tuple[str, ...]]) -> str:
