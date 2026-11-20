@@ -9,11 +9,13 @@ from hypothesis import settings, stateful
 from hypothesis import strategies as st
 
 from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.errors import MachineErrorCode as Why
 from hostbox.domain.lifecycle import (
     HOLD_STILL,
     Observed,
     granted,
     next_step,
+    repaired,
     request,
     withdraw,
 )
@@ -154,6 +156,21 @@ class Walk(stateful.RuleBasedStateMachine):
     @stateful.rule()
     def host_reboot(self):
         self.guests.clear()
+
+    @stateful.rule(name=NAMES, start_again=st.booleans())
+    def reconcile_lost(self, name, start_again):
+        """ReconcileLost, then the start a machine set to start on boot gets."""
+        read = self.rows.get(name)
+        if not read or read.state is not S.RUNNING or name in self.ops:
+            return
+        if name in self.guests:
+            return
+        self.rows[name] = replace(
+            repaired(read, S.STOPPED, Why.INSTANCE_LOST, self.now()),
+            revision=read.revision + 1, instance_id=None,
+        )  # fmt: skip
+        if start_again:
+            self.ask(name, T.START, trigger=Trigger.RECONCILER)
 
     @stateful.invariant()
     def rules_hold(self):

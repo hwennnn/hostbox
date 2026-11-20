@@ -179,12 +179,16 @@ allowlist() {
     # The host's own addresses are the point of this check: without them it proves little.
     hosts=$(ssh "$target" hostname -I) && [ -n "$hosts" ] ||
         { echo "cannot read the host's addresses, so its own port is not tested" && return 1; }
-    for address in example.com 169.254.169.254 $hosts; do
-        case "$address" in *:*) continue ;; esac
-        for proxy in "" "--noproxy '*'"; do
-            got=$(in_guest "$m" "$curl $proxy http://$address:$port/ 2>/dev/null")
-            case "$got" in 000:0 | 403:0) ;; *) echo "$address:$port answered $got ${proxy:-via the proxy}" && return 1 ;; esac
-        done
+    flat=$(echo "$hosts" | tr '\n' ' ')
+    # Every address at once in the guest: a refused one waits out its timeout, and a host has many.
+    for proxy in "" "--noproxy '*'"; do
+        got=$(in_guest "$m" "for a in example.com 169.254.169.254 $flat; do
+            case \$a in *:*) continue ;; esac
+            (echo \"\$a \$($curl $proxy http://\$a:$port/ 2>/dev/null)\") &
+        done; wait") || return 1
+        [ -n "$got" ] || { echo "the guest tested no address" && return 1; }
+        bad=$(echo "$got" | grep -v -E ' (000:0|403:0)$')
+        [ -z "$bad" ] || { echo "port $port answered ${proxy:-via the proxy}: $bad" && return 1; }
     done
     drop "machine:$m"
 }

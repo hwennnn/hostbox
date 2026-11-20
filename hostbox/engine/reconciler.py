@@ -7,11 +7,12 @@ from datetime import UTC, datetime, timedelta
 from itertools import chain
 from time import monotonic
 from typing import NamedTuple
+from uuid import uuid4
 
 from hostbox.domain import types as t
 from hostbox.domain.errors import MachineErrorCode as Why
 from hostbox.domain.invariants import on_host
-from hostbox.domain.lifecycle import disk_found, repaired, with_error
+from hostbox.domain.lifecycle import disk_found, repaired, request, with_error
 from hostbox.domain.types import MachineState as S
 from hostbox.engine.converger import Converger
 from hostbox.runtime import base
@@ -23,6 +24,7 @@ FIRST_LOOK_WAIT_SECONDS = 25
 MEASURE_EVERY = timedelta(minutes=5)
 HOLDS_NO_SLOT = t.RESTING_STATES - {S.RUNNING}
 HAS_A_DISK = (S.RUNNING, S.STOPPED, S.SUSPENDED)
+HAD_A_GUEST = (S.RUNNING, S.STOPPING, S.SUSPENDING)
 TAIL = 300
 RENEW_LEASE = base.ExecSpec(
     ["/usr/bin/touch", "/run/hostbox/lease"], "/", {}, None, "init", 10
@@ -83,6 +85,14 @@ class _Tick(NamedTuple):
 
     def _holds_a_disk(self, id: t.MachineId) -> bool:
         return any(row.state is not S.DELETED for row in self.rows_of(id))
+
+    def everything_went(self) -> bool:
+        """Every guest that ran at the first read is gone, as after a reboot or an
+        engine restart. With one machine running, a lone crash looks the same."""
+        rows = self.before.machines.values()
+        ran = {m.instance_id for m in rows if m.state in HAD_A_GUEST and m.instance_id}
+        up = {i.instance_id for i in self.listed.instances if i.phase != "exited"}
+        return bool(ran) and not ran & up
 
     def violations(self) -> Counter[str]:
         listed, busy = self.listed, self.busy()
@@ -379,14 +389,39 @@ class Reconciler:
         return True
 
     async def _repair_machines(self, seen: _Tick) -> list[dict[str, str]]:
-        repairs, self._unrepaired = [], False
+        repairs, again, self._unrepaired = [], [], False
+        rebooted = seen.everything_went()
         for machine in seen.settled():
             try:
-                if code := await self._repair(machine, seen.listed):
-                    repairs.append({"machineId": machine.id, "repair": code})
+                code = await self._repair(machine, seen.listed)
             except base.RuntimeUnavailable:
                 self._unrepaired = True
+                continue
+            if code:
+                repairs.append({"machineId": machine.id, "repair": code})
+            if code is Why.INSTANCE_LOST and rebooted and machine.start_on_boot:
+                again.append(machine)
+        for machine in sorted(again, key=lambda m: m.created_at):
+            self._start_again(machine.id)
         return repairs
+
+    def _start_again(self, id: t.MachineId) -> None:
+        """The ordinary start, with its admission. No slot, no start, and the
+        machine says why."""
+        at = self._now()
+        with self._store.transaction() as tx:
+            machine = tx.machine(id)
+            row, operation = request(
+                machine, t.OperationType.START, self._runtime.capabilities(),
+                operation_id=t.OperationId(f"op_{uuid4().hex[:26]}"), now=at,
+                trigger=t.OperationTrigger.RECONCILER,
+            )  # fmt: skip
+            if why := self._converger.refuses(tx, row, operation):
+                said = f"not started again after the host restarted: {why}"
+                tx.write_machine(with_error(machine, Why.START_FAILED, at, said))
+                return
+            tx.submit(machine, row, operation)
+        self._converger.kick(id)
 
     async def _repair(self, machine: t.Machine, listed: _Listed) -> str | None:
         theirs = [i for i in listed.instances if i.machine_id == machine.id]

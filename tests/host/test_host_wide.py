@@ -1,6 +1,7 @@
 import io
 import os
 import pty
+import re
 from dataclasses import replace
 
 import pytest
@@ -53,6 +54,11 @@ def test_a_busy_docker_host_hears_each_change_and_a_no_changes_nothing(
     ):
         assert line in said
     assert "DOCKER-USER" not in said and "forwarding" not in said
+    # The pool's own number first, as the Pool line prints it, then the slice's cap.
+    budget, cap = re.search(
+        r"use up to (\d+) MiB of memory, (\d+) MiB with", said
+    ).groups()
+    assert int(budget) % 256 == 0 and int(budget) < int(cap)
 
 
 def test_a_busy_firecracker_host_hears_of_its_route_out(

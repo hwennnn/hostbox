@@ -24,7 +24,7 @@ ROW = dict.fromkeys(f.name for f in fields(Machine)) | dict(
     template_digest="sha256:b", vcpus=1, mem_mib=512, disk_gib=1, priority="batch",
     idle_action="stop", idle_after_seconds=60, max_run_minutes=-1, egress_mode="none",
     egress_hosts=(), secrets=(), metadata={}, env={}, last_activity_at=EPOCH,
-    created_at=EPOCH, updated_at=EPOCH,
+    created_at=EPOCH, updated_at=EPOCH, start_on_boot=False,
 )  # fmt: skip
 
 

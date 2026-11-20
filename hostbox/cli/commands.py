@@ -19,7 +19,7 @@ def settings(args) -> dict:
         name=args.name, priority=args.priority, idleAction=args.idle,
         idleAfterSeconds=args.idle_after, maxRunMinutes=args.max_run,
         deleteAfterSeconds=args.delete_after, metadata=args.meta and dict(args.meta),
-    )  # fmt: skip
+    ) | ({} if args.start_on_boot is None else {"startOnBoot": args.start_on_boot})
 
 
 def create_body(args) -> dict:
@@ -93,6 +93,9 @@ def idle(m: dict) -> str:
     return f"{m['idleAction']} after {m['idleAfterSeconds']} seconds"
 
 
+REBOOT = {True: "starts again", False: "stays stopped"}
+
+
 def describe(m: dict) -> str:
     spec, error = m["spec"], m["lastError"]
     labels = " ".join(f"{key}={value}" for key, value in m["metadata"].items())
@@ -103,7 +106,9 @@ def describe(m: dict) -> str:
                 f"{spec['persistentDiskGiB']} GiB disk",
         "priority": m["priority"],
         "idle": idle(m),
-        "max run": f"{m['maxRunMinutes']} minutes", "delete at": m["deleteAt"],
+        "max run": f"{m['maxRunMinutes']} minutes",
+        "after a reboot": REBOOT.get(m.get("startOnBoot")),
+        "delete at": m["deleteAt"],
         "metadata": labels,
         "last error": error and f"{error['code']}: {error['message']}",
     }  # fmt: skip

@@ -31,7 +31,7 @@ ENDS_LEASES = (
     t.OperationType.STOP, t.OperationType.SUSPEND, t.OperationType.DELETE,
 )  # fmt: skip
 KEPT_FOR = timedelta(days=7)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 EXECS_KEPT = 200
 META = """CREATE TABLE IF NOT EXISTS meta (
     install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL
@@ -72,6 +72,7 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "DROP TABLE machines",
         "ALTER TABLE machines_new RENAME TO machines",
     ),
+    3: ("ALTER TABLE machines ADD COLUMN start_on_boot INTEGER NOT NULL DEFAULT 0",),
 }
 
 

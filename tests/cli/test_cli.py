@@ -170,6 +170,14 @@ def test_create_sends_nothing_it_was_not_given():
     assert create_body(build().parse_args(["create"])) == {}
 
 
+def test_set_body_turns_start_on_boot_on_and_off():
+    on = build().parse_args(["set", "t", "--start-on-boot"])
+    off = build().parse_args(["set", "t", "--no-start-on-boot"])
+    assert (settings(on), settings(off)) == (
+        {"startOnBoot": True}, {"startOnBoot": False}
+    )  # fmt: skip
+
+
 def test_set_body_can_clear_a_delete_deadline():
     args = build().parse_args(["set", "t", "--delete-after", "0", "--batch"])
     assert settings(args) == {"deleteAfterSeconds": 0, "priority": "batch"}

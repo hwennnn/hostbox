@@ -29,7 +29,7 @@ MACHINE = dict.fromkeys(f.name for f in fields(t.Machine)) | ROW | dict(
     template_id="base", template_version="1", template_digest="d", vcpus=1, mem_mib=512,
     disk_gib=1, idle_action="stop", idle_after_seconds=60, max_run_minutes=-1,
     egress_mode="none", egress_hosts=(), secrets=(), metadata={}, env={}, revision=1,
-    state="stopped", desired_state="stopped", last_activity_at=NOW,
+    state="stopped", desired_state="stopped", last_activity_at=NOW, start_on_boot=False,
 )  # fmt: skip
 OPERATION = dict.fromkeys(f.name for f in fields(t.Operation)) | ROW | dict(
     machine_id="m_1", type="start", state="queued", trigger="api", enqueued_at=NOW,
@@ -198,11 +198,13 @@ def second_schema(path, machines=(), keys=()):
     meta = f"{META}; INSERT INTO meta VALUES ('{UUID(int=1)}', 2)"
     with closing(sqlite3.connect(path)) as db:
         db.executescript(f"{meta}; {SECOND_MACHINES}; {rest}")
+        db.execute(MIGRATIONS[3][0])
         with db:
             for row in machines:
                 Transaction(db).insert_machine(row)
             for key in keys:
                 Transaction(db).remember(replace(idempotency(key), response=key))
+        db.execute("ALTER TABLE machines DROP COLUMN start_on_boot")
 
 
 def test_a_second_schema_keeps_its_machines_and_never_reuses_a_seq(tmp_path):

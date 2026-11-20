@@ -287,7 +287,7 @@ def applied(machine: t.Machine, body: wire.Settings, now: datetime) -> t.Machine
     given = dict(
         name=body.name, priority=body.priority, idle_action=body.idleAction,
         idle_after_seconds=body.idleAfterSeconds, max_run_minutes=body.maxRunMinutes,
-        metadata=body.metadata,
+        start_on_boot=body.startOnBoot, metadata=body.metadata,
         secrets=None if body.secrets is None else tuple(body.secrets),
     )  # fmt: skip
     row = replace(machine, **{k: v for k, v in given.items() if v is not None})
@@ -320,6 +320,7 @@ def draft(template: t.Template, body: wire.Create, now: datetime) -> t.Machine:
         mem_mib=body.memMiB or max(512, template.min_mem_mib),
         disk_gib=body.persistentDiskGiB, priority=t.Priority.BATCH,
         idle_action=t.IdleAction.STOP, idle_after_seconds=1800, max_run_minutes=480,
+        start_on_boot=False,
         egress_mode=t.EgressMode(egress.mode),
         egress_hosts=egress_hosts(template, egress),
         secrets=(), metadata={},

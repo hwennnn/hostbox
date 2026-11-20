@@ -118,6 +118,7 @@ class Settings(Body):
     idleAction: t.IdleAction | None = None
     idleAfterSeconds: int | None = Field(None, ge=60, le=86400)
     maxRunMinutes: Annotated[int, Field(ge=-1, le=10080), outside(0, 0)] | None = None
+    startOnBoot: bool | None = None
     deleteAfterSeconds: int | None = Field(None, ge=60, le=2592000)
     egress: Egress | None = None
     secrets: list[str] | None = None
@@ -346,7 +347,8 @@ def machine(state, tx, m: t.Machine) -> dict[str, object]:
         "capabilities": capabilities(caps) | {"desktop": has_desktop(state, m)},
         "slotHeld": m.instance_id is not None, "priority": m.priority,
         "idleAction": m.idle_action, "idleAfterSeconds": m.idle_after_seconds,
-        "maxRunMinutes": m.max_run_minutes, "deleteAt": stamp(m.delete_at),
+        "maxRunMinutes": m.max_run_minutes, "startOnBoot": m.start_on_boot,
+        "deleteAt": stamp(m.delete_at),
         "egress": {"mode": m.egress_mode, "hosts": list(m.egress_hosts)},
         "secrets": list(m.secrets), "metadata": m.metadata, "env": m.env,
         "snapshotId": m.snapshot_id, "tokenId": m.token_id,

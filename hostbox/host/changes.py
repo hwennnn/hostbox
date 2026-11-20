@@ -54,7 +54,8 @@ def listed(
         f"{pool.disk_budget_gib} GiB of the {f.disk_free_gib} GiB free there."
     )
     lines.append(
-        f"Lets machines use up to {pool.slice_memory_max_mib} MiB of memory, of the "
+        f"Lets machines use up to {pool.mem_budget_mib} MiB of memory, "
+        f"{pool.slice_memory_max_mib} MiB with what runs them, of the "
         f"{f.mem_available_mib} MiB available now, and {pool.slice_cpus} of the "
         f"{f.cpus} CPUs, shared with what runs here."
     )

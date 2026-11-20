@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from hostbox.domain import types as t
-from hostbox.domain.admission import admit, fits_an_empty_pool
+from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool
 from hostbox.domain.lifecycle import EgressStep as Egress
 from hostbox.domain.lifecycle import Observed, Step, granted, next_step, snapshot_of
 from hostbox.domain.lifecycle import SnapshotStep as Saving
@@ -385,6 +385,31 @@ class Converger:
             waited = (at - operation.enqueued_at).total_seconds()
             self.metrics.queue_wait.labels(operation.priority).observe(waited)
             self.kick(operation.machine_id)
+
+    def refuses(self, tx, machine: t.Machine, operation: t.Operation) -> str | None:
+        """Why a start the reconciler asks for would not get a slot now, as a start
+        with failFast would not."""
+        if self.draining:
+            return "hostboxd is draining"
+        if why := self.unwalled():
+            return why
+        budget, overhead = self._budget, self._runtime.capabilities().overhead_mib
+        mine = Waiting(
+            operation=operation, vcpus=machine.vcpus,
+            mem_mib=machine.mem_mib + overhead,
+        )  # fmt: skip
+        slots = tx.slots()
+        room = max(budget.max_instances - len(slots), 0)
+        ahead = tx.wanting(overhead, room + 1, joined=False)
+        if operation in admit([*ahead, mine], slots, budget):
+            return None
+        mem = sum(slot.mem_mib for slot in slots)
+        queued = f", with {len(ahead)} waiting ahead of it" * bool(ahead)
+        return (
+            f"no slot is free: {len(slots)} of {budget.max_instances} slots and "
+            f"{mem} of {budget.mem_budget_mib} MiB are held{queued}; start it when a "
+            "slot is free"
+        )
 
     def _holds_slot(self, machine_id: t.MachineId) -> bool:
         with self._store.transaction() as tx:

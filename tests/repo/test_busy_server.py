@@ -138,3 +138,28 @@ def test_an_address_reads_as_a_container_only_in_dockers_chains():
     assert "-d container/web/32" in to("DOCKER", "172.17.0.2")
     moved = to("DOCKER", "172.17.0.5", "/web 172.17.0.5")
     assert moved == to("DOCKER", "172.17.0.2")
+
+
+def allowlist_with(answers):
+    body = re.search(r"^allowlist\(\) \{\n.*?^\}\n", JOURNEY.read_text(), re.M | re.S)
+    stubs = """
+n=1 secret=S value=VALUE target=t port=80
+as_all() { :; }; track() { :; }; drop() { :; }
+want() { [ "$1" = "$2" ]; }
+ssh() { echo "10.0.0.1 10.0.0.2 fd00::1"; }
+in_guest() {
+    case "$2" in for*) printf '%b' "$ANSWERS" ;; env*) echo env ;; *) echo 200:5 ;; esac
+}
+"""
+    script = stubs + body.group(0) + "allowlist\n"
+    env = os.environ | {"ANSWERS": answers}
+    return subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env)
+
+
+def test_the_allowlist_step_fails_on_any_address_that_answers():
+    closed = "example.com 000:0\\n169.254.169.254 403:0\\n"
+    closed += "10.0.0.1 000:0\\n10.0.0.2 000:0\\n"
+    assert allowlist_with(closed).returncode == 0
+    done = allowlist_with(closed.replace("10.0.0.2 000:0", "10.0.0.2 200:612"))
+    assert done.returncode == 1 and "10.0.0.2 200:612" in done.stdout
+    assert allowlist_with("").returncode == 1

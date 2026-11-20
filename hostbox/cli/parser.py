@@ -1,6 +1,6 @@
 import re
 import sys
-from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError
+from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptionalAction
 from importlib.metadata import version
 from pathlib import Path
 
@@ -82,6 +82,10 @@ def add_settings(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--max-run", type=int, metavar="MIN", help="longest run in minutes, -1 for none"
     )
+    parser.add_argument(
+        "--start-on-boot", action=BooleanOptionalAction,
+        help="start it again when a host reboot ends its run",
+    )  # fmt: skip
     parser.add_argument(
         "--delete-after", type=duration, metavar="D", help="delete after this long"
     )

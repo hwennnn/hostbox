@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS machines (
     secrets TEXT NOT NULL, metadata TEXT NOT NULL, env TEXT NOT NULL, snapshot_id TEXT, instance_id TEXT,
     last_activity_at TEXT NOT NULL, auto_stopped_at TEXT, run_started_at TEXT, ready_at TEXT,
     last_error_code TEXT, last_error_message TEXT, last_error_at TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT,
+    start_on_boot INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS machines_live_name ON machines (name) WHERE state <> 'deleted';
 CREATE INDEX IF NOT EXISTS machines_name ON machines (name);

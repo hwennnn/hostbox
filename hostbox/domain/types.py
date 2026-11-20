@@ -97,6 +97,7 @@ class Machine:
     created_at: datetime
     updated_at: datetime
     token_id: TokenId | None = None
+    start_on_boot: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

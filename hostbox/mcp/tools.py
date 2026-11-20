@@ -338,6 +338,9 @@ SETTINGS = {
     ),
     "idleAfterSeconds": arg("integer", "Idle time before idleAction, 60 to 86400."),
     "maxRunMinutes": arg("integer", "Longest run: -1 for unlimited, or 1 to 10080."),
+    "startOnBoot": arg(
+        "boolean", "Start it again when a host reboot ends its run. Default false."
+    ),
     "deleteAfterSeconds": arg(
         "integer", "Delete machine and disk after this long, 60 to 2592000."
     ),
