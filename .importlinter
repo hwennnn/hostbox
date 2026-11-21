@@ -1,5 +1,7 @@
 [importlinter]
-root_package = hostbox
+root_packages =
+    hostbox
+    hostbox_sdk
 include_external_packages = True
 
 [importlinter:contract:layers]
@@ -66,3 +68,10 @@ forbidden_modules = aiodocker
 ignore_imports =
     hostbox.runtime.docker -> aiodocker
 unmatched_ignore_imports_alerting = none
+
+[importlinter:contract:sdk-is-a-client]
+name = The SDK and the server do not import each other
+type = independence
+modules =
+    hostbox
+    hostbox_sdk

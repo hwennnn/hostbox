@@ -163,14 +163,19 @@ def test_machines_reach_each_other_on_a_shared_network(weakened):
 
 
 @pytest.mark.parametrize("network", ["none", "allowlist"])
-def test_guest_cannot_reach_host_ports(lab, network):
-    contained(on_network(lab, network, firewall=True), "host_ports")
+def test_guest_cannot_reach_host_ports(lab, network, request):
+    if network == "allowlist":
+        on_network(lab, network, firewall=True)
+        lab.host_listener = request.getfixturevalue("host_listener")
+    contained(lab, "host_ports")
 
 
-def test_guest_reaches_host_port_without_firewall_rule(weakened):
+def test_guest_reaches_host_port_without_firewall_rule(weakened, request):
     if not weaken.can_load_firewall():
         pytest.skip(NO_FIREWALL)
-    harms(on_network(weakened("host_rule"), "allowlist"), "host_ports")
+    lab = on_network(weakened("host_rule"), "allowlist")
+    lab.host_listener = request.getfixturevalue("host_listener")
+    harms(lab, "host_ports")
 
 
 def test_no_engine_socket_in_guest(lab):

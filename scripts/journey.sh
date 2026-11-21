@@ -4,7 +4,7 @@ set -u
 
 usage() {
     cat <<'EOF'
-usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--keep NAME | --check NAME] SSH-TARGET
+usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--owner] [--keep NAME | --check NAME] SSH-TARGET
 Drives the host as its owner does, over SSH, in a client home of its own: one line
 a step, ok or FAILED, with its time; it stops at the first failure, after cleaning up.
   connect     hostbox connect ssh://SSH-TARGET
@@ -26,13 +26,18 @@ that its first call with that token marks used.
 NAME starts it if it is stopped and reads the file. --ssh-config FILE goes to ssh -F.
 connect, token, secret, and delete run sudo hostbox on the host through the client
 over SSH. Where sudo there wants a password, the client asks for it on each call:
-11 times a journey, 8 with --check, and a step's time includes the typing.
+11 times a journey, 8 with --check, and a step's time includes the typing. --owner
+connects with hostbox connect --owner, so sudo asks once, at connect, and the rest
+go through the owner credential, which hostbox hosts rm revokes and forgets last.
+Its home has no keychain of its own, so on a Mac the credential is kept in the
+0600 file under that home, and connect says which store kept it.
 EOF
 }
 
-config="" port=80 keep="" check=""
+config="" port=80 keep="" check="" owner=""
 while [ $# -gt 1 ]; do
     case "$1" in
+    --owner) owner=--owner && shift && continue ;;
     --ssh-config) config=$2 ;;
     --port) port=$2 ;;
     --keep) keep=$2 ;;
@@ -53,7 +58,7 @@ if [ -n "$config" ]; then
         "$(command -v ssh)" "$config" >"$home/bin/ssh"
     chmod +x "$home/bin/ssh"
 fi
-export PATH="$home/bin:$PATH" HOME="$home"
+export PATH="$home/bin:$PATH" HOME="$home" XDG_STATE_HOME="$home/.local/state"
 unset HOSTBOX_TOKEN HOSTBOX_URL HOSTBOX_HOST
 n=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 nonce=journey-$n
@@ -102,6 +107,13 @@ cleanup() {
         [ "$each" != "machine:$keep" ] || { kept="; kept $each" && continue; }
         drop "$each" || { echo "FAILED  cleanup: $each is not removed" && status=1; }
     done
+    if [ -n "$owner" ] && [ -f "$home/.hostbox/hosts/journey.toml" ]; then
+        if said=$(hb hosts rm journey 2>&1 >/dev/null); then
+            removed="$removed owner-credential"
+        else
+            echo "FAILED  cleanup: the owner credential is not revoked: $said" && status=1
+        fi
+    fi
     echo "journey: made${created:- nothing}; removed${removed:- nothing}${kept:-}"
     rm -rf "$home"
 }
@@ -110,9 +122,11 @@ trap 'status=130; exit 130' INT TERM
 
 connect() {
     # The client lists a host's tokens only once it is saved, so after connect.
-    hb connect "ssh://$target" --name journey >/dev/null && hb token ls --json >"$home/before" &&
+    hb connect "ssh://$target" --name journey $owner >/dev/null && hb token ls --json >"$home/before" &&
         hb ls >/dev/null && hb token ls --json >"$home/after" || return 1
     new=$(first_used "$home/before" "$home/after") || return 1
+    [ -z "$owner" ] || echo "        the owner credential is kept in the $(sed -n 's/^owner = "\([a-z-]*\):.*/\1/p' \
+        "$home/.hostbox/hosts/journey.toml") store" >&4
     case "$new" in paired-*[!A-Za-z0-9-]*) ;; paired-?*) track "token:$new" && return ;; esac
     echo "the tokens first used by the journey's first call are not one paired token, so none is revoked: $(echo "$new" | tr '\n' ' ')"
     return 1

@@ -178,7 +178,7 @@ class Event:
     data: Mapping[str, object]
 
 
-TokenScope = StrEnum("TokenScope", "OWN MACHINE ALL")
+TokenScope = StrEnum("TokenScope", "OWN MACHINE ALL OWNER")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,6 +193,7 @@ class Token:
     expires: datetime | None
     last_used: datetime | None
     revoked: datetime | None
+    made_by: TokenId | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

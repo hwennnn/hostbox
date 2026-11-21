@@ -150,6 +150,8 @@ def install(
     print(status["pool"])
     if line := vm_disk_line():
         print(line)
+    for line in mac.STEPS.table():
+        print(line)
     print(f"Saved this host as local, at {URL}, in {monotonic() - started:.0f} s.")
     print(THEN)
     keep.plist().exists() or print(AT_LOGIN)

@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from errno import ECONNREFUSED
 from math import ceil
@@ -90,6 +90,11 @@ class Client:
     ) -> None:
         self.url, self.token, self.tunneled = url, token, transport is not None
         self.lima: str | None = None
+        self.address: str | None = None
+        # Where the token it sends came from: "env", "saved", or "owner".
+        self.sent: str | None = None
+        # Given a refusal no retry answers; True sends the request once more.
+        self.on_refusal: Callable[[HostboxError], bool] | None = None
         headers = dict(headers or {})
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -105,8 +110,10 @@ class Client:
 
     @classmethod
     def from_env(cls) -> "Client":
-        token = os.environ.get("HOSTBOX_TOKEN", "").strip() or stored_token()
-        return cls(os.environ.get("HOSTBOX_URL", DEFAULT_URL), token)
+        given, url = os.environ.get("HOSTBOX_TOKEN", "").strip(), "HOSTBOX_URL"
+        client = cls(os.environ.get(url, DEFAULT_URL), given or stored_token())
+        client.sent = "env" if given else "owner"
+        return client
 
     def _once(self, method: str, path: str, safe: bool, **sent) -> dict:
         try:
@@ -165,16 +172,19 @@ class Client:
             except HostboxError as error:
                 delay = error.error["retryAfterSeconds"] or backoff(attempt)
                 if not (safe and error.retryable) or monotonic() + delay > deadline:
+                    if self.on_refusal and self.on_refusal(error):
+                        continue
                     raise
             sleep(delay)
             attempt += 1
 
-    def _every(self, name: str, path: str, params: dict) -> list[dict]:
+    def _every(self, name: str, path: str, params: dict, last=None) -> list[dict]:
         rows, asked = [], {k: v for k, v in params.items() if v} | {"limit": PAGE_SIZE}
         while True:
             page = self.request("GET", path, params=asked)
             rows += page[name]
             if not page["nextCursor"]:
+                (last if last is not None else {}).update(page)
                 return rows
             asked["cursor"] = page["nextCursor"]
 
@@ -200,6 +210,9 @@ class Client:
 
     def tokens(self) -> list[dict]:
         return self.request("GET", "/v1/admin/tokens")["tokens"]
+
+    def made_by(self, ref: str) -> dict:
+        return self.request("GET", "/v1/admin/tokens", params={"madeBy": ref})
 
     def revoke_token(self, token: str, stop: bool = False) -> dict:
         path = f"/v1/admin/tokens/{quote(token, safe='')}"
@@ -237,10 +250,11 @@ class Client:
             raise self.lost(cause, "call again", True) from cause
         return {"events": found, "last": last}
 
-    def machines(self, state: str | None = None, metadata=()) -> list[dict]:
+    def machines(self, state=None, metadata=(), last=None) -> list[dict]:
+        """`last` gets the last page, whose scope says whose machines these are."""
         labels = [f"{key}:{value}" for key, value in metadata]
         asked = {"state": state, "metadata": labels}
-        return self._every("machines", "/v1/machines", asked)
+        return self._every("machines", "/v1/machines", asked, last)
 
     def machine(self, machine: str) -> dict:
         return self.request("GET", machine_path(machine))

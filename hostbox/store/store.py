@@ -11,7 +11,7 @@ from functools import cache
 from pathlib import Path
 from threading import RLock
 from types import UnionType
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 from hostbox.domain import types as t
@@ -31,7 +31,12 @@ ENDS_LEASES = (
     t.OperationType.STOP, t.OperationType.SUSPEND, t.OperationType.DELETE,
 )  # fmt: skip
 KEPT_FOR = timedelta(days=7)
-SCHEMA_VERSION = 4
+EVENTS_FLOOR = timedelta(hours=24)
+EVENTS_KEPT = 500_000
+EVENTS_BATCH = 1000
+OPERATIONS_KEPT = 100
+OPERATIONS_BATCH = 1000
+SCHEMA_VERSION = 5
 EXECS_KEPT = 200
 META = """CREATE TABLE IF NOT EXISTS meta (
     install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL
@@ -73,6 +78,16 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE machines_new RENAME TO machines",
     ),
     3: ("ALTER TABLE machines ADD COLUMN start_on_boot INTEGER NOT NULL DEFAULT 0",),
+    4: (
+        # Schema 1 had no tokens table, and the schema makes it after the steps.
+        """CREATE TABLE IF NOT EXISTS tokens (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL,
+            machine_id TEXT, max_machines INTEGER NOT NULL,
+            sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT,
+            last_used TEXT, revoked TEXT
+        ) STRICT""",
+        "ALTER TABLE tokens ADD COLUMN made_by TEXT",
+    ),
 }
 
 
@@ -207,19 +222,25 @@ class Transaction:
 
     def machine_page(
         self, state: t.MachineState | None, labels: list[tuple[str, str]],
-        before: str | None, limit: int, mine: t.TokenId | None = None,
+        before: int | None, limit: int, mine: t.TokenId | None = None,
     ) -> list[t.Machine]:  # fmt: skip
-        """Newest first. A tombstone shows only when its state is asked for."""
+        """Newest first, below the position before. A tombstone shows only when
+        its state is asked for."""
         sql = """SELECT * FROM machines
                  WHERE (state = ?1 OR (?1 IS NULL AND state <> 'deleted'))
-                 AND (?2 IS NULL OR
-                      rowid < (SELECT rowid FROM machines WHERE id = ?2))
+                 AND (?2 IS NULL OR rowid < ?2)
                  AND (?3 IS NULL OR token_id = ?3)"""
         label = "SELECT 1 FROM json_each(metadata) WHERE key = ? AND value = ?"
         sql += f" AND EXISTS ({label})" * len(labels)
         args = [state, before, mine, *(part for pair in labels for part in pair), limit]
         rows = self._conn.execute(f"{sql} ORDER BY rowid DESC LIMIT ?", args)
         return [_load(t.Machine, r) for r in rows]
+
+    def position(self, table: Literal["machines", "operations"], id: str) -> int | None:
+        """Where a row sorts in its listing, which a page's cursor names."""
+        sql = f"SELECT rowid FROM {table} WHERE id = ?"
+        found = self._conn.execute(sql, (id,)).fetchone()
+        return found and found[0]
 
     def count_machines_of(self, token_id: t.TokenId) -> int:
         sql = "SELECT count(*) FROM machines WHERE token_id = ? AND state <> 'deleted'"
@@ -262,13 +283,12 @@ class Transaction:
 
     def operation_page(
         self, machine_id: t.MachineId | None, state: t.OperationState | None,
-        before: str | None, limit: int, mine: t.TokenId | None = None,
+        before: int | None, limit: int, mine: t.TokenId | None = None,
     ) -> list[t.Operation]:  # fmt: skip
-        """Newest first."""
+        """Newest first, below the position before."""
         sql = """SELECT * FROM operations
                  WHERE (?1 IS NULL OR machine_id = ?1) AND (?2 IS NULL OR state = ?2)
-                 AND (?3 IS NULL OR
-                      rowid < (SELECT rowid FROM operations WHERE id = ?3))
+                 AND (?3 IS NULL OR rowid < ?3)
                  AND (?5 IS NULL OR
                       machine_id IN (SELECT id FROM machines WHERE token_id = ?5))
                  ORDER BY rowid DESC LIMIT ?4"""
@@ -366,6 +386,10 @@ class Transaction:
         sql = """SELECT * FROM tokens WHERE id = ?1 OR name = ?1
                  ORDER BY id = ?1 DESC, rowid DESC LIMIT 1"""
         return self._one(t.Token, sql, (ref,))
+
+    def tokens_named(self, ref: str) -> list[t.Token]:
+        sql = "SELECT * FROM tokens WHERE id = ?1 OR name = ?1 ORDER BY rowid"
+        return [_load(t.Token, row) for row in self._conn.execute(sql, (ref,))]
 
     def tokens(self, revoked_since: datetime) -> list[t.Token]:
         sql = "SELECT * FROM tokens WHERE revoked IS NULL OR revoked > ? ORDER BY rowid"
@@ -492,10 +516,10 @@ class Transaction:
         self._conn.execute(sql, (_encode(now - KEPT_FOR),))
 
     def purge_tombstones(self, now: datetime) -> None:
-        """The rows of machines long deleted. Events stay: the log is append only."""
+        """The rows of machines long deleted. Their events go by their own rule."""
         old = "FROM machines WHERE state = 'deleted' AND updated_at < ?"
         cutoff = (_encode(now - KEPT_FOR),)
-        for table in ("operations", "leases"):
+        for table in ("operations", "leases", "execs"):
             sql = f"DELETE FROM {table} WHERE machine_id IN (SELECT id {old})"
             self._conn.execute(sql, cutoff)
         self._conn.execute(f"DELETE {old}", cutoff)
@@ -544,6 +568,46 @@ class Transaction:
     def events_after(self, seq: int, limit: int) -> list[t.Event]:
         sql = "SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?"
         return [_load(t.Event, r) for r in self._conn.execute(sql, (seq, limit))]
+
+    def trim_events(self, now: datetime) -> int:
+        """Removes what retention lets go from the front of the oldest EVENTS_BATCH
+        rows, and stops at the first row it keeps, so what is left has no gap."""
+        week, day = _encode(now - KEPT_FOR), _encode(now - EVENTS_FLOOR)
+        newest, cut = self.last_event(), 0
+        oldest = "SELECT seq, at FROM events ORDER BY seq LIMIT ?"
+        for seq, at in self._conn.execute(oldest, (EVENTS_BATCH,)).fetchall():
+            if seq == newest or not (
+                at < week or at < day and seq <= newest - EVENTS_KEPT
+            ):
+                break
+            cut = seq
+        gone = "DELETE FROM events WHERE seq <= ?"
+        return self._conn.execute(gone, (cut,)).rowcount if cut else 0
+
+    def trim_operations(self, now: datetime, after: int) -> tuple[int, int]:
+        """Removes what retention lets go among the OPERATIONS_BATCH rows after
+        rowid `after`. Returns how many went, and the rowid to go on after, or 0
+        once the pass reached the end."""
+        sql = """SELECT count(*), coalesce(max(rowid), 0) FROM (SELECT rowid
+                 FROM operations WHERE rowid > ? ORDER BY rowid LIMIT ?)"""
+        seen, last = self._conn.execute(sql, (after, OPERATIONS_BATCH)).fetchone()
+        sql = f"""DELETE FROM operations WHERE rowid > ?1 AND rowid <= ?2
+            AND NOT {ACTIVE} AND updated_at < ?3
+            AND created_at < (SELECT n.created_at FROM operations n
+                WHERE n.machine_id = operations.machine_id
+                ORDER BY n.created_at DESC LIMIT 1 OFFSET ?4)
+            AND id IS NOT (SELECT r.id FROM operations r
+                WHERE r.machine_id = operations.machine_id
+                AND r.type IN ('create', 'start', 'resume')
+                ORDER BY r.created_at DESC, r.id DESC LIMIT 1)"""
+        week = _encode(now - KEPT_FOR)
+        args = (after, last, week, OPERATIONS_KEPT - 1)
+        gone = self._conn.execute(sql, args).rowcount if seen else 0
+        return gone, last if seen == OPERATIONS_BATCH else 0
+
+    def first_event(self) -> int:
+        sql = "SELECT coalesce(min(seq), 1) FROM events"
+        return self._conn.execute(sql).fetchone()[0]
 
     def last_event(self) -> int:
         sql = "SELECT coalesce(max(seq), 0) FROM events"

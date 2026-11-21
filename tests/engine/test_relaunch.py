@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from rig import Rig, bounded
 
+from hostbox.domain.lifecycle import SAYS
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationState as OpState
 from hostbox.domain.types import OperationType as T
@@ -129,7 +130,7 @@ async def test_retry_causes_are_logged_once_and_cleanup_keeps_the_start_reason(
     rig.runtime.ensure_instance, rig.runtime.destroy_instance = refuse, cleanup
     await rig.play(T.CREATE)
     assert rig.operation().error_message == "disk full"
-    assert rig.machine().last_error_message == "disk full"
+    assert rig.machine().last_error_message.endswith("Cause: disk full")
     assert len(calls) > 3 and len(removals) == 2
     assert [r.getMessage() for r in caplog.records] == [
         "op_0 runtime failure: disk full", "op_0 runtime failure: agent unavailable",
@@ -145,7 +146,7 @@ async def test_retry_causes_are_logged_once_and_cleanup_keeps_the_start_reason(
         await rig.runtime.remove_disk("m_1")
         await rig.tick()
     assert rig.machine().last_error_code == f"{loss}_missing"
-    assert rig.machine().last_error_message is None
+    assert rig.machine().last_error_message == SAYS[rig.machine().last_error_code]
 
 
 @pytest.mark.parametrize("cannot_exec", [False, True])

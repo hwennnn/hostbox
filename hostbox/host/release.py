@@ -7,9 +7,10 @@ from os.path import lexists
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host.box import Box
+from hostbox.host.box import Box, read
 from hostbox.host.own import (
     DONE_MARK,
+    FOUND,
     LINK,
     MADE_MARK,
     NEW_LINK,
@@ -145,6 +146,43 @@ def keep_tags(box: Box, template_id: str) -> None:
             box.run(("docker", "version"))
 
 
+def found_before(box: Box) -> dict[str, dict]:
+    return json.loads(read(box, FOUND) or "{}")
+
+
+def repo_tags(box: Box, template_id: str) -> dict[str, str]:
+    """Each id in the short form a release's manifest names a version by."""
+    listing = box.run((
+        "docker", "image", "ls", "--format", "{{.Tag}} {{.ID}}",
+        f"hostbox-template-{template_id}",
+    ))  # fmt: skip
+    pairs = (line.split() for line in listing.splitlines())
+    return dict(pair for pair in pairs if len(pair) == 2 and pair[0] != "<none>")
+
+
+def kept_before(box: Box, template_id: str) -> tuple[dict[str, str], set[str]]:
+    """The tags of a template's repository, and the images, that the engine held
+    before this install loaded that template, which neither a prune nor a purge
+    removes. An install from before the record knows of none."""
+    seen = found_before(box).get(template_id, {"tags": {}, "images": {}})
+    held = {image for image, there in seen["images"].items() if there}
+    return seen["tags"], held | set(seen["tags"].values())
+
+
+def note_found(box: Box, template_id: str, version: str) -> None:
+    found = found_before(box)
+    seen = found.get(template_id)
+    if seen is None:
+        if any(box.at(f"{TEMPLATES}/{template_id}").glob("[!.]*")):
+            return
+        seen = found[template_id] = {"tags": repo_tags(box, template_id), "images": {}}
+    elif version in seen["images"]:
+        return
+    # Written before the load, so a rerun after a kill knows the load was its own.
+    seen["images"][version] = box.asks("docker", "image", "inspect", version)
+    write(box, FOUND, json.dumps(found))
+
+
 def add_template(box: Box, home: Path, release: Release, template_id: str) -> None:
     entry = release.templates.get(template_id)
     if entry is None:
@@ -161,6 +199,7 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     # A load moves the tag `latest`, and a version with no tag left is not listed,
     # and on the containerd image store is gone, while a machine or snapshot names it.
     repo = f"hostbox-template-{template_id}"
+    note_found(box, template_id, entry["version"])
     keep_tags(box, template_id)
     box.run(("docker", "load", "-i", str(source)))
     box.run(("docker", "tag", entry["version"], f"{repo}:{entry['version']}"))

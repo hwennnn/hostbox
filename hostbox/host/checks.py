@@ -1,4 +1,5 @@
 import re
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
@@ -324,6 +325,39 @@ def _guest_uids(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.NOTE, f"{said}, as /etc/hostbox/config.toml records: {taken}"
 
 
+def _groups(uid: str, passwd: str, group: str) -> set[str]:
+    rows = [line.split(":") for line in passwd.splitlines()]
+    user = next((row for row in rows if len(row) > 3 and row[2] == uid), None)
+    if user is None:
+        return set()
+    rows = [line.split(":") for line in group.splitlines()]
+    joined = {row[2] for row in rows if len(row) > 3 and user[0] in row[3].split(",")}
+    return {user[3]} | joined
+
+
+def _uid_claims(f: HostFacts) -> tuple[Verdict, str]:
+    """A uid that cannot write the claims fails every create, as runtime.md says."""
+    if f.claims is None:
+        return Verdict.OK, "no /run/hostbox, so hostboxd claims no uid here"
+    path, owner, gid, mode = f.claims
+    uid = f.hostboxd_uid or ("0" if f.install_id else f.uid)
+    who = f"hostboxd {'runs' if f.hostboxd_uid else 'would run'} as uid {uid}"
+    if not stat.S_ISDIR(mode):
+        return Verdict.WARN, f"{path} is not a folder, so {who} cannot claim a uid"
+    shift = 0
+    if uid == str(owner):
+        shift = 6
+    elif str(gid) in _groups(uid, f.passwd, f.group):
+        shift = 3
+    if uid == "0" or (mode >> shift) & 0o3 == 0o3:
+        return Verdict.OK, f"{who} and can claim guest uids in {path}"
+    return Verdict.WARN, (
+        f"{path} is owned by uid {owner} with mode {stat.S_IMODE(mode):04o}, and "
+        f"{who}, so it cannot claim a guest uid and every create fails: run "
+        "hostboxd as root, as the installed service does"
+    )
+
+
 def _firewall(f: HostFacts) -> tuple[Verdict, str]:
     """A warning, not a stop: an install loads the table, so it must not be refused."""
     if not f.install_id:
@@ -332,15 +366,18 @@ def _firewall(f: HostFacts) -> tuple[Verdict, str]:
         return Verdict.WARN, f"could not check: uid {f.uid} cannot list nftables"
     if not f.firewall_wanted:
         return Verdict.WARN, f"could not load {FIREWALL_PATH} in a network namespace"
-    mend = (
-        ", so guests may reach this host's ports and 169.254.0.0/16: hostboxd's "
-        "journal says why it did not load it again, and sudo systemctl restart "
-        "hostboxd loads it"
+    fix = (
+        "hostboxd's journal says why it did not load it again, and sudo systemctl "
+        "restart hostboxd loads it"
     )
+    mend = f", so guests may reach this host's ports and 169.254.0.0/16: {fix}"
     if not f.firewall:
         return Verdict.WARN, f"table inet hostbox is not loaded{mend}"
     if f.firewall != f.firewall_wanted:
         return Verdict.WARN, f"table inet hostbox differs from {FIREWALL_PATH}{mend}"
+    if f.nat_missing:
+        said = f"table ip {f.nat_missing} is not loaded, so allowlist machines have "
+        return Verdict.WARN, f"{said}no route out: {fix}"
     return Verdict.OK, f"table inet hostbox is loaded as {FIREWALL_PATH} has it"
 
 
@@ -371,6 +408,7 @@ def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]
         "Metadata service": _metadata(f),
         "Other workloads": _workloads(f),
         "Guest uids": _guest_uids(f),
+        "Uid claims": _uid_claims(f),
         "Firewall": _firewall(f),
     }  # fmt: skip
 

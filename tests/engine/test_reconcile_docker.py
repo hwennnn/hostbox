@@ -29,7 +29,8 @@ def labelled(kind, install_id):
     return docker(*kind, "--filter", f"label=hostbox.install={install_id}")
 
 
-CONTAINERS, VOLUMES = ("ps", "-aq"), ("volume", "ls", "-q")
+CONTAINERS = ("ps", "-aq", "--filter", "label=hostbox.instance")
+VOLUMES = ("volume", "ls", "-q")
 
 
 @pytest.fixture

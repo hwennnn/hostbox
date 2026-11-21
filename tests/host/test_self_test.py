@@ -1,8 +1,10 @@
 import asyncio
 import sqlite3
-from datetime import datetime
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from install_fakes import FACTS, release_at
@@ -19,7 +21,8 @@ from hostbox.domain.types import Budget, Template
 from hostbox.host import install as host
 from hostbox.runtime.base import DiskMissing, RuntimeUnavailable
 from hostbox.runtime.fake import FakeRuntime
-from hostbox.store.store import Store
+from hostbox.store import evidence
+from hostbox.store.store import Store, _encode
 
 
 @pytest.fixture
@@ -320,8 +323,8 @@ def test_half_install_cannot_skip_for_capacity(
         assert target.read_text() == record
     else:
         room = "1 GiB of disk budget" if full == "disk" else "one slot"
-        assert output.err == (
-            "hostbox: the self-test needs capacity; the install is in place; "
+        assert output.err.endswith(
+            "\nhostbox: the self-test needs capacity; the install is in place; "
             f"free {room}, then run the same install command again\n"
         )
         assert "/" not in output.err and "--from" not in output.err
@@ -459,3 +462,96 @@ def test_empty_pool_capacity_refusal_retries_on_every_run(
     assert ("Self-test passed:" in output.out) == (not persistent)
     assert ("nothing holds one" in output.err) == persistent
     assert "free one slot" not in output.err
+
+
+def ran_once(client):
+    made = client.settle(client.create({"persistentDiskGiB": 1}))
+    assert client.exec(made["id"], {"cmd": "uname -a"})["exitCode"] == 0
+    client.settle(client.delete(made["id"], confirm=made["id"]))
+
+
+def test_the_evidence_query_reads_the_current_schema(setup, tmp_path):
+    client, _ = setup
+    ran_once(client)
+    path = tmp_path / "api.sqlite3"
+    with closing(sqlite3.connect(path)) as data:
+        (mine,) = data.execute("SELECT install_id FROM meta").fetchone()
+        assert evidence.ran_guest(data, mine, 0)
+        assert not evidence.ran_guest(data, "another", 0)
+        assert not evidence.ran_guest(data, mine, evidence.held(data))
+
+
+def test_adopted_data_is_no_evidence_until_this_host_runs_a_guest(
+    setup, box, release, tmp_path, capsys
+):
+    client, _ = setup
+    host.install(box, release, FACTS)
+    ran_once(client)
+    database = box.at(host.DATABASE)
+    for part in (f"{database}-wal", f"{database}-shm"):
+        Path(part).unlink(missing_ok=True)
+    with (
+        closing(sqlite3.connect(tmp_path / "api.sqlite3")) as theirs,
+        closing(sqlite3.connect(database)) as copy,
+    ):
+        theirs.backup(copy)
+    ahead(database)
+    assert not cli.may_skip(box)
+    client.settle(client.create({"persistentDiskGiB": 1}))
+    tarball, digest = packed(release)
+    adopt = ["host", "install", "--from", str(tarball), "--sha256", digest, "--adopt"]
+    for _ in range(2):
+        assert main(adopt) == 1
+        output = capsys.readouterr()
+        assert "Self-test skipped:" not in output.out
+        assert "free one slot" in output.err
+    assert box.at(host.INSTALL_ID).read_text().strip() == evidence_id(database)
+    assert not cli.may_skip(box)
+
+
+def evidence_id(path):
+    with closing(sqlite3.connect(path)) as data:
+        return data.execute("SELECT install_id FROM meta").fetchone()[0]
+
+
+def test_unreadable_evidence_stops_the_command_and_names_it(
+    setup, box, release, capsys
+):
+    assert run(release) == 0
+    capsys.readouterr()
+    cli.proof.save(box, release.version, b"pending\n")
+    with closing(sqlite3.connect(box.at(host.DATABASE))) as data:
+        data.execute("ALTER TABLE execs RENAME COLUMN exit_code TO status")
+    before = box.at(host.CONFIG).read_text()
+    box.at(host.CONFIG).write_text(f"{before}# repair\n")
+    assert run(release) == 1
+    output = capsys.readouterr()
+    assert "no such column: exit_code" in output.err
+    assert str(box.at(host.DATABASE)) in output.err
+    assert box.at(host.CONFIG).read_text() == f"{before}# repair\n"
+
+
+def ahead(database):
+    later = _encode(datetime.now(UTC) + timedelta(minutes=5))
+    with closing(sqlite3.connect(database)) as data, data:
+        data.execute("UPDATE execs SET started_at = ?", (later,))
+
+
+def test_adopted_execs_dated_ahead_prove_nothing_until_one_runs_here(box):
+    database = box.at(host.DATABASE)
+    database.parent.mkdir(parents=True)
+    Store(database).close()
+    exec_row = "INSERT INTO execs VALUES (?, 'm_gone', 'uname -a', 0, 0, 1, ?)"
+    with closing(sqlite3.connect(database)) as data, data:
+        data.execute(exec_row, ("ex_theirs", _encode(datetime.now(UTC))))
+    ahead(database)
+    box.at(host.INSTALL_ID).parent.mkdir(parents=True)
+    box.at(host.INSTALL_ID).write_text(f"{UUID(int=0)}\n")
+    assert not cli.proof.ran_guest(box)
+    host.identity(box, adopted=True)
+    assert not cli.proof.ran_guest(box)
+    host.identity(box, adopted=True)
+    assert not cli.proof.ran_guest(box)
+    with closing(sqlite3.connect(database)) as data, data:
+        data.execute(exec_row, ("ex_mine", _encode(datetime(2000, 1, 1, tzinfo=UTC))))
+    assert cli.proof.ran_guest(box)

@@ -11,6 +11,7 @@ from hostbox.host import opt
 from hostbox.host.box import Failed
 from hostbox.host.plan import Refused
 from hostbox.host.probe import PORT
+from hostbox.host.steps import Steps
 from hostbox.runtime.uid_claims import configured
 
 NAME = "hostbox"
@@ -50,7 +51,12 @@ LOOPBACK = {"guestIP": "127.0.0.1", "hostIP": "127.0.0.1", "proto": "tcp"}
 REST = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any"}
 FORWARDS = [LOOPBACK | {"guestPort": PORT, "hostPort": PORT}, REST | {"ignore": True}]
 
-type Run = Callable[[Sequence[str]], str]
+# Each step of the install on this Mac, and those of the installer inside, it heard.
+STEPS = Steps()
+TOOK = re.compile(r"hostbox: (.+) took (\d+) s")
+LIMA_SAID = re.compile(r'level=\w+ msg="((?:[^"\\]|\\.)*)"')
+
+type Run = Callable[..., str]
 type Saver = Callable[[str, str], None]
 
 
@@ -84,10 +90,21 @@ def template(vm: Vm, nested: bool) -> str:
     return json.dumps(config, indent=2)
 
 
-def step(name: str, run: Run, argv: Sequence[str], left: str = LEFT) -> str:
-    print(f"hostbox: {name} ...", file=sys.stderr)
+def passed(line: str) -> None:
+    """A line limactl or the installer inside wrote on stderr, as it comes."""
+    STEPS.heard()
+    if took := TOOK.fullmatch(line):
+        STEPS.inside(took[1], int(took[2]))
+    lima = LIMA_SAID.search(line)
+    print(f"hostbox:   {lima[1]}" if lima else line, file=sys.stderr, flush=True)
+
+
+def step(
+    name: str, run: Run, argv: Sequence[str], left: str = LEFT, streamed=False
+) -> str:
     try:
-        return run(argv)
+        with STEPS(name):
+            return run(argv, heard=passed) if streamed else run(argv)
     except Failed as why:
         raise Failed(f"{name} failed: {why}. {left}".rstrip(". ")) from why
 
@@ -99,8 +116,7 @@ def found(run: Run) -> dict | None:
 
 
 def created(run: Run, vm: Vm) -> None:
-    print(f"hostbox: making the virtual machine {NAME} ...", file=sys.stderr)
-    with TemporaryDirectory() as folder:
+    with STEPS(f"making the virtual machine {NAME}"), TemporaryDirectory() as folder:
         path = Path(folder) / f"{NAME}.yaml"
         for nested in (True, False):
             path.write_text(template(vm, nested))
@@ -176,8 +192,9 @@ def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> Non
         own = handover(work, kept, digest, ("--dedicated", *flags))
         steps = zip(HANDOVER, own, strict=True)
         for name, argv in steps:
-            said = step(name, run, (*SHELL, "sudo", *argv))
-            if name == HANDOVER[-1]:
+            last = name == HANDOVER[-1]
+            said = step(name, run, (*SHELL, "sudo", *argv), streamed=last)
+            if last:
                 for line in said.splitlines():
                     if line.startswith(("Self-test passed:", "Self-test skipped:")):
                         print(line)
@@ -192,8 +209,7 @@ def lima_1(said: str) -> bool:
 
 def limactl(run: Run) -> str:
     """No limactl 1.0 or newer on PATH: the Lima this release pins."""
-    print("hostbox: finding limactl ...", file=sys.stderr)
-    with suppress(Failed):
+    with suppress(Failed), STEPS("finding limactl"):
         if lima_1(said := run(("limactl", "--version"))):
             return said
     step(f"fetching Lima {opt.VERSION}", lambda _: opt.fetch(run), (), NOTHING)
@@ -216,13 +232,14 @@ def make(
             f"forward it and pairing would reach it: stop it (hostbox down stops a "
             f"developer hostboxd, limactl stop another Lima virtual machine). {NOTHING}"
         )
+    starting = "starting the virtual machine"
     if there is None:
         created(run, vm)
-        there = found(run)
+        there, starting = found(run), f"fetching the Ubuntu image and {starting}"
     if there is None:
         raise Failed(f"Lima made no virtual machine {NAME}. {NOTHING}")
     if ours(there)["status"] != "Running":
-        step("starting the virtual machine", run, (*START, NAME))
+        step(starting, run, (*START, NAME), streamed=True)
     bootstrap(run, tarball, digest, flags)
     ready()
     status = json.loads(step("reading the install", run, (*SHELL, *STATUS, "--json")))

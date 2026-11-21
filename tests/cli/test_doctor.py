@@ -153,3 +153,36 @@ def test_isolation_skips_a_row_that_reads_the_hosts_processes_without_root(monke
     peeking = dataclasses.replace(attack(22, Report({})), needs_host_root=True)
     row = contained(client(), {"proxy": peeking}, ScriptedLab)["rows"][0]
     assert (row["verdict"], row["said"]) == ("skipped", doctor.NO_HOST_ROOT)
+
+
+def test_doctor_warns_when_hostboxd_had_to_put_back_holders(monkeypatch, capsys):
+    for answer, warned in (({"holdersPutBack": 3}, True), ({}, False), (None, False)):
+        monkeypatch.setattr(doctor, "pool_answer", lambda box, answer=answer: answer)
+        doctor.run(None, Namespace(isolation=False, json=False))
+        said = capsys.readouterr().out
+        assert ("put back 3" in said and "label!=hostbox.hold" in said) is warned
+
+
+class NetworkedLab(ScriptedLab):
+    egress = None
+
+    def contain(self, attack):
+        NetworkedLab.seen.append((attack.row, self.egress))
+        return Report({})
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_isolation_runs_rows_9_to_11_again_on_an_allowlist_machine(monkeypatch, root):
+    monkeypatch.setattr(doctor, "host_root", lambda: root)
+    NetworkedLab.seen, listed = [], doctor.ALLOWLIST
+    rows = {row: attack(row, Report({})) for row in (8, 9, 10, 11)}
+    found = contained(client(), rows, NetworkedLab)
+    probed = [(9, listed), (11, listed)] if root else []
+    assert sorted(NetworkedLab.seen, key=str) == sorted(
+        [(8, None), (9, None), (10, None), (11, None), (10, listed), *probed], key=str
+    )
+    names = [(row["attack"], row["verdict"]) for row in found["rows"]]
+    assert ("attack 10, allowlist", "held") in names
+    verdict = "held" if root else "skipped"
+    for row in (9, 11):
+        assert (f"attack {row}, allowlist", verdict) in names

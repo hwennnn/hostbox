@@ -142,3 +142,15 @@ def test_the_page_has_one_event_stream_and_draws_only_grey_lines(tmp_path):
             assert f'<div class="spark" id="{chart}"' in page
         assert '<div class="feed" id="feed">' in page and 'id="fresh"' in page
     store.close()
+
+
+def test_an_owner_credential_near_its_end_says_to_connect_again(tmp_path):
+    store = Store(tmp_path / "db")
+    with serving(store) as owner:
+        body = {"name": "owner-0123456789", "scope": "owner", "expiresInDays": 1}
+        assert owner.post("/v1/admin/tokens", json=body).status_code == 201
+        assert owner.get("/").status_code == 200
+        [(dot, what, command)] = needs(owner)
+        assert what.startswith("owner-0123456789 expires in")
+        assert command == "hostbox connect ssh://USER@ADDR --owner"
+    store.close()

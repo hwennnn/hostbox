@@ -168,6 +168,7 @@ async def test_missing_disk_ends_in_error(rig, state):
     await rig.tick()
     machine = rig.machine()
     assert (machine.state, machine.last_error_code) == (S.ERROR, Why.DISK_MISSING)
+    assert "removing unused Docker volumes" in machine.last_error_message
     assert rig.slots() == [] and await rig.runtime.list_instances() == []
 
 

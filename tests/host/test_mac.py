@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from hostbox.host import opt
+from hostbox.host import mac, opt
 from hostbox.host.box import Failed
 from hostbox.host.mac import FORWARDS, Vm, bootstrap, handover, make, plan, template
 from hostbox.host.plan import Refused
+from hostbox.host.steps import Steps
 
 GIB = 2**30
 INSTALL_SH = Path(__file__).parents[2] / "install.sh"
@@ -86,9 +87,11 @@ class Lima:
         self.saved, self.listener, self.runtime = [], None, "docker"
         self.copied = DIGEST
 
-    def __call__(self, argv):
+    def __call__(self, argv, heard=None):
         argv = tuple(argv)
         self.calls.append(argv)
+        if heard and "--sha256" in argv:
+            heard("hostbox: loading the base image took 12 s")
         if any(argv[: len(part)] == part for part in self.broken):
             raise Failed(f"{' '.join(argv)} failed: no")
         match argv:
@@ -139,7 +142,7 @@ def test_the_mac_shows_the_linux_self_test_result(tmp_path, capsys, result):
     lima = Lima(tmp_path)
     line = f"Self-test {result}"
 
-    def run(argv):
+    def run(argv, heard=None):
         return (
             f"{line}\nhostbox connect elsewhere\n" if "install" in argv else lima(argv)
         )
@@ -148,9 +151,11 @@ def test_the_mac_shows_the_linux_self_test_result(tmp_path, capsys, result):
     assert capsys.readouterr().out == line + "\n"
 
 
-def test_the_host_is_made_step_by_step(tmp_path, capsys):
+def test_the_host_is_made_step_by_step(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(mac, "STEPS", Steps())
     lima = Lima(tmp_path)
     made = lima.make()
+    assert mac.STEPS.took["loading the base image"] == 12
     assert (made["runtime"], made["pool"]) == ("docker", POOL)
     said = capsys.readouterr().err.splitlines()
     steps = ("finding limactl", "listing Lima's virtual machines",

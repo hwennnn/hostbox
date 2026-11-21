@@ -1,6 +1,8 @@
 from pathlib import Path
+from urllib.parse import quote
 
 from hostbox.cli.commands import show
+from hostbox.cli.connect import open_page
 from hostbox.client.client import Client
 
 
@@ -24,3 +26,10 @@ def screenshot(client: Client, args) -> None:
     path = Path(args.output or f"{args.machine}.png")
     path.write_bytes(png)
     show(args, {"path": str(path), "bytes": len(png)}, f"wrote {path}")
+
+
+def open_screen(client: Client, args) -> None:
+    """Signed in as hostbox open signs in. The page asks for its own tickets,
+    so none is ever in the address."""
+    name = client.machine(args.machine)["name"]
+    open_page(client, args, f"/m/{quote(name, safe='')}/screen")

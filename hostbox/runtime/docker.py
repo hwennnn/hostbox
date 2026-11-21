@@ -34,6 +34,12 @@ USERS = {"agent": 0, "init": 1, "desktop": 2}
 HOMES = (("home", "agent", 0o755), ("desktop", "desktop", 0o700))
 SNAPSHOT, SNAPSHOT_BYTES = "hostbox.snapshot", "hostbox.snapshot_bytes"
 HELPER = "hostbox.helper"
+GONE = (
+    "is gone from the Docker engine: another tool on this host removed it, most "
+    "likely a prune of unused Docker volumes"
+)
+DISK_GONE = f"the machine's disk {GONE}; delete the machine, or make it from a snapshot"
+SNAPSHOT_GONE = f"the snapshot's copy {GONE}; delete the snapshot: it cannot come back"
 COPY = (
     "find /to -mindepth 1 -delete && cp -a /from/. /to/ && "
     "for user in 0 1 2; do find /to -uid $(($1 + user)) "
@@ -66,6 +72,15 @@ def launched(argv: list[str], user: str) -> list[str]:
 def disk_volumes(machine_id: str, layers: tuple[str, ...] = LAYERS) -> list[str]:
     made = [f"hostbox-{layer}-{machine_id}" for layer in layers]
     return [*made, f"hostbox-disk-{machine_id}"]
+
+
+def holder_name(kind: str, id: str) -> str:
+    return f"hostbox-keep-{kind}-{id}"
+
+
+def prunable(volume: dict[str, Any] | None) -> bool:
+    """The engine's prune never takes a volume made with options, by design."""
+    return volume is not None and not volume.get("Options")
 
 
 def snapshot_volumes(snapshot_id: str) -> tuple[str, str]:
@@ -373,7 +388,10 @@ class DockerRuntime:
         self.held_uids: set[int] = set()
         self._copying: set[str] = set()
         self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
-        self.building = asyncio.Lock()
+        self.building, self.keeping = asyncio.Lock(), asyncio.Lock()
+        self.newest: str | None = None
+        self.put_back, self._held_last = 0, {"templates": set(), "volumes": set()}
+        self._listed: dict[str, Template] = {}
         self.proxy = f"{egress.NAME}-{install_id}"
         self.egress_owner, self.proxy_uid = f"{install_id}/egress", None
         self.sent: tuple[str | None, bytes] = (None, b"")
@@ -408,26 +426,51 @@ class DockerRuntime:
                 min_mem_mib=mem, egress_hosts=hosts,
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
-        return [template for _, template in sorted(found, key=lambda x: x[0])]
+        listed = [template for _, template in sorted(found, key=lambda x: x[0])]
+        self.newest = listed[-1].digest if listed else None
+        return listed
 
     async def hold_templates(self) -> None:
         """Gives each listed version a holder, and removes a holder whose version is
         not listed. Two listings when nothing changed."""
         if self.holding is None:
             return
-        listed = {
-            f"hostbox-hold-{t.id}-{t.version}": t
-            for t in await self.list_templates() if self.holding(t.id)
-        }  # fmt: skip
+        listed = await self._held_templates()
+        lost = [t for name, t in self._listed.items() if name not in listed]
+        if [t for t in lost if await self._retag(t)]:
+            listed = await self._held_templates()
+        self._listed = listed
         held = {
             c["Names"][0][1:]: c["Id"]
             for c in await self._labelled("containers/json", HOLD)
-            if self.holding(c["Labels"][HOLD])
+            if INSTALL not in c["Labels"] and self.holding(c["Labels"][HOLD])
         }
         for name in held.keys() - listed.keys():
             await self.engine.request("DELETE", f"/containers/{held[name]}?v=1&force=1")
+        self._missed("templates", listed, listed.keys() - held.keys())
         for name in listed.keys() - held.keys():
             await self._hold(name, listed[name])
+
+    def _missed(self, kind: str, wanted: Iterable[str], missing: set[str]) -> None:
+        """A holder there at the last pass and gone now: another tool removed it."""
+        self.put_back += len(self._held_last[kind] & missing)
+        self._held_last[kind] = set(wanted)
+
+    async def _held_templates(self) -> dict[str, Template]:
+        listed, held = await self.list_templates(), self.holding or (lambda _: False)
+        return {f"hostbox-hold-{t.id}-{t.version}": t for t in listed if held(t.id)}
+
+    async def _retag(self, template: Template) -> bool:
+        """An image prune on the containerd image store takes every tag off an image
+        that a guest still runs. Such a version alone gets its own tag back."""
+        query = quote(json.dumps({"ancestor": [template.digest]}))
+        path = f"/containers/json?filters={query}"
+        if not (await self.engine.request("GET", path))[1]:
+            return False
+        repo, tag = f"hostbox-template-{template.id}", template.version
+        path = f"/images/{template.digest}/tag?repo={repo}&tag={tag}"
+        self.put_back += 1
+        return (await self.engine.request("POST", path))[0] == 201
 
     async def _hold(self, name: str, template: Template) -> None:
         """A version listed by `latest` alone has no tag of its own: then its id."""
@@ -444,6 +487,67 @@ class DockerRuntime:
             if status != 404:  # 409: a container that is no holder has its name.
                 return logging.warning("cannot hold %s: %s %s", name, status, said)
         logging.warning("cannot hold %s: the engine has no image %s", name, own)
+
+    async def hold_volumes(self) -> None:
+        """Gives each whole disk and each snapshot a holder, and removes one whose
+        volumes are gone. Holders are listed before volumes, so one made since is not
+        taken for one whose volumes are gone, and no removal runs in between."""
+        async with self.keeping:
+            listed = await self._list("containers/json", HOLD)
+            held = {c["Names"][0][1:]: c["Id"] for c in listed}
+            volumes = {v["Name"]: v for v in await self._list("volumes")}
+            wanted: dict[str, tuple[str, list[str]]] = {}
+            for labels in (v["Labels"] for v in volumes.values()):
+                if GIB in labels:
+                    kind, id = "disk", labels[MACHINE]
+                    parts = self._volumes(id)
+                elif SNAPSHOT in labels:
+                    kind, id = "snapshot", labels[SNAPSHOT]
+                    parts = list(snapshot_volumes(id))
+                else:
+                    continue
+                bare = [p for p in parts if prunable(volumes.get(p))]
+                if bare:
+                    wanted[holder_name(kind, id)] = kind, bare
+            for name in held.keys() - wanted.keys():
+                await self.engine.request("DELETE", f"/containers/{held[name]}?force=1")
+            missing = sorted(wanted.keys() - held.keys())
+            self._missed("volumes", wanted, set(missing))
+            made = [n for n in missing if await self._keep(n, *wanted[n])]
+        if made:
+            logging.warning(
+                "%d disks and snapshots had no holder, so a prune of unused volumes "
+                "could take them: made one for each (%s)", len(made), ", ".join(made)
+            )  # fmt: skip
+
+    async def _keep(self, name: str, kind: str, volumes: list[str]) -> bool:
+        """A holder mounts only volumes that exist: the engine makes one it lacks. Its
+        image is the newest template last listed, and listed again once it is gone."""
+        mounts = [
+            {"Type": "volume", "Source": v, "Target": f"/{v}", "ReadOnly": True}
+            for v in volumes
+        ]  # fmt: skip
+        body = {
+            "Entrypoint": [PROCESS_1], "Labels": {INSTALL: self.install_id, HOLD: kind},
+            "HostConfig": {"NetworkMode": "none", "CapDrop": ["ALL"], "Mounts": mounts},
+        }  # fmt: skip
+        path, status, said = f"/containers/create?name={quote(name)}", 404, None
+        for fresh in (False, True):
+            if (fresh or self.newest is None) and not await self.list_templates():
+                said = "no template to make it from"
+                break
+            body["Image"] = self.newest
+            status, said = await self.engine.request("POST", path, body)
+            if status != 404:
+                break
+        if status not in (201, 409):  # 409: made since the listing
+            logging.warning("cannot hold %s: %s %s", name, status, said)
+        return status == 201
+
+    async def _unkeep(self, name: str) -> None:
+        mine, named = f"{INSTALL}={self.install_id}", [f"^/{name}$"]
+        for c in await self._labelled("containers/json", mine, HOLD, name=named):
+            await self.engine.request("DELETE", f"/containers/{c['Id']}?force=1")
 
     async def _list(self, kind: str, *labels: str) -> list[dict[str, Any]]:
         return await self._labelled(kind, f"{INSTALL}={self.install_id}", *labels)
@@ -512,7 +616,7 @@ class DockerRuntime:
         if source is not None:
             parts = {await self._owner(name) for name in snapshot_volumes(source)}
             if parts != {self.install_id}:
-                raise base.DiskMissing(machine_id)
+                raise base.DiskMissing(machine_id, SNAPSHOT_GONE)
         labels = {MACHINE: machine_id}
         made = [await self._create_volume(n, Labels=labels) for n in layers]
         labels |= {GIB: str(size_gib)}
@@ -536,6 +640,9 @@ class DockerRuntime:
             self.held_uids.discard(uid)
         if self.pool and source is not None:
             await self._remove_volumes(machine_id, disk_volumes(machine_id)[:1])
+        if not self.pool:
+            name, volumes = holder_name("disk", machine_id), self._volumes(machine_id)
+            await self._keep(name, "disk", volumes)
 
     async def _restore(
         self, machine_id: str, source: str, uid: int, options: dict[str, str]
@@ -588,6 +695,10 @@ class DockerRuntime:
                     raise base.DiskBusy(id)
 
     async def remove_disk(self, machine_id: str) -> None:
+        async with self.keeping:
+            await self._remove_disk(machine_id)
+
+    async def _remove_disk(self, machine_id: str) -> None:
         volumes = disk_volumes(machine_id)
         labels = await self._volume_labels(volumes[-1])
         owners = {await self._owner(name) for name in volumes} - {None}
@@ -595,6 +706,7 @@ class DockerRuntime:
             if labels is not None and self.install_id not in owners:
                 return
             raise base.DiskBusy(machine_id)
+        await self._unkeep(holder_name("disk", machine_id))
         if self.pool:
             for name in volumes:
                 await self._remove_stranded_helpers(name)
@@ -614,22 +726,30 @@ class DockerRuntime:
             return saved[snapshot_id]
         owners = await self._disk_owners(machine_id)
         if None in owners:
-            raise base.DiskMissing(machine_id)
+            raise base.DiskMissing(machine_id, DISK_GONE)
         container = f"/containers/hostbox-{machine_id}/json"
         running = (await self.engine.request("GET", container))[0] == 200
         taken = {await self._owner(name) for name in (files, seal)}
         if running or owners != {self.install_id} or taken - {None, self.install_id}:
             raise base.DiskBusy(machine_id)
         uid = await self._disk_uid(machine_id)
-        await self._create_volume(files, Labels={})
+        pooled = {"DriverOpts": self.pool.snapshot(snapshot_id)} if self.pool else {}
+        await self._create_volume(files, Labels={}, **pooled)
         upper = self._volumes(machine_id)[0]
         size = await self._copy(upper, files, (uid, self.uids.first))
         labels = {SNAPSHOT: snapshot_id, SNAPSHOT_BYTES: str(size)}
-        await self._create_volume(seal, Labels=labels)
+        await self._create_volume(seal, Labels=labels, **pooled)
+        if not self.pool:
+            name = holder_name("snapshot", snapshot_id)
+            await self._keep(name, "snapshot", [files, seal])
         return size
 
     async def remove_snapshot(self, snapshot_id: str) -> None:
-        await self._remove_volumes(snapshot_id, snapshot_volumes(snapshot_id))
+        async with self.keeping:
+            await self._unkeep(holder_name("snapshot", snapshot_id))
+            await self._remove_volumes(snapshot_id, snapshot_volumes(snapshot_id))
+            if self.pool:
+                await self.pool.remove(snapshot_id, "snapshots")
 
     async def list_snapshots(self) -> list[base.SnapshotInfo]:
         return [
@@ -667,7 +787,7 @@ class DockerRuntime:
             if owners - {None, self.install_id}:
                 raise base.DiskBusy(spec.machine_id)
             if None in owners:
-                raise base.DiskMissing(spec.machine_id)
+                raise base.DiskMissing(spec.machine_id, DISK_GONE)
             if spec.restore:
                 raise base.ImageMissing(spec.machine_id)
             create = f"/containers/create?name=hostbox-{spec.machine_id}"
@@ -1121,6 +1241,9 @@ class DockerRuntime:
 
     async def set_clocks(self) -> None:
         """A container has the host's clock."""
+
+    async def mend_route(self) -> None:
+        """The proxy's route out is the engine's, in rules only the engine puts back."""
 
     async def egress_counts(self) -> dict[tuple[str, str], int]:
         """What the proxy counted, read over its control channel."""

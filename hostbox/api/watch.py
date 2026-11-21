@@ -43,7 +43,7 @@ class Seen(NamedTuple):
 
 
 def seen(state) -> Seen:
-    now = datetime.now(UTC)
+    now = state.now()
     with state.store.transaction() as tx:
         machines, slots = tx.live_machines(), tx.slots()
         active = {
@@ -81,6 +81,7 @@ def pool(state) -> dict[str, object]:
         "machines": {state: states[state] for state in COUNTED},
         "orphans": {"instances24h": lost, **reconciler.orphans},
         "invariantViolations": violations.total(),
+        "holdersPutBack": getattr(state.runtime, "put_back", 0),
         "disk": {
             "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
             "budgetGiB": state.host.disk_budget_gib,
@@ -184,6 +185,6 @@ async def stream_events(request: Request) -> Response:
     ref = request.query_params.get("machineId")
     with store.transaction() as tx:
         machine = find(tx, ref).id if ref else None
-        start = tx.last_event() if seq is None else seq
+        start = tx.last_event() if seq is None else max(seq, tx.first_event() - 1)
     events = feed(store, start, machine, CALLER.get())
     return StreamingResponse(events, media_type="text/event-stream")

@@ -21,7 +21,7 @@ from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.types import TokenScope as Scope
 
 PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"), ("POST", "/v1/session"))
-PAGE = ("GET", "/")
+PAGES = re.compile(r"/|/m/[^/]+/screen")
 COOKIE = "hostbox_session"
 SESSION_SECONDS = 30 * 24 * 3600
 NOT_FROM_A_PAGE = ("none", "same-origin")
@@ -35,20 +35,25 @@ ENDED = "the token is wrong, revoked, or expired"
 TOKEN_POLL_SECONDS = 0.05
 HOLDER = "hostbox.holder"
 SESSION_KEY = "hostbox.session"
+OWNER_BEARER = "hostbox.owner"
 OWNER = frozenset()
-ALL = frozenset({Scope.ALL})
-WIDE = frozenset({Scope.OWN, Scope.ALL})
+PAIRED = frozenset({Scope.OWNER})
+ALL = frozenset({Scope.ALL, Scope.OWNER})
+WIDE = frozenset({Scope.OWN, Scope.ALL, Scope.OWNER})
 ANY = frozenset(Scope)
+EVERYTHING = (Scope.ALL, Scope.OWNER)
 ONE = "/v1/machines/{id}"
 MACHINE_MAY_NOT_SET = ("deleteAfterSeconds", "egress", "secrets")
 RULES = {
     **dict.fromkeys((
         "GET /healthz", "POST /v1/pair", "POST /v1/session", "GET /",
-        "POST /v1/admin/pair", "GET /metrics",
-        "POST /v1/admin/gc", "POST /v1/admin/tokens", "GET /v1/admin/tokens",
-        "DELETE /v1/admin/tokens/{id}", "PUT /v1/secrets/{name}",
-        "POST /v1/machines/{id}/access",
+        "POST /v1/admin/pair", "GET /metrics", "POST /v1/admin/gc",
+        "POST /v1/machines/{id}/access", "GET /m/{id}/screen", "GET /web/{name}",
     ), OWNER),
+    **dict.fromkeys((
+        "POST /v1/admin/tokens", "GET /v1/admin/tokens",
+        "DELETE /v1/admin/tokens/{id}", "PUT /v1/secrets/{name}",
+    ), PAIRED),
     **dict.fromkeys((
         "POST /v1/admin/reap", "POST /v1/admin/drain", "GET /v1/secrets",
         "DELETE /v1/secrets/{name}",
@@ -168,6 +173,11 @@ def refuse_by_route(request: Request, token: t.Token) -> None:
                 raise ApiError(Http.PERMISSION_DENIED, said)
 
 
+def by_the_owner_token(request: Request) -> bool:
+    """The bearer owner token itself, not the dashboard's cookie."""
+    return request.scope.get(OWNER_BEARER, False)
+
+
 def caller_id() -> t.TokenId | None:
     token = CALLER.get()
     return token.id if token else None
@@ -217,7 +227,7 @@ def owned_by() -> t.TokenId | None:
     """What reads says of own, for a listing cut down in SQL. None sees it all. A
     machine token has no such route, and if it did it would match no row."""
     token = CALLER.get()
-    return token.id if token and token.scope is not Scope.ALL else None
+    return token.id if token and token.scope not in EVERYTHING else None
 
 
 def reads(token: t.Token | None, row, of: t.Machine | None = None) -> bool:
@@ -225,7 +235,7 @@ def reads(token: t.Token | None, row, of: t.Machine | None = None) -> bool:
     or an event. The owner and `all` read everything. `own` reads the machines and
     snapshots it made, and the operations and events of those machines. `machine`
     reads its machine, and the operations it asked for and the snapshots it saved."""
-    if token is None or token.scope is Scope.ALL:
+    if token is None or token.scope in EVERYTHING:
         return True
     if token.scope is Scope.MACHINE:
         if isinstance(row, t.Operation | t.Snapshot):
@@ -296,11 +306,12 @@ def session_live(value: str | None, token: str, now: datetime) -> bool:
 
 
 def by_cookie(request: Request, token: str) -> None:
-    value, page = request.cookies.get(COOKIE), (request.method, request.url.path)
-    if value is None and page != PAGE:
+    value = request.cookies.get(COOKIE)
+    page = request.method == "GET" and PAGES.fullmatch(request.url.path)
+    if value is None and not page:
         raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
     if not session_live(value, token, datetime.now(UTC)):
-        if page == PAGE:
+        if page:
             return
         said = "the dashboard session has ended; sign in again"
         raise ApiError(Http.INVALID_KEY, said)
@@ -346,6 +357,9 @@ def admit(request: Request, token: str, counted: Callable) -> None:
         agent = resolve(request, header.removeprefix("Bearer "))
         CALLER.set(agent)
         request.scope[HOLDER] = agent.id
+        if request.url.path == MCP and agent.scope is Scope.OWNER:
+            said = "/mcp takes an agent token, never one of scope owner"
+            raise ApiError(Http.PERMISSION_DENIED, said)
         if request.url.path == MCP:
             LOG.info("POST /mcp %s by token %s", request.state.id, agent.id)
         counted(request)
@@ -358,3 +372,4 @@ def admit(request: Request, token: str, counted: Callable) -> None:
         said = "/mcp takes an agent token, never the owner token"
         raise ApiError(Http.PERMISSION_DENIED, said)
     request.state.signed_in = True
+    request.scope[OWNER_BEARER] = True

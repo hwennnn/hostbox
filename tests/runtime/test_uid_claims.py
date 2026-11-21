@@ -29,7 +29,7 @@ class SharedEngine:
             if self.cut_after_landing and "hostbox.uid" in body["Labels"]:
                 raise base.RuntimeUnavailable("the reply was lost")
             return 201, {"Mountpoint": f"/v/{body['Name']}/_data"}
-        if path.startswith("/containers/json"):
+        if path.startswith(("/containers/json", "/images/json")):
             return 200, []
         if method == "DELETE":
             del self.volumes[name]

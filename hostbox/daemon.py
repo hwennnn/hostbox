@@ -282,8 +282,8 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
     try:
         app = create_app(
             store, runtime, host, token, token_file=token_file, mcp=remote, port=served,
-            firewall=Firewall(Path(FIREWALL_PATH)) if where.config == INSTALL.config
-            else None,
+            firewall=Firewall(Path(FIREWALL_PATH), mend=runtime.mend_route)
+            if where.config == INSTALL.config else None,
         )
     except ValueError as error:
         raise CannotStart(str(error)) from error

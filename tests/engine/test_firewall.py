@@ -8,6 +8,7 @@ from rig import Rig, bounded
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as T
 from hostbox.engine.firewall import LIST, Firewall, nft
+from hostbox.runtime.base import RuntimeUnavailable
 
 FILE = Path("/etc/hostbox/firewall.nft")
 TABLE = 'table inet hostbox {\n\tchain input {\n\t\tiifname "hostbox-*" drop\n\t}\n}\n'
@@ -138,3 +139,27 @@ def test_nft_says_the_first_line_of_its_error(tmp_path):
     shown.write_text(f"#!/bin/sh\necho '{SAID}' >&2\necho '   ^' >&2\nexit 1\n")
     shown.chmod(0o755)
     assert asyncio.run(nft((str(shown), "-f", "x"))) == (1, "", SAID)
+
+
+
+def test_the_route_out_is_mended_once_the_table_holds_and_degrades_until_it_is(caplog):
+    host, refused, calls = Nft(), [], []
+
+    async def mend():
+        calls.append(1)
+        if refused:
+            raise RuntimeUnavailable(refused[0])
+
+    firewall = Firewall(FILE, run=host, mend=mend)
+    host.table, host.refused = None, "Error: Operation not permitted"
+    check(firewall, 2)
+    assert not calls and "table inet hostbox is missing" in firewall.down
+    host.refused, refused[:] = "", ["the egress proxy's route out lost its rules"]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        check(firewall, 3)
+    back = f"the firewall table inet hostbox was missing: loaded {FILE} again"
+    assert firewall.down == refused[0] and caplog.messages == [back, refused[0]]
+    refused.clear()
+    check(firewall)
+    assert firewall.down is None and len(calls) == 4

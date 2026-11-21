@@ -17,13 +17,14 @@ def put(client: Client, args) -> None:
     more = given(header=args.header, format=args.format)
     flags = [f"--{k}={v}" for k, v in more.items()]
     flags += [word for each in args.hosts for word in ("--host", each)]
-    there = on_the_host(picked(args), "set", flags, args.name, "secrets", body["value"])
+    sent = (flags, args.name, "secrets", body["value"])
+    there = on_the_host(picked(args), "set", *sent, client=client)
     made = there or client.put_secret(args.name, body | more)
     show(args, made, f"{made['name']} stored, version {made['version']}")
 
 
 def ls(client: Client, args) -> None:
-    there = on_the_host(picked(args), "ls", group="secrets")
+    there = on_the_host(picked(args), "ls", group="secrets", client=client)
     found = [
         {"name": x["name"], "hosts": x["hosts"], "version": x["version"]}
         for x in (there["secrets"] if there else client.secrets())
@@ -38,6 +39,7 @@ def rm(client: Client, args) -> int:
     if not confirmed(args, f"secret {args.name}"):
         print("Nothing was deleted.", file=sys.stderr)
         return 1
-    there = on_the_host(picked(args), "rm", ["--yes"], args.name, "secrets")
+    sent = (["--yes"], args.name, "secrets")
+    there = on_the_host(picked(args), "rm", *sent, client=client)
     show(args, there or client.delete_secret(args.name), f"{args.name} deleted")
     return 0

@@ -19,6 +19,12 @@ class DiskPool:
     def folder(self, machine_id: str) -> Path:
         return self.root / "disks" / machine_id
 
+    def snapshot(self, snapshot_id: str) -> dict[str, str]:
+        """A snapshot's folder, made if missing, as options for its bind volumes."""
+        folder = self.root / "snapshots" / snapshot_id
+        folder.mkdir(parents=True, exist_ok=True)
+        return {"type": "none", "o": "bind", "device": str(folder)}
+
     def device(self) -> str:
         found = os.stat(self.root).st_dev
         sysfs = f"/sys/dev/block/{os.major(found)}:{os.minor(found)}"
@@ -53,8 +59,8 @@ class DiskPool:
         rows = (line.split() for line in report.splitlines() if line.strip())
         return {int(row[0].lstrip("#")): int(row[1]) * 2**10 for row in rows}
 
-    async def remove(self, machine_id: str) -> None:
-        folder = self.folder(machine_id)
+    async def remove(self, machine_id: str, kind: str = "disks") -> None:
+        folder = self.root / kind / machine_id
         try:
             await asyncio.to_thread(shutil.rmtree, folder)
         except FileNotFoundError as error:

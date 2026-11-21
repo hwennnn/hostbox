@@ -52,7 +52,7 @@ def test_start_reason_reaches_every_surface(fake, monkeypatch, capsys, caplog,
     name = "c" if action == "create" else "t"
     operation = client.operations(name)[0]
     assert operation["error"]["message"] == reason
-    assert client.machine(name)["lastError"]["message"] == reason
+    assert client.machine(name)["lastError"]["message"].endswith(f"Cause: {reason}")
     assert cli.main(["get", name]) == 0
     assert reason in capsys.readouterr().out
     records = [r.getMessage() for r in caplog.records
@@ -123,4 +123,4 @@ def test_real_engine_start_refusal(docker, monkeypatch, capsys):
     assert cli.main(["start", "t"]) == 75
     assert ENGINE in capsys.readouterr().err
     assert ENGINE == docker.client.operations("t")[0]["error"]["message"]
-    assert ENGINE == docker.client.machine("t")["lastError"]["message"]
+    assert docker.client.machine("t")["lastError"]["message"].endswith(ENGINE)

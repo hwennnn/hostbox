@@ -94,6 +94,7 @@ def add_settings(parser: ArgumentParser) -> None:
 
 def add_create(add) -> None:
     parser = add("create", commands.create, "make a machine and start it")
+    parser.set_defaults(maker=True)
     add_settings(parser)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--template", metavar="T", help="id or id@version")
@@ -222,6 +223,7 @@ def add_guest(add) -> None:
     raw(run)
     run.add_argument("command", **command)
     once = add("run", guest.run, "create a machine, run a command, delete the machine")
+    once.set_defaults(maker=True)
     source = once.add_mutually_exclusive_group()
     source.add_argument("--template", metavar="T", help="id or id@version")
     source.add_argument("--snapshot", metavar="S", help="start from this snapshot")
@@ -255,9 +257,9 @@ def add_files(add) -> None:
     fetch.add_argument("local", nargs="?", metavar="LOCAL", help="default its name")
 
 
-def group(verbs, common: ArgumentParser, name: str, said: str):
+def group(verbs, common: ArgumentParser, name: str, said: str, **defaults):
     parent = verbs.add_parser(name, help=said, description=said)
-    parent.set_defaults(here=False)
+    parent.set_defaults(here=False, **defaults)
     verbs = parent.add_subparsers(dest=name, required=True, metavar="COMMAND")
 
     def verb(name: str, run, said: str, flags=common) -> ArgumentParser:
@@ -271,6 +273,7 @@ def group(verbs, common: ArgumentParser, name: str, said: str):
 def add_snapshot(add, verbs, common: ArgumentParser) -> None:
     verb = group(verbs, common, "snapshot", "save, list, or delete copies of a disk")
     save = verb("save", commands.snapshot_save, "copy a stopped machine's disk")
+    save.set_defaults(maker=True)
     save.add_argument("machine", help="id or name")
     save.add_argument("--name", required=True, metavar="N", help="what to call it")
     verb("ls", commands.snapshot_ls, "list snapshots")
@@ -279,6 +282,7 @@ def add_snapshot(add, verbs, common: ArgumentParser) -> None:
     remove.add_argument("--yes", action="store_true", help="do not ask first")
     said = "copy a stopped machine: snapshot, create from it, delete the snapshot"
     fork = add("fork", commands.fork, said)
+    fork.set_defaults(maker=True)
     fork.add_argument("machine", help="id or name")
     fork.add_argument("--name", required=True, metavar="N", help="the new machine")
 
@@ -315,10 +319,11 @@ def add_desktop(verbs, common: ArgumentParser) -> None:
     for name, said in (
         ("start", "start the screen"), ("stop", "end the screen and its programs"),
         ("status", "say whether the screen runs"),
+        ("open", "watch the screen in a browser, view only"),
         ("screenshot", "save the screen as a PNG"),
     ):  # fmt: skip
-        run = desktop.screenshot if name == "screenshot" else desktop.action(name)
-        parser = verb(name, run, said)
+        runs = {"screenshot": desktop.screenshot, "open": desktop.open_screen}
+        parser = verb(name, runs.get(name) or desktop.action(name), said)
         parser.add_argument("machine", help="id or name")
     parser.add_argument("-o", dest="output", metavar="FILE", help="default MACHINE.png")
 
@@ -337,7 +342,8 @@ def add_admin(verbs, common: ArgumentParser) -> None:
 
 
 def add_tokens(verbs, common: ArgumentParser) -> None:
-    verb = group(verbs, common, "token", "let an agent client in, or end its access")
+    said = "let an agent client in, or end its access"
+    verb = group(verbs, common, "token", said, credential="quiet")
     create = verb("create", tokens.create, "make an agent token; prints it once")
     create.add_argument("name", help="what to call the client")
     scope = create.add_mutually_exclusive_group()
@@ -346,20 +352,29 @@ def add_tokens(verbs, common: ArgumentParser) -> None:
         "--all", dest="scope", action="store_const", const="all",
         help="every tool on every machine; needs an expiry",
     )  # fmt: skip
+    scope.add_argument(
+        "--owner", dest="scope", action="store_const", const="owner",
+        help="every route but /mcp, for the owner's own computer; needs an expiry",
+    )  # fmt: skip
     create.add_argument("--max-machines", type=positive, metavar="N", help="for own")
     create.add_argument(
         "--expires", type=expiry, default="90d", metavar="90d|never", help="1 to 365d"
     )
-    verb("ls", tokens.ls, "agent tokens: scope, last used, expiry, machines")
+    shown = verb("ls", tokens.ls, "agent tokens: scope, last used, expiry, machines")
+    by = "only those this owner credential made"
+    shown.add_argument("--made-by", metavar="NAME", help=by)
     end = verb("revoke", tokens.revoke, "end a token now")
-    end.add_argument("name", help="id or name")
+    end.add_argument("name", nargs="?", help="id or name")
     end.add_argument("--stop", action="store_true", help="also stop its machines")
+    end.add_argument("--made-by", metavar="NAME", help=f"every live one, {by}")
+    end.add_argument("--yes", action="store_true", help="with --made-by, do not ask")
     said = "on the host: a new owner token; agent tokens still work"
     verb("rotate-owner", tokens.rotate_owner, said).set_defaults(here=True)
 
 
 def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
-    verb = group(verbs, common, "secrets", "store credentials the egress proxy sends")
+    said = "store credentials the egress proxy sends"
+    verb = group(verbs, common, "secrets", said, credential="quiet")
     said = "store a value from stdin or a hidden prompt; HOSTBOX_HOST picks the host"
     put = verb("set", secrets.put, said, plain)
     # The client of a host saved by ssh:// or lima sends this, so the command
@@ -455,12 +470,24 @@ def build() -> ArgumentParser:
         "--machine", type=machine, metavar="M",
         help="save a token that reaches only this machine",
     )
+    joining.add_argument(
+        "--owner", action="store_true",
+        help="ssh:// only: one sudo now, then every command but hostbox mcp "
+        "acts as the owner",
+    )
     add_host(add, plain)
     saved = group(verbs, plain, "hosts", "the hosts connect saved; * is the default")
     saved("ls", connect.hosts, "each saved host").set_defaults(here=True)
     picked = saved("use", connect.use, "make a saved host the default")
     picked.set_defaults(here=True)
     picked.add_argument("name", type=connect.host_name, help="a saved host")
+    said = "forget a saved host here, and revoke its owner credential"
+    dropped = saved("rm", connect.forget, said)
+    dropped.set_defaults(here=True)
+    dropped.add_argument("name", type=connect.host_name, help="a saved host")
+    dropped.add_argument(
+        "--force", action="store_true", help="forget it here though the revoke failed"
+    )
     add("pair", connect.pair, "print a one-use pairing code for a new client")
     add("open", connect.open_page, "open the dashboard in a browser, signed in")
     said = "probe this host and say what would stop an install"

@@ -291,6 +291,7 @@ def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
         database.executemany("INSERT INTO machines VALUES (?, ?, ?)", rows_in)
         database.execute("INSERT INTO snapshots VALUES ('base', 'snapped22222')")
     machine.containers |= {"hostbox-hold-base-orphan333333", "hostbox-hold-base-x"}
+    machine.images |= {"named1111111", "snapped22222", "orphan333333"}
     host.upgrade(box, newer, FACTS)
     assert sorted(path.name for path in templates.iterdir()) == [
         "aaaaaaaaaaaa", "bbbbbbbbbbbb", "named1111111", "snapped22222",
@@ -437,8 +438,10 @@ def test_an_upgrade_that_fails_before_it_migrates_leaves_the_old_base_as_it_was_
 def test_an_upgrade_that_cannot_write_its_marker_gives_the_old_base_its_tags_back(
     box, machine, installed, newer, monkeypatch
 ):
-    def full(*_):
-        raise OSError(28, "No space left on device")
+    def full(box, path, *rest):
+        if "/templates/" in path:
+            raise OSError(28, "No space left on device")
+        return own.write(box, path, *rest)
 
     monkeypatch.setattr("hostbox.host.release.write", full)
     machine.calls = []

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS operations (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_active ON operations (machine_id) WHERE state IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS operations_of_machine ON operations (machine_id, created_at);
+CREATE INDEX IF NOT EXISTS operations_last_run ON operations (machine_id, created_at, id) WHERE type IN ('create', 'start', 'resume');
 
 CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, machine_id TEXT NOT NULL, template_id TEXT NOT NULL,
@@ -32,7 +33,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
 
 CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, machine_id TEXT, max_machines INTEGER NOT NULL,
-    sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT, last_used TEXT, revoked TEXT
+    sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT, last_used TEXT, revoked TEXT,
+    made_by TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS secrets (

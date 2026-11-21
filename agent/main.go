@@ -41,6 +41,7 @@ func mountPlan() []mount {
 	return []mount{{"proc", "/proc", "proc", 0, ""}, {"sys", "/sys", "sysfs", 0, ""}, {"dev", "/dev", "devtmpfs", 0, ""},
 		{"shm", "/dev/shm", "tmpfs", 0, ""}, {"tmp", "/tmp", "tmpfs", 0, ""},
 		{"run", "/run", "tmpfs", msNosuid | msNodev | msNoexec, "size=16m,uid=1001,gid=1001,mode=0755"},
+		{"desktop", "/run/hostbox-desktop", "tmpfs", msNosuid | msNodev | msNoexec, "size=1m,nr_inodes=64,uid=1002,gid=1002,mode=0700"},
 		{"/dev/vdb", "/data", "ext4", msNosuid | msNodev, ""}}
 }
 
@@ -219,6 +220,13 @@ func run(conn io.ReadWriteCloser, req request, uid uint32) {
 	err := errors.Join(stdoutErr, stderrErr, stdinErr)
 	if err == nil {
 		defer stdin.Close()
+		// As runc does: a command may open its own stdio again, as scrot opens
+		// /dev/stdout, and a pipe made by root lets no other user open it.
+		for _, end := range []any{stdoutPipe, stderrPipe, cmd.Stdin} {
+			if file, ok := end.(*os.File); ok && os.Getuid() == 0 {
+				file.Chown(int(uid), int(uid))
+			}
+		}
 		err = cmd.Start()
 		go control(conn, stdin, kill, finished)
 	}

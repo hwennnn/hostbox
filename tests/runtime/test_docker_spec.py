@@ -174,7 +174,7 @@ def exec_engine(labels=MACHINE_ENV):
         if path.endswith("/exec"):
             sent.append(body)
             return 201, {"Id": "e"}
-        if path.startswith("/containers/json"):
+        if path.startswith(("/containers/json", "/images/json")):
             return 200, [{"Id": "c", "Labels": labels}]
         return 200, {"ExitCode": 0, "Running": False, "State": {"OOMKilled": False}}
 
@@ -350,7 +350,7 @@ def volume_engine(*volumes, taken=()):
         if path.startswith("/volumes?"):
             found = [{"Labels": {"hostbox.uid": str(uid)}} for uid in taken]
             return 200, {"Volumes": found}
-        if path.startswith("/containers/json"):
+        if path.startswith(("/containers/json", "/images/json")):
             return 200, []
         return (
             (200, {"Labels": {"hostbox.install": "ours", "hostbox.uid": "201000"}})
@@ -495,7 +495,7 @@ def test_a_removed_pool_disk_loses_its_folder_before_its_volume(tmp_path):
     gone = []
 
     async def request(method, path, body=None):
-        if path.startswith("/containers/json"):
+        if path.startswith(("/containers/json", "/images/json")):
             return 200, []
         if method == "DELETE":
             gone.append((path, folder.exists()))

@@ -2,7 +2,7 @@ import asyncio
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -160,8 +160,10 @@ def test_a_machine_made_and_deleted_after_a_purge_is_not_judged(tmp_path):
 
 def pool_of(store: Store) -> SimpleNamespace:
     reconciler = SimpleNamespace(violations=Counter())
-    return SimpleNamespace(store=store, host=SimpleNamespace(budget=ROOMY),
-                           reconciler=reconciler)  # fmt: skip
+    return SimpleNamespace(
+        store=store, host=SimpleNamespace(budget=ROOMY), reconciler=reconciler,
+        now=lambda: datetime.now(UTC),
+    )  # fmt: skip
 
 
 def test_a_pool_read_costs_the_same_after_many_deletes(tmp_path):

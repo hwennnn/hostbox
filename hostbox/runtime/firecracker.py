@@ -43,6 +43,7 @@ CONNECT_SECONDS, RESTART_SECONDS = 5, 1
 CLOCK_TRIES, CLOCK_SECONDS = 3, 2
 OLD_AGENT = "the guest agent predates the clock frame, so the clock stays as it was"
 CPU_PERIOD_USEC, CPU_WEIGHT, VMM_NOFILE = 100_000, 100, 1024
+VOLUME_NAME = 1024 + 120  # s_volume_name, 16 bytes, in the ext4 superblock
 DRIVE_BYTES_PER_SECOND, DRIVE_OPS_PER_SECOND = 50 * 2**20, 2000
 HOMES = {"agent": "/data/home", "desktop": "/data/desktop", "init": "/"}
 PHASES: dict[str, Literal["starting", "ready", "exited"]] = {
@@ -166,6 +167,21 @@ def _sized(folder: Path, pattern: str) -> list[tuple[Path, os.stat_result]]:
         with suppress(FileNotFoundError):
             found.append((path, path.stat()))
     return found
+
+
+def _labels(path: Path) -> tuple[bool, int] | None:
+    """The image's labels as `hostbox template export` names the ext4 volume:
+    `hostbox:<min_mem_mib>`, and `:d` after it for a desktop. A malformed name is
+    not a template, as a malformed label is not on Docker."""
+    with path.open("rb") as file:
+        file.seek(VOLUME_NAME)
+        name = file.read(16).rstrip(b"\0").decode("ascii", "replace")
+    if not name.startswith("hostbox:"):
+        return False, MIN_MEM_MIB
+    mem, _, desktop = name.removeprefix("hostbox:").partition(":")
+    if mem.isdecimal() and int(mem) >= MIN_MEM_MIB and desktop in ("", "d"):
+        return desktop == "d", int(mem)
+    return None
 
 
 def _open_file(name: str, folder: int, refusal: Exception, single: bool) -> int:
@@ -318,6 +334,7 @@ class FirecrackerRuntime:
         self.ca: dict[str, str] | None = None
         self.proxy: subprocess.Popen | None = None
         self.sent: tuple[int, dict] | None = None
+        self.nat_wanted: str | None = None
         self.control = uid_claims.CLAIMS.parent / f"egress-{install_id}.sock"
         self.owner = str((root / "installs" / install_id).resolve())
         self.egress_owner, self.proxy_uid = f"{self.owner}/egress", None
@@ -480,13 +497,16 @@ class FirecrackerRuntime:
     @_declared
     async def list_templates(self) -> list[Template]:
         files = sorted(_sized(self.templates, "*-*.ext4"), key=lambda f: f[1].st_mtime)
-        return [
-            Template(
-                id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
-                desktop=False, min_mem_mib=MIN_MEM_MIB,
-            )
-            for id, hexdigest in (path.stem.rsplit("-", 1) for path, _ in files)
-        ]  # fmt: skip
+        found = []
+        for path, _ in files:
+            id, hexdigest = path.stem.rsplit("-", 1)
+            with suppress(FileNotFoundError):
+                if labels := _labels(path):
+                    found.append(Template(
+                        id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
+                        desktop=labels[0], min_mem_mib=labels[1],
+                    ))  # fmt: skip
+        return found
 
     def _rootfs(self, digest: str) -> Path:
         hexdigest = digest.removeprefix("sha256:")
@@ -1291,6 +1311,40 @@ class FirecrackerRuntime:
             return {}
         said = await asyncio.to_thread(net.ask, self.control, {"counts": 1})
         return {(row["machine"], row["result"]): row["count"] for row in said["counts"]}
+
+    async def mend_route(self) -> None:
+        await asyncio.to_thread(self._mend_route)
+
+    def _mend_route(self) -> None:
+        """Under the wiring lock, so a route out half made or half removed is left to
+        the join or the leaving that holds it. The NAT table wanted is nft's listing
+        right after this run's own load, as for the host's table."""
+        name, link = net.proxy_netns(self.install_id), net.out_link(self.install_id)
+        with self.wiring:
+            if not (NETNS / name).exists() or not net.owns(self.install_id):
+                self.nat_wanted = None
+                return
+            try:
+                listed = net.listed_nat(self.install_id)
+                if listed is None or listed != self.nat_wanted:
+                    net.run(["nft", "-f", "-"], net.nat(self.install_id))
+                    if self.nat_wanted is not None or listed is None:
+                        found = "missing" if listed is None else "changed"
+                        logging.warning("the table ip %s was %s: loaded it again",
+                                        name, found)  # fmt: skip
+                    after = net.listed_nat(self.install_id)
+                    # The first listing after a load is the baseline; no later one
+                    # replaces it, so a table changed during a repair is repaired again.
+                    if after is None or after != (self.nat_wanted or after):
+                        raise base.RuntimeUnavailable(f"table ip {name} did not load")
+                    self.nat_wanted = after
+                if net.open_forward(self.install_id):
+                    said = "the forward rules for %s were missing: inserted them again"
+                    logging.warning(said, link)
+            except (base.RuntimeUnavailable, OSError) as why:
+                said = f"the egress proxy's route out {link} lost its rules in the "
+                said += f"host's firewall, and putting them back failed: {why}"
+                raise base.RuntimeUnavailable(said) from why
 
     async def update_egress(self, instance_id: str, network: base.NetworkSpec) -> None:
         """The policy reads each machine's hosts from `allowed`, not `network`."""

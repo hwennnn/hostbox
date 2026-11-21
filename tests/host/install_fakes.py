@@ -53,9 +53,9 @@ class Machine:
             mount(self.root, argv[2].removeprefix("remount,") == "nodev")
         elif argv[0] == "usermod":
             self.add_subordinate(argv)
-        elif said.startswith("docker load"):
-            self.images.add(said)
-        elif said.startswith("docker image inspect") and not self.images:
+        elif argv[:2] == ("docker", "tag"):
+            self.images.add(argv[2])
+        elif said.startswith("docker image inspect") and argv[-1] not in self.images:
             raise Failed("no such image")
         elif argv[:3] == ("docker", "rm", "--volumes"):
             self.containers -= set(argv[3:])

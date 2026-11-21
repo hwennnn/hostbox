@@ -25,6 +25,8 @@ class Engine:
     async def request(self, method, path, body=None, **_):
         self.calls.append((method, path))
         url, query = urlsplit(path), parse_qs(urlsplit(path).query)
+        if url.path == "/containers/json" and "all" not in query:
+            return 200, []  # running ones: a holder never runs
         if url.path.endswith("/json") and "filters" in query:
             wanted = json.loads(query["filters"][0])["label"]
             keys = [label.partition("=")[0] for label in wanted]

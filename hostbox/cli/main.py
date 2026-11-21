@@ -3,6 +3,7 @@ import shlex
 import signal
 import sys
 
+from hostbox.cli import acting
 from hostbox.cli.parser import build
 from hostbox.cli.terminal import inert
 from hostbox.client.client import HostboxError, made_here
@@ -76,7 +77,10 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(signal.SIGHUP, leave)
         typed, agent = as_root(argv, args.host), getattr(args, "agent", False)
         with reach(host, typed, agent) as client:
-            return args.run(client, args) or 0
+            acting.choose(client, args)
+            code = args.run(client, args) or 0
+            acting.made(args)
+            return code
     except HostboxError as error:
         if error.code == "host_unavailable" and not args.here and not saved():
             error.message = error.error["message"] = error.message + CONNECT

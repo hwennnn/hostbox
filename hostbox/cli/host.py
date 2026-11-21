@@ -28,6 +28,7 @@ from hostbox.host.plan import Pool, Refused, pool_description, saved_pool
 from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
 from hostbox.host.signed import kept, verify
+from hostbox.store.evidence import SELF_TEST_PREFIX
 
 URL = f"http://127.0.0.1:{PORT}"
 READY_SECONDS = 30
@@ -85,7 +86,7 @@ def accepted(client: Client, existing: bool) -> dict | None:
     makes nothing. A refusal while nothing holds a slot is not a full pool."""
     body = {
         "templateId": "base", "persistentDiskGiB": 1, "failFast": True,
-        "name": f"hostbox-self-test-{uuid4().hex}", "deleteAfterSeconds": 300,
+        "name": f"{SELF_TEST_PREFIX}{uuid4().hex}", "deleteAfterSeconds": 300,
     }  # fmt: skip
     deadline = monotonic() + READY_SECONDS
     while True:
@@ -160,7 +161,8 @@ def may_skip(box: Box) -> bool:
 def tested(box: Box, version: str, existing: bool) -> None:
     before = proof.result(box, version)
     proof.save(box, version, b"pending\n")
-    passed = self_test(owner(box), existing=existing)
+    with box.steps("running the self-test"):
+        passed = self_test(owner(box), existing=existing)
     proof.save(box, version, b"passed\n" if passed else before)
 
 
@@ -249,6 +251,8 @@ def install(_: None, args) -> int:
         for note in host.resize_notes(done.facts, pool, held(box)):
             print(note)
     print(done.statement)
+    for line in box.steps.table():
+        print(line)
     user = os.environ.get("SUDO_USER", "root")
 
     def pair() -> str:

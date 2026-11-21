@@ -277,3 +277,15 @@ def test_a_disk_smaller_than_the_snapshot_is_refused(client):
     assert "persistentDiskGiB" in refused.json()["error"]["message"]
     names = [m["name"] for m in client.get("/v1/machines").json()["machines"]]
     assert "small" not in names
+
+
+def test_a_snapshot_whose_copy_is_gone_says_so_until_it_is_listed_again(client):
+    saved = save(client, stopped_with_a_file(client))
+    copies = client.app.state.runtime._host.snapshots
+    copy = copies.pop(saved)  # another tool removed it
+    assert client.post("/v1/admin/reap").status_code == 200
+    assert client.get(f"/v1/snapshots/{saved}").json()["state"] == "missing"
+    assert client.get("/v1/snapshots").json()["snapshots"][0]["state"] == "missing"
+    copies[saved] = copy
+    assert client.post("/v1/admin/reap").status_code == 200
+    assert client.get(f"/v1/snapshots/{saved}").json()["state"] == "ready"

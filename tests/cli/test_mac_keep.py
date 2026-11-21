@@ -25,7 +25,7 @@ START = ("limactl", "start", "--tty=false", "hostbox")
 class Launchd(Lima):
     loaded, holding, lsof = False, "41062\n", "lsof -t disk failed: "
 
-    def __call__(self, argv):
+    def __call__(self, argv, heard=None):
         match tuple(argv):
             case ("launchctl", "print", _) if not self.loaded:
                 raise Failed("launchctl print failed")

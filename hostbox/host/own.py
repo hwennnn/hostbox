@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 from collections.abc import Callable
 from contextlib import closing
 from fnmatch import fnmatchcase
@@ -22,11 +23,14 @@ DATABASE = f"{DATA}/hostbox.sqlite3"
 BACKUPS = f"{DATA}/backup"
 SAVED = f"{BACKUPS}/.*.json"
 TEMPLATES = f"{DATA}/templates"
+FOUND = f"{DATA}/found.json"
+RUN = "/run/hostbox"
 UPGRADING = f"{DATA}/upgrading.json"
 APPLYING = f"{DATA}/applying.json"
 CONFIG_DIR = "/etc/hostbox"
 CONFIG = f"{CONFIG_DIR}/config.toml"
 INSTALL_ID = f"{CONFIG_DIR}/install_id"
+ADOPTED = f"{CONFIG_DIR}/adopted"
 TOKEN = f"{CONFIG_DIR}/token"
 HOST_SIGNERS = f"{CONFIG_DIR}/allowed_signers"
 SERVICE = "/etc/systemd/system/hostboxd.service"
@@ -36,8 +40,8 @@ POOL_UNIT = "/etc/systemd/system/hostbox-pool.service"
 POOL_IMAGE = "/var/lib/hostbox-pool.img"
 SETTINGS = (SERVICE, SLICE, SYSCTL, CONFIG, FIREWALL_PATH)
 WRITTEN = (
-    *SETTINGS, TOKEN, INSTALL_ID, UPGRADING, APPLYING, f"{TEMPLATES}/*/*",
-    POOL_UNIT, POOL_IMAGE, SAVED,
+    *SETTINGS, TOKEN, INSTALL_ID, ADOPTED, UPGRADING, APPLYING, f"{TEMPLATES}/*/*",
+    POOL_UNIT, POOL_IMAGE, SAVED, FOUND,
 )  # fmt: skip
 MADE_MARK, DONE_MARK = "made-by-hostbox", "unpacked"
 TOKEN_FORM = r"hbo_[A-Za-z0-9_-]{43}"
@@ -178,6 +182,39 @@ def saved(box: Box, path: Path) -> bool:
     return set(SETTINGS) <= names <= {*SETTINGS, POOL_UNIT} and marked
 
 
+def found_record(box: Box, path: Path) -> bool:
+    try:
+        seen = json.loads(path.read_text()).values() if plain(box, path) else None
+        return seen is not None and all(
+            isinstance(each["tags"], dict) and isinstance(each["images"], dict)
+            for each in seen
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def control_socket(_: Box, path: Path) -> bool:
+    return stat.S_ISSOCK(path.lstat().st_mode)
+
+
+def uid_claims(box: Box, path: Path) -> bool:
+    return folder(box, path) and all(map(Path.is_symlink, path.iterdir()))
+
+
+RUN_FILES: tuple[tuple[str, Proof], ...] = (
+    ("hostboxd.pid", plain), ("hostboxd.log", plain), ("hostboxd.url", plain),
+    ("egress-*.sock", control_socket), ("uids", uid_claims),
+)  # fmt: skip
+
+
+def run_folder(box: Box, path: Path) -> bool:
+    def known(entry: Path) -> bool:
+        rows = (proof for row, proof in RUN_FILES if fnmatchcase(entry.name, row))
+        return any(proof(box, entry) for proof in rows)
+
+    return folder(box, path) and all(map(known, path.iterdir()))
+
+
 def database(box: Box, path: Path) -> bool:
     return plain(box, path) and database_id(path) is not None
 
@@ -194,7 +231,8 @@ def data_folder(box: Box, path: Path) -> bool:
 
 
 def config_folder(box: Box, path: Path) -> bool:
-    known = {box.at(place) for place in (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID)}
+    names = (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID, ADOPTED)
+    known = {box.at(place) for place in names}
     known |= set(map(temporary, known)) | {box.at(HOST_SIGNERS)}
     return folder(box, path) and set(path.iterdir()) <= known
 
@@ -212,6 +250,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (FIREWALL_PATH, marked),
     (TOKEN, shaped(TOKEN_FORM)),
     (INSTALL_ID, shaped(ID_FORM)),
+    (ADOPTED, shaped(r"[0-9]+\n")),
     (DATA, data_folder),
     (UPGRADING, record),
     (APPLYING, unapplied),
@@ -226,6 +265,8 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (f"{TEMPLATES}/base-*.ext4", plain),
     (f"{TEMPLATES}/.*.new", plain),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
+    (FOUND, found_record),
+    (RUN, run_folder),
     *((str(temporary(PurePosixPath(path))), plain) for path in WRITTEN),
 )
 

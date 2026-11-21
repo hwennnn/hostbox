@@ -1,3 +1,4 @@
+from datetime import timedelta
 from time import sleep
 
 import pytest
@@ -15,6 +16,7 @@ SNAPSHOT = "/v1/snapshots/{id}"
 TABLES = (
     "machines", "operations", "snapshots", "leases", "execs", "idempotency", "secrets",
 )  # fmt: skip
+OTHER_TOKENS = "SELECT * FROM tokens WHERE name != 'late'"
 AN_AGENT_WRITES = [r for r in SERVED if not r.startswith("GET ") and RULES[r]]
 RUN = {"cmd": "true"}
 WRITES = {
@@ -23,6 +25,9 @@ WRITES = {
     f"POST {ONE}/fork": (f"{ONE}/fork", {"name": "late"}),
     f"PUT {ONE}/files": (f"{ONE}/files?path=/data/late", {}),
     "DELETE /v1/secrets/{name}": ("/v1/secrets/KEY", None),
+    "PUT /v1/secrets/{name}": ("/v1/secrets/LATE", {"value": "v", "hosts": ["a.io"]}),
+    "POST /v1/admin/tokens": ("/v1/admin/tokens", {"name": "made"}),
+    "DELETE /v1/admin/tokens/{id}": ("/v1/admin/tokens/other", None),
 }
 
 MACHINES = ("t", "parked", "made")
@@ -52,7 +57,10 @@ READS = {
 }
 SHARED = {"GET /v1/host", "GET /v1/pool", "GET /v1/templates"}
 SECRETS = {"GET /v1/secrets"}
-OWNER_ONLY = {"GET /metrics", "GET /healthz", "GET /v1/admin/tokens", "GET /"}
+OWNER_ONLY = {
+    "GET /metrics", "GET /healthz", "GET /v1/admin/tokens", "GET /",
+    "GET /m/{id}/screen", "GET /web/{name}",
+}  # fmt: skip
 A_MACHINE_TOKEN_MAY = {
     f"GET {ONE}", f"GET {ONE}/metrics", f"GET {ONE}/files", f"POST {ONE}/exec",
     f"GET {ONE}/files/content", "GET /v1/operations/{id}", f"GET {SNAPSHOT}",
@@ -73,6 +81,7 @@ def ends_once_admitted(rig, monkeypatch, name):
 def written(rig):
     with rig.store.transaction() as tx:
         rows = {n: tx._conn.execute(f"SELECT * FROM {n}").fetchall() for n in TABLES}
+        rows["tokens"] = tx._conn.execute(OTHER_TOKENS).fetchall()
     found = {name: [tuple(row) for row in kept] for name, kept in rows.items()}
     return found | {"draining": rig.server.app.state.converger.draining}
 
@@ -84,12 +93,14 @@ def ready(fake):
     owner.settle(owner.save_snapshot("parked", "kept"))
     owner.hold_lease(fake.machine["id"], "held", 600)
     owner.put_secret("KEY", {"value": "v", "hosts": ["api.anthropic.com"]})
+    mint(fake, "other")
     return fake
 
 
 @pytest.mark.parametrize("route", AN_AGENT_WRITES)
 def test_a_token_that_ends_once_admitted_writes_nothing(ready, monkeypatch, route):
-    client = mint(ready, "late", t.TokenScope.ALL)
+    wide = t.TokenScope.ALL if t.TokenScope.ALL in RULES[route] else t.TokenScope.OWNER
+    client = mint(ready, "late", wide, expires=NOW + timedelta(days=1))
     method, path = route.split()
     path, body = WRITES.get(route, (path, {}))
     ref = "kept" if path.startswith("/v1/snapshots") else ready.machine["id"]

@@ -6,6 +6,7 @@ from rig import EPOCH, Rig, bounded
 
 from hostbox.domain import types as t
 from hostbox.domain.errors import MachineErrorCode as Why
+from hostbox.domain.lifecycle import SAYS
 from hostbox.domain.types import DesiredState as Want
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as T
@@ -125,7 +126,7 @@ async def test_a_disk_past_its_size_is_named_and_keeps_running(rig):
     await rig.tick()
     machine = rig.machine()
     assert (machine.state, machine.last_error_code) == (S.RUNNING, Why.DISK_OVER_LIMIT)
-    assert machine.last_error_message is None
+    assert machine.last_error_message == SAYS[Why.DISK_OVER_LIMIT]
     assert len(rig.slots()) == 1
     rig.clock.at += timedelta(minutes=5)
     await rig.tick()

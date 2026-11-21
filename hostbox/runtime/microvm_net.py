@@ -272,6 +272,13 @@ def nat(install_id: str) -> str:
     return NAT.format(name=proxy_netns(install_id), link=out_link(install_id))
 
 
+def listed_nat(install_id: str) -> str | None:
+    """The NAT table as nft lists it, or None when it is gone."""
+    argv = ["nft", "list", "table", "ip", proxy_netns(install_id)]
+    said = subprocess.run(argv, capture_output=True, text=True)
+    return None if said.returncode else said.stdout
+
+
 def forward_chain() -> str | None:
     """Where the host's iptables would drop the route out: Docker's chain for the
     owner's own rules, or a FORWARD chain whose policy drops. None where neither."""
@@ -295,12 +302,16 @@ def forward_rules(install_id: str, chain: str) -> list[list[str]]:
     ]
 
 
-def open_forward(install_id: str) -> None:
-    """A rule already in is left as it is, so running this again leaves one copy."""
+def open_forward(install_id: str) -> int:
+    """A rule already in is left as it is, so running this again leaves one copy. It
+    returns how many it inserted."""
+    inserted = 0
     if chain := forward_chain():
         for rule in forward_rules(install_id, chain):
             if not holds(["iptables", "-C", *rule]):
                 run(["iptables", "-I", *rule])
+                inserted += 1
+    return inserted
 
 
 def close_forward(install_id: str) -> None:

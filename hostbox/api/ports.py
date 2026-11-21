@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import secrets
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -9,76 +10,130 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from hostbox.api import wire
-from hostbox.api.auth import check_host, refuse_a_browser
+from hostbox.api.auth import CALLER, SESSION_KEY, check_host, refuse_a_browser
+from hostbox.api.desktop import screen, with_desktop
 from hostbox.api.errors import ApiError
-from hostbox.api.files import running
+from hostbox.api.files import running, touch
 from hostbox.api.lookup import ulid
+from hostbox.desktop.rfb import Inbound, Refused
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
-from hostbox.runtime.base import RuntimeUnavailable, TcpPort
+from hostbox.runtime.base import VNC, RuntimeUnavailable, TcpPort
 
-PORT = "/v1/machines/{id}/ports/{port}"
-PROTOCOL, TICKET = "hostbox-port.v1", "hostbox-ticket."
+PORT, SCREEN = "/v1/machines/{id}/ports/{port}", "/v1/machines/{id}/vnc"
+PROTOCOL, VIEWER, TICKET = "hostbox-port.v1", "hostbox-vnc.v1", "hostbox-ticket."
 UNUSABLE = "this ticket is unknown, used, expired, or for another machine or port"
+WATCHED_SECONDS = 30
 
 
 class Access(wire.Body):
-    purpose: Literal["port"]
-    port: int = Field(ge=1, le=65535)
+    purpose: Literal["port", "vnc"]
+    port: int | None = Field(None, ge=1, le=65535)
+    viewOnly: bool | None = None
 
 
 async def ask_access(request: Request, id: str) -> JSONResponse:
-    body = Access.parse(await request.body())
-    machine, tickets = running(request.app.state, id), request.app.state.tickets
-    now = datetime.now(UTC)
-    for gone in [k for k, (*_, ends) in tickets.items() if ends <= now]:
+    body, state = Access.parse(await request.body()), request.app.state
+    vnc = body.purpose == "vnc"
+    if not vnc and body.port is None:
+        raise ApiError(Http.BAD_REQUEST, "port: purpose port needs a port")
+    if (extra := "port" if vnc else "viewOnly") in body.model_fields_set:
+        said = f"unknown field {extra!r} for purpose {body.purpose}"
+        raise ApiError(Http.UNKNOWN_FIELD, said)
+    machine = with_desktop(state, id) if vnc else running(state, id)
+    now, tickets = datetime.now(UTC), state.tickets
+    for gone in [k for k, (_, _, ends, *_) in tickets.items() if ends <= now]:
         del tickets[gone]
     ticket, ends = secrets.token_urlsafe(32), now + timedelta(seconds=60)
-    tickets[ticket] = (machine.id, body.port, ends)
-    url = f"/v1/machines/{machine.id}/ports/{body.port}"
+    session = request.scope.get(SESSION_KEY, "owner")
+    held = machine.id, body.port or "vnc", ends, body.viewOnly is not False, session
+    tickets[ticket] = held
+    url = f"/v1/machines/{machine.id}/{'vnc' if vnc else f'ports/{body.port}'}"
     return JSONResponse({"ticket": ticket, "expiresAt": wire.stamp(ends), "url": url})
 
 
-async def opened(websocket: WebSocket, id: str, port: int):
+async def opened(websocket: WebSocket, id: str, target, protocol: str):
     state = websocket.app.state
     check_host(websocket)
     refuse_a_browser(websocket)
     offered = websocket.scope.get("subprotocols", [])
     tickets = [x.removeprefix(TICKET) for x in offered if x.startswith(TICKET)]
-    if PROTOCOL not in offered or len(tickets) != 1:
-        said = f"offer the subprotocols {PROTOCOL} and {TICKET}<ticket>"
+    if protocol not in offered or len(tickets) != 1:
+        said = f"offer the subprotocols {protocol} and {TICKET}<ticket>"
         raise ApiError(Http.BAD_REQUEST, said)
     with state.store.transaction() as tx:
         machine = tx.machine_by_ref(id)
     held = state.tickets.pop(tickets[0], None)
     live = held and held[2] > datetime.now(UTC)
-    if not live or held[:2] != (machine and machine.id, port):
+    if not live or held[:2] != (machine and machine.id, target):
         raise ApiError(Http.INVALID_TICKET, UNUSABLE)
     if machine.state is not t.MachineState.RUNNING:
         raise ApiError(Http.MACHINE_NOT_RUNNING, f"machine is {machine.state}")
+    if target == "vnc" and await screen(state, machine) is None:
+        raise ApiError(Http.DESKTOP_NOT_RUNNING, "the desktop is not running")
+    far = VNC if target == "vnc" else TcpPort(target)
     try:
-        return await state.runtime.open_stream(machine.instance_id, TcpPort(port))
+        return machine, held, *await state.runtime.open_stream(machine.instance_id, far)
     except RuntimeUnavailable as error:
         raise ApiError(Http.HOST_UNAVAILABLE, error.reason) from error
 
 
+def screened(state, machine: t.Machine, held: tuple):
+    """A viewer's bytes with its input dropped unless the ticket was for control
+    and its session holds control now, asked as each message completes."""
+    inbound, (*_, view_only, session) = Inbound(), held
+
+    def kept(data: bytes) -> bytes:
+        control = state.controls.get(machine.id)
+        acts = not view_only and control is not None and (
+            control.instance_id, control.controller, control.holder,
+        ) == (machine.instance_id, "human", session)  # fmt: skip
+        try:
+            return inbound.feed(data, acts)
+        except Refused as error:
+            logging.warning("vnc %s: %s", machine.id, error)
+            raise
+
+    return kept
+
+
+async def vnc_stream(websocket: WebSocket, id: str) -> None:
+    CALLER.set(None)  # Only the owner gets a ticket.
+    await relay(websocket, id, "vnc", VIEWER)
+
+
 async def port_stream(websocket: WebSocket, id: str, port: int) -> None:
+    await relay(websocket, id, port, PROTOCOL)
+
+
+async def relay(websocket: WebSocket, id: str, target, protocol: str) -> None:
+    state = websocket.app.state
     try:
-        reader, writer = await opened(websocket, id, port)
+        machine, held, reader, writer = await opened(websocket, id, target, protocol)
     except ApiError as error:
         return await websocket.send_denial_response(error.render(f"req_{ulid()}"))
+    kept = screened(state, machine, held) if target == "vnc" else bytes
 
     async def inward() -> None:
         while (message := await websocket.receive())["type"] != "websocket.disconnect":
-            writer.write(message.get("bytes") or b"")
+            writer.write(kept(message.get("bytes") or b""))
             await writer.drain()
+
+    async def watched() -> None:
+        try:
+            while True:
+                touch(state, machine)
+                await asyncio.sleep(WATCHED_SECONDS)
+        finally:
+            touch(state, machine)
 
     async def outward() -> None:
         while data := await reader.read(2**16):
             await websocket.send_bytes(data)
 
-    await websocket.accept(PROTOCOL)
-    pumps = [asyncio.create_task(pump) for pump in (inward(), outward())]
+    await websocket.accept(protocol)
+    more = (watched(),) if target == "vnc" else ()
+    pumps = [asyncio.create_task(p) for p in (inward(), outward(), *more)]
     try:
         await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
     finally:

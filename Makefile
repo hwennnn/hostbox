@@ -6,9 +6,9 @@ agent:
 	cd agent && CGO_ENABLED=0 GOOS=linux go build -ldflags=-E=main.entry -o $(abspath $(AGENT_OUT)) .
 
 gate:
-	uv run ruff check hostbox tests
+	uv run ruff check hostbox tests sdk
 	uv run lint-imports
-	uv run pytest -q -m 'not docker and not isolation and not kvm and not install and not load'
+	uv run pytest -q -rs -m 'not docker and not isolation and not kvm and not install and not load'
 
 test:
 	uv run pytest -q -m 'not docker and not kvm and not load'

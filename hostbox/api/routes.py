@@ -9,12 +9,14 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.metadata import version
 from time import monotonic
+from typing import Literal
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from hostbox.api import wire
 from hostbox.api.auth import (
+    CALLER,
     acting,
     caller_id,
     owned_by,
@@ -26,7 +28,7 @@ from hostbox.api.auth import (
     refuse_to_act,
     sees,
 )
-from hostbox.api.dashboard import dashboard, open_session
+from hostbox.api.dashboard import dashboard, open_session, screen_page, script
 from hostbox.api.desktop import desktop, screenshot
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
@@ -50,7 +52,7 @@ from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as Kind
 from hostbox.runtime.base import RuntimeUnavailable
-from hostbox.store.store import fingerprint
+from hostbox.store.store import Transaction, fingerprint
 
 WAIT_POLL_SECONDS = 0.05
 NO_CAPACITY_RETRY_SECONDS = 30
@@ -358,10 +360,27 @@ async def create_machine(request: Request) -> Response:
     return act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
 
 
-def page(name: str, rows: list, limit: int, show) -> Response:
+Listed = Literal["machines", "operations"]
+
+
+def page(
+    tx: Transaction, name: Listed, rows: list, limit: int, show, **also
+) -> Response:
     more, rows = len(rows) > limit, rows[:limit]
-    cursor = rows[-1].id if more else None
-    return JSONResponse({name: [show(r) for r in rows], "nextCursor": cursor})
+    cursor = str(tx.position(name, rows[-1].id)) if more else None
+    return JSONResponse({name: [show(r) for r in rows], "nextCursor": cursor} | also)
+
+
+def after(tx: Transaction, name: Listed, cursor: str | None) -> int | None:
+    """A position, which outlives its row, or the id of a row still there."""
+    if cursor is None:
+        return None
+    if cursor.isascii() and cursor.isdigit() and len(cursor) <= 18:
+        return int(cursor)
+    if (found := tx.position(name, cursor)) is None:
+        said = f"cursor {cursor} names no row now: list again without a cursor"
+        raise ApiError(Http.BAD_REQUEST, said)
+    return found
 
 
 def labels(request: Request) -> list[tuple[str, str]]:
@@ -393,8 +412,11 @@ async def list_machines(request: Request) -> Response:
     asked, state = wire.query(request, wire.MachinePage), request.app.state
     wanted, mine = labels(request), owned_by()
     with state.store.transaction() as tx:
-        rows = tx.machine_page(asked.state, wanted, asked.cursor, asked.limit + 1, mine)
-        return page("machines", rows, asked.limit, partial(wire.machine, state, tx))
+        before = after(tx, "machines", asked.cursor)
+        rows = tx.machine_page(asked.state, wanted, before, asked.limit + 1, mine)
+        show, token = partial(wire.machine, state, tx), CALLER.get()
+        scope = token and token.scope
+        return page(tx, "machines", rows, asked.limit, show, scope=scope)
 
 
 async def get_machine(request: Request, id: str) -> Response:
@@ -536,13 +558,15 @@ async def fork_machine(request: Request, id: str) -> Response:
 
 async def list_snapshots(request: Request) -> Response:
     with request.app.state.store.transaction() as tx:
-        rows = [wire.snapshot(s) for s in tx.snapshots() if sees(s)]
+        gone = request.app.state.reconciler.gone
+        rows = [wire.snapshot(s, gone) for s in tx.snapshots() if sees(s)]
     return JSONResponse({"snapshots": rows})
 
 
 async def get_snapshot(request: Request, id: str) -> Response:
     with request.app.state.store.transaction() as tx:
-        return JSONResponse(wire.snapshot(find_snapshot(tx, id)))
+        gone = request.app.state.reconciler.gone
+        return JSONResponse(wire.snapshot(find_snapshot(tx, id), gone))
 
 
 async def delete_snapshot(request: Request, id: str) -> Response:
@@ -650,11 +674,12 @@ async def list_operations(request: Request) -> Response:
     asked, state = wire.query(request, wire.OperationPage), request.app.state
     with state.store.transaction() as tx:
         machine = asked.machineId and find(tx, asked.machineId).id
+        before = after(tx, "operations", asked.cursor)
         rows = tx.operation_page(
-            machine, asked.state, asked.cursor, asked.limit + 1, owned_by()
+            machine, asked.state, before, asked.limit + 1, owned_by()
         )
         show = partial(wire.operation, state, tx)
-        return page("operations", rows, asked.limit, show)
+        return page(tx, "operations", rows, asked.limit, show)
 
 
 ROUTES = (
@@ -663,6 +688,8 @@ ROUTES = (
     ("POST", "/v1/pair", pair),
     ("POST", "/v1/session", open_session),
     ("GET", "/", dashboard),
+    ("GET", "/m/{id}/screen", screen_page),
+    ("GET", "/web/{name}", script),
     ("POST", "/v1/admin/tokens", create_token),
     ("GET", "/v1/admin/tokens", list_tokens),
     ("DELETE", "/v1/admin/tokens/{id}", revoke_token),

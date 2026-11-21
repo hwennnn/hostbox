@@ -1009,8 +1009,8 @@ def test_an_own_token_is_told_who_may_widen_egress_and_learns_nothing(
     for wanted in (("--secret", "KEY"), ("--secret", "NOPE"), ("--allow", "x.org")):
         refused = owner("create", *allow, *wanted, **at)
         assert refused.returncode == 3 and len(refused.stderr.splitlines()) == 1
-        assert "hostbox token create NAME --all" in refused.stderr
-        assert "HOSTBOX_HOST=devbox" in refused.stderr and SECRET not in refused.stderr
+        assert "hostbox connect ssh://user@host --name devbox --owner" in refused.stderr
+        assert SECRET not in refused.stderr
         said.append(refused.stderr.rsplit(" (", 1)[0])
     assert said[0] == said[1]
     flags = ("--all", "--expires", "1d", "--host", "devbox", "--json")

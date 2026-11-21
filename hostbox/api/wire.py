@@ -1,6 +1,7 @@
 import json
 import platform
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime
 from difflib import get_close_matches
 from socket import gethostname
@@ -174,8 +175,8 @@ class NewToken(Body):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
-        if self.scope is t.TokenScope.ALL and self.expiresInDays is None:
-            raise ValueError("an all token must have an expiry")
+        if self.scope in ("all", "owner") and self.expiresInDays is None:
+            raise ValueError(f"an {self.scope} token must have an expiry")
         if (self.scope is t.TokenScope.MACHINE) != (self.machineId is not None):
             raise ValueError("machineId goes with scope machine, and only with it")
         return self
@@ -266,6 +267,10 @@ class Wait(Query):
     )
 
 
+class MadeBy(Query):
+    madeBy: str | None = None
+
+
 class Page(Query):
     limit: int = Field(50, ge=1, le=200)
     cursor: str | None = None
@@ -352,8 +357,10 @@ def machine(state, tx, m: t.Machine) -> dict[str, object]:
         "egress": {"mode": m.egress_mode, "hosts": list(m.egress_hosts)},
         "secrets": list(m.secrets), "metadata": m.metadata, "env": m.env,
         "snapshotId": m.snapshot_id, "tokenId": m.token_id,
-        "lastError": error and {"code": error, "at": stamp(m.last_error_at),
-                                "message": m.last_error_message or error},
+        "lastError": error and {
+            "code": error, "at": stamp(m.last_error_at),
+            "message": m.last_error_message or lifecycle.SAYS[error],
+        },
         "autoStoppedAt": stamp(m.auto_stopped_at),
         "lastActivityAt": stamp(m.last_activity_at),
         "runStartedAt": stamp(m.run_started_at), "readyAt": stamp(m.ready_at),
@@ -361,11 +368,12 @@ def machine(state, tx, m: t.Machine) -> dict[str, object]:
     }  # fmt: skip
 
 
-def snapshot(s: t.Snapshot) -> dict[str, object]:
+def snapshot(s: t.Snapshot, gone: Collection[str] = ()) -> dict[str, object]:
+    missing = s.id in gone and s.state is t.SnapshotState.READY
     return {
         "id": s.id, "name": s.name, "machineId": s.machine_id,
         "template": {"id": s.template_id, "version": s.template_version},
-        "persistentDiskGiB": s.disk_gib, "state": s.state,
+        "persistentDiskGiB": s.disk_gib, "state": "missing" if missing else s.state,
         "sizeBytes": s.size_bytes, "createdAt": stamp(s.created_at),
         "tokenId": s.token_id,
     }  # fmt: skip
@@ -394,4 +402,5 @@ def token(x: t.Token, machines: int) -> dict[str, object]:
         "maxMachines": x.max_machines, "machines": machines,
         "createdAt": stamp(x.created), "expiresAt": stamp(x.expires),
         "lastUsedAt": stamp(x.last_used), "revokedAt": stamp(x.revoked),
+        "madeBy": x.made_by,
     }  # fmt: skip

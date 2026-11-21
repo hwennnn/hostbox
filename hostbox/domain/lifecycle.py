@@ -36,6 +36,35 @@ FAILURES = {
     S.RESUMING: (OpError.RESUME_FAILED, MachineError.RESUME_FAILED),
     S.SUSPENDING: (OpError.SUSPEND_FAILED, MachineError.SUSPEND_FAILED),
 }
+KEPT = "Its disk was kept; whatever was running in it was lost."
+SAYS = {
+    MachineError.INSTANCE_LOST: f"The machine stopped without being asked. {KEPT}",
+    MachineError.OOM_KILLED: f"The machine ran out of memory and stopped. {KEPT}",
+    MachineError.START_FAILED: (
+        "The start gave up, and the machine stayed stopped. Its disk was kept."
+    ),
+    MachineError.RESUME_FAILED: f"The resume gave up, and the machine stopped. {KEPT}",
+    MachineError.SUSPEND_FAILED: (
+        f"Saving its memory failed, so the machine stopped instead. {KEPT}"
+    ),
+    MachineError.DISK_MISSING: (
+        "Its disk cannot be found. On Docker, the likely cause is another tool "
+        "removing unused Docker volumes. It comes back by itself if the disk is seen "
+        "again; if not, delete the machine, or make it again from a snapshot."
+    ),
+    MachineError.IMAGE_MISSING: (
+        f"Its saved memory is gone, so it could not resume. {KEPT} "
+        "A start boots it afresh."
+    ),
+    MachineError.DISK_OVER_LIMIT: (
+        "Its files take more room than its disk size allows. It keeps running."
+    ),
+}
+LOST_WITH_HOST = (
+    f"Every running machine on this host stopped at once, as when the host "
+    f"restarts. {KEPT}"
+)
+LOST_ALONE = f"The machine stopped on its own while the host kept running. {KEPT}"
 RULES = {
     Kind.CREATE: ({S.CREATING}, S.CREATING, None),
     Kind.START: ({S.STOPPED}, S.STARTING, Want.RUNNING),
@@ -134,14 +163,16 @@ def withdraw(
 
 def with_error(machine: Machine, code: MachineError | None, at: datetime,
                message: str | None = None) -> Machine:
-    return replace(machine, last_error_code=code, last_error_message=message,
+    said = message or (SAYS[code] if code else None)
+    return replace(machine, last_error_code=code, last_error_message=said,
                    last_error_at=at if code else None, updated_at=at)
 
 
-def repaired(machine: Machine, to: S, code: MachineError, at: datetime) -> Machine:
+def repaired(machine: Machine, to: S, code: MachineError, at: datetime,
+             message: str | None = None) -> Machine:
     """Where the reconciler rests a machine. Nothing starts it again by itself."""
     return replace(
-        with_error(machine, code, at), state=to, desired_state=Want.STOPPED,
+        with_error(machine, code, at, message), state=to, desired_state=Want.STOPPED,
     )  # fmt: skip
 
 
@@ -209,7 +240,12 @@ def _commit(kind: StepKind, machine: Machine, op: Operation, seen: Observed) -> 
         code, reason = FAILURES[S.STARTING if created else machine.state]
         if machine.state is S.RESUMING and not (seen.image or seen.instance):
             reason = MachineError.IMAGE_MISSING
-        machine = with_error(machine, reason, seen.at, seen.reason)
+        said = seen.reason
+        if not seen.disk:  # Never made, or gone: nothing may say it was kept.
+            said = said or "The machine's disk was not found."
+        elif said and reason is not MachineError.DISK_MISSING:
+            said = f"{SAYS[reason]} Cause: {said}"
+        machine = with_error(machine, reason, seen.at, said)
     if seen.drained:
         code = OpError.HOST_UNAVAILABLE
     row = replace(

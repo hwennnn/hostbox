@@ -39,7 +39,7 @@ class Lima:
         self.digest = hashlib.sha256(b"release").hexdigest()
         (tmp_path / "SHA256SUMS").write_text(f"{self.digest}  {self.tarball.name}\n")
 
-    def __call__(self, argv):
+    def __call__(self, argv, heard=None):
         self.calls.append(argv := tuple(argv))
         if self.rig:
             owner = Client(self.rig.url, (self.rig.home / ".hostbox/token").read_text())
@@ -99,6 +99,7 @@ def test_a_mac_install_pairs_and_saves_the_host_local(
     said = f"Isolation: shared kernel.\n{mac_line}{POOL}\nhostbox's virtual machine"
     assert out.startswith(said)
     assert "This Mac has" in out.split("\n")[3 if mac_line else 2]
+    assert out.split("\n")[4 if mac_line else 3] == "Where the time went:"
     assert out.endswith(f"\nthen: hostbox token create laptop\n{mac.AT_LOGIN}\n")
     copy = next(call for call in lima.calls if call[1] == "copy")
     (copied,) = copy[2:-1]

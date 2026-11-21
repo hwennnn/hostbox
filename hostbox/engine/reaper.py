@@ -14,6 +14,7 @@ from hostbox.store.store import Store
 
 TICK_SECONDS = 15
 PURGE_EVERY = timedelta(hours=1)
+TRIM_BATCHES = 10
 
 
 class Plan(NamedTuple):
@@ -27,12 +28,15 @@ class Reaper:
         self, store: Store, runtime: base.Runtime, converger: Converger, *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        unsure: Callable[[t.Machine], bool] = lambda _: False,
     ) -> None:  # fmt: skip
         self._store = store
         self._runtime = runtime
         self._converger = converger
         self._now = now
         self._sleep = sleep
+        self._unsure = unsure
+        self._operations_after = 0
 
     def look(self) -> list[Plan]:
         now, draining = self._now(), self._converger.draining
@@ -40,7 +44,7 @@ class Reaper:
             rows, ends = tx.live_machines(), tx.lease_ends()
             busy = {o.machine_id: o.type for o in tx.active_operations()}
         plans = []
-        for row in rows:
+        for row in filter(lambda row: not self._unsure(row), rows):
             signals = Signals(
                 active=busy.get(row.id), lease_ends=ends.get(row.id), draining=draining
             )
@@ -83,6 +87,28 @@ class Reaper:
             tx.purge_idempotency(now)
             tx.purge_tombstones(now)
 
+    async def trim(self) -> int:
+        """Retention of `events` and `operations`, a batch a commit, so no commit
+        holds the loop long."""
+        gone = 0
+        for _ in range(TRIM_BATCHES):
+            with self._store.transaction() as tx:
+                went = tx.trim_events(self._now())
+            gone += went
+            if not went:
+                break
+            await asyncio.sleep(0)
+        for _ in range(TRIM_BATCHES):
+            with self._store.transaction() as tx:
+                went, self._operations_after = tx.trim_operations(
+                    self._now(), self._operations_after
+                )
+            gone += went
+            if not self._operations_after:
+                break
+            await asyncio.sleep(0)
+        return gone
+
     async def run(self) -> None:
         purge_at = None
         while True:
@@ -91,6 +117,7 @@ class Reaper:
                 if purge_at is None or now >= purge_at:
                     self.purge()
                     purge_at = now + PURGE_EVERY
+                await self.trim()
                 self.reap()
             except Exception:
                 logging.exception("a reaper tick failed")

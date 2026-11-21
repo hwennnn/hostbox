@@ -40,6 +40,9 @@ func becomeInit() {
 	if err := growData(); err != nil {
 		fmt.Fprintln(os.Stderr, "hostbox-agent: grow /data", err)
 	}
+	if err := shareData(); err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: /data", err)
+	}
 	if err := loopbackUp(); err != nil {
 		fmt.Fprintln(os.Stderr, "hostbox-agent: lo", err)
 	}
@@ -134,6 +137,27 @@ func growData() error {
 		return errno
 	}
 	return nil
+}
+
+// shareData makes /data what the Docker runtime makes it before each start: a root
+// that belongs to root with mode 1777, so no user moves another's folder, and
+// desktop's folder, mode 0700, made before any command runs. One already there is
+// left as it is, and hostbox-desktop refuses it unless it is desktop's alone.
+func shareData() error {
+	if err := syscall.Chown("/data", 0, 0); err != nil {
+		return err
+	}
+	if err := syscall.Chmod("/data", 0o1777); err != nil {
+		return err
+	}
+	owner := int(users["desktop"])
+	if err := syscall.Mkdir("/data/desktop", 0o700); err != nil {
+		if err == syscall.EEXIST {
+			return nil
+		}
+		return err
+	}
+	return syscall.Lchown("/data/desktop", owner, owner)
 }
 
 func loopbackUp() error {

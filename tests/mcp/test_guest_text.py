@@ -55,7 +55,8 @@ def test_start_diagnostics_are_the_only_runtime_words_in_errors(
     assert answers[0]["code"] == "start_failed"
     machine = told(client, "get_machine", machine="t")
     assert machine["lastError"]["code"] == "start_failed"
-    assert answers[0]["message"] == machine["lastError"]["message"] == MARK
+    assert answers[0]["message"] == MARK
+    assert machine["lastError"]["message"].endswith(f"Cause: {MARK}")
     assert MARK in outside(told(client, "list_operations", machine="t"))
     monkeypatch.undo()
     told(client, "start_machine", machine="t")

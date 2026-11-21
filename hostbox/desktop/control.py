@@ -11,6 +11,7 @@ class Control:
     instance_id: str
     since: datetime
     controller: str = "agent"
+    holder: str | None = None
 
 
 class Controls(dict[str, Control]):

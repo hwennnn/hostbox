@@ -7,6 +7,7 @@ from hostbox.api.app import create_app
 from hostbox.api.host import Host
 from hostbox.client.client import Client
 from hostbox.domain.capabilities import Capabilities
+from hostbox.domain.lifecycle import LOST_WITH_HOST
 from hostbox.domain.types import Budget
 from hostbox.runtime.fake import FakeRuntime
 
@@ -119,5 +120,6 @@ def test_with_no_slot_free_the_restart_says_why(store):
         assert b["lastError"]["code"] == "start_failed"
         assert "no slot is free" in b["lastError"]["message"]
         assert "of 1 slots" in b["lastError"]["message"]
+        assert b["lastError"]["message"].startswith(LOST_WITH_HOST)
         assert restarts(client, second["id"]) == []
         assert client.pool()["invariantViolations"] == 0

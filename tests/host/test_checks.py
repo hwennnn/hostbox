@@ -381,6 +381,8 @@ WALLED = replace(READY, install_id="i_1", firewall_wanted=TABLE)
         (replace(WALLED, firewall=TABLE.replace("drop", "accept")), Verdict.WARN,
          "differs from /etc/hostbox/firewall.nft"),
         (replace(WALLED, uid="1000"), Verdict.WARN, "could not check"),
+        (replace(WALLED, firewall=TABLE, nat_missing="hostbox-egress-i_1"),
+         Verdict.WARN, "table ip hostbox-egress-i_1 is not loaded"),
     ],
 )  # fmt: skip
 def test_the_firewall_row_compares_the_table_with_the_installed_file(
@@ -394,6 +396,8 @@ def test_the_firewall_row_compares_the_table_with_the_installed_file(
 def test_the_probe_lists_the_table_and_the_installed_file_apart(tmp_path):
     (tmp_path / "etc/hostbox").mkdir(parents=True)
     (tmp_path / "etc/hostbox/install_id").write_text("i_1")
+    (tmp_path / "run/netns").mkdir(parents=True)
+    (tmp_path / "run/netns/hostbox-egress-i_1").touch()
     scratch = (
         "unshare --net sh -c nft -f \"$0\" && nft list table inet hostbox "
         f"{tmp_path}/etc/hostbox/firewall.nft"
@@ -401,3 +405,35 @@ def test_the_probe_lists_the_table_and_the_installed_file_apart(tmp_path):
     said = {"id -u": "0\n", "nft list table inet hostbox": TABLE, scratch: TABLE}
     found = probe(tmp_path, lambda argv: said.get(" ".join(argv), ""))
     assert (found.firewall, found.firewall_wanted) == (TABLE, TABLE)
+    assert found.nat_missing == "hostbox-egress-i_1"
+
+
+ROOTS = ("/run/hostbox/uids", 0, 0, 0o40700)
+PASSWD = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\n"
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict", "words"),
+    [
+        ({"claims": None}, Verdict.OK, "no /run/hostbox"),
+        ({}, Verdict.OK, "hostboxd would run as uid 0"),
+        ({"install_id": "i_1", "uid": "1000"}, Verdict.OK, "would run as uid 0"),
+        ({"hostboxd_uid": "1000"}, Verdict.WARN,
+         "/run/hostbox/uids is owned by uid 0 with mode 0700, and hostboxd runs as "
+         "uid 1000, so it cannot claim a guest uid and every create fails: run "
+         "hostboxd as root, as the installed service does"),
+        ({"uid": "1000"}, Verdict.WARN, "hostboxd would run as uid 1000, so it"),
+        ({"uid": "1000", "claims": ("/run/hostbox/uids", 1000, 0, 0o40700)},
+         Verdict.OK, "can claim guest uids in /run/hostbox/uids"),
+        ({"uid": "1000", "claims": ("/run/hostbox", 0, 5, 0o40770),
+          "group": "wheel:x:5:ann\n"}, Verdict.OK, "can claim"),
+        ({"uid": "1000", "claims": ("/run/hostbox", 0, 5, 0o40750),
+          "group": "wheel:x:5:ann\n"}, Verdict.WARN, "cannot claim"),
+        ({"claims": ("/run/hostbox/uids", 0, 0, 0o100600)}, Verdict.WARN,
+         "/run/hostbox/uids is not a folder"),
+    ],
+)  # fmt: skip
+def test_the_uid_claims_row_says_whether_hostboxd_can_claim(change, verdict, words):
+    facts = replace(READY, **{"claims": ROOTS, "passwd": PASSWD} | change)
+    found = row(facts, "Uid claims")
+    assert (found.verdict, words in found.said) == (verdict, True), found.said

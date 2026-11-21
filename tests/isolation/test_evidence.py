@@ -221,3 +221,30 @@ def test_a_guest_that_misses_the_exec_after_an_attack_is_not_asked_again():
     with pytest.raises(HostboxError):
         microvm.guest_oom_kills(lab, "m")
     assert lab.client.exec.call_count == 1
+
+
+
+UNROUTED = {"169.254.169.254:80": attacks.ENETUNREACH}
+THROUGH = {"listed.hostbox.test": 200, "localhost": 403, "169.254.169.254": 403}
+FROM_THE_PROXY = {
+    "metadata": ["169.254.169.254:80"],
+    "host_ports": ["10.0.0.1:22", "10.0.0.1:80", "172.17.0.1:22", "10.0.0.1:41234"],
+}
+RUNTIMES = {"docker": ATTACKS, "firecracker": MICROVM}
+
+
+def proxy_saw(kind, name, errno):
+    through = name == "metadata" and kind == "docker"
+    direct = UNROUTED | ({"through": THROUGH} if through else {})
+    return direct | {"proxy": dict.fromkeys(FROM_THE_PROXY[name], errno)}
+
+
+@pytest.mark.parametrize("kind", RUNTIMES)
+@pytest.mark.parametrize("name", FROM_THE_PROXY)
+def test_only_a_dropped_connect_from_the_proxy_holds(kind, name):
+    """A refusal means the packet reached a stack: the wall did not fire."""
+    held = RUNTIMES[kind][name].held
+    assert held(proxy_saw(kind, name, attacks.DROPPED))
+    for errno in (attacks.ECONNREFUSED, attacks.ENETUNREACH, 0):
+        assert not held(proxy_saw(kind, name, errno))
+    assert not held(proxy_saw(kind, name, attacks.DROPPED) | {"proxy": {}})

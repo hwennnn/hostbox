@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from hostbox import durable
+from hostbox.desktop.rfb import Inbound, Refused
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress.proxy import Proxy
@@ -53,6 +54,9 @@ JOBS = "/data/.hostbox/jobs"
 JOB_LOG_PAGE = 768 * 2**10
 FILE_TYPE, DIR_BITS = 0o100000, 0o40755
 SCREEN = "/run/hostbox-desktop/size"
+HEARD = "/run/hostbox-desktop/heard"
+PIXEL = bytes((32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0))
+PAINTED = bytes((44, 62, 80, 0))
 
 
 def _png(size: bytes) -> bytes:
@@ -68,8 +72,8 @@ def _png(size: bytes) -> bytes:
             + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
 
 
-class Crashed(Exception):
-    pass
+class Crashed(BaseException):
+    """hostboxd dying at this point, which nothing in it may catch."""
 
 
 @dataclass
@@ -140,6 +144,56 @@ class _Web(asyncio.Protocol):
             self.transport.close()
 
 
+class _Heard(Inbound):
+    def __init__(self, answer: Callable[[str, bytes], None]) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def passed(self, message: bytes, may_act: bool) -> bytes:
+        stage, kept = self.stage, super().passed(message, may_act)
+        self.answer(stage, message)
+        return kept
+
+
+class _Vnc(asyncio.Protocol):
+    """The screen's VNC server: it keeps what it heard, and answers as Xvnc
+    does with no password, a screen of one colour to every whole update asked.
+    Stopping the screen ends its connections."""
+
+    def __init__(self, memory: "_Memory") -> None:
+        self.viewers, self.tmp = memory.viewers, memory.tmp
+        self.heard = _Heard(self.answer)
+
+    def connection_made(self, transport) -> None:
+        self.transport = transport
+        self.viewers.append(transport)
+        transport.write(b"RFB 003.008\n")
+
+    def connection_lost(self, exc) -> None:
+        self.viewers.remove(self.transport)
+
+    def data_received(self, data: bytes) -> None:
+        self.tmp[HEARD] = self.tmp.get(HEARD, b"") + data
+        try:
+            self.heard and self.heard.feed(data, True)
+        except Refused:
+            self.heard = None
+
+    def answer(self, stage: str, message: bytes) -> None:
+        w, h = map(int, self.tmp.get(SCREEN, b"0 0").split())
+        match stage, message[:2]:
+            case "version", _:
+                self.transport.write(b"\x01\x01")
+            case "security", _:
+                self.transport.write(b"\0\0\0\0")
+            case "init", _:
+                init = struct.pack(">HH16sI", w, h, PIXEL, 7)
+                self.transport.write(init + b"hostbox")
+            case "messages", b"\x03\x00":
+                head = struct.pack(">BxHHHHHi", 0, 1, 0, 0, w, h, 0)
+                self.transport.write(head + PAINTED * (w * h))
+
+
 def _is_mib(size: str) -> bool:
     return size.endswith("M") and size[:-1].isdecimal()
 
@@ -167,6 +221,7 @@ class _Memory:
     counts: dict[int, int] = field(default_factory=dict)
     tokens: dict[int, str | None] = field(default_factory=dict)
     tmp: dict[str, bytes] = field(default_factory=dict)
+    viewers: list[asyncio.Transport] = field(default_factory=list)
     jobs: dict[str, int] = field(default_factory=dict)
     clock_behind: float = 0.0
     clock_stopped_at: float | None = None
@@ -399,6 +454,9 @@ class FakeRuntime:
     async def set_clocks(self) -> None:
         """A fake guest's clock is set before it is ready, and the set never fails."""
 
+    async def mend_route(self) -> None:
+        """A fake proxy has no route out."""
+
     async def egress_counts(self) -> dict[tuple[str, str], int]:
         self._send_policy()
         return {(c["machine"], c["result"]): c["count"] for c in self.proxy.counts()}
@@ -444,6 +502,8 @@ class FakeRuntime:
         listening = WEB in instance.memory.running.values()
         ours, theirs = socket.socketpair()
         web = _Web(listening and target == base.TcpPort(8000))
+        if target == base.VNC and SCREEN in instance.memory.tmp:
+            web = _Vnc(instance.memory)
         await asyncio.get_running_loop().connect_accepted_socket(lambda: web, theirs)
         return await asyncio.open_connection(sock=ours)
 
@@ -562,7 +622,7 @@ class FakeRuntime:
             case ["hostbox-job", *job_words]:
                 return self._job_helper(instance, spec, job_words)
             case ["hostbox-desktop", *args]:
-                return self._desktop(instance.memory.tmp, spec, args)
+                return self._desktop(instance.memory, spec, args)
             case [*_, base.KILL_BY_TOKEN, token]:
                 memory = instance.memory
                 for pid in [p for p, t in memory.tokens.items() if t == token]:
@@ -618,7 +678,8 @@ class FakeRuntime:
             case _:
                 return _finished(127, stderr=b"command not found")
 
-    def _desktop(self, tmp: dict, spec: base.ExecSpec, args: list[str]) -> _Process:
+    def _desktop(self, memory: _Memory, spec: base.ExecSpec, args: list[str]):
+        tmp = memory.tmp
         if spec.user != "desktop":
             return _finished(2, stderr=b"hostbox-desktop: run it as desktop\n")
         match args, SCREEN in tmp:
@@ -628,6 +689,7 @@ class FakeRuntime:
                 return _finished(0, _png(tmp[SCREEN]))
             case ["stop"], _:
                 tmp.pop(SCREEN, None)
+                [viewer.close() for viewer in memory.viewers]
                 return _finished(0)
             case [width, height], False:
                 tmp[SCREEN] = f"{width} {height}\n".encode()

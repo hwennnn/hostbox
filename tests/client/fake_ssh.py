@@ -20,6 +20,9 @@ with open(os.environ["FAKE_SSH_LOG"], "a") as log:
     print(json.dumps(said), file=log)
 if "FAKE_SSH_LEAVES" in os.environ:
     sys.exit(0)
+gone = os.environ.get("FAKE_SSH_GONE")
+if gone and gone in argv:
+    os.environ["FAKE_SSH_REFUSES"] = f"ssh: connect to host {gone}: No route to host"
 if refusal := os.environ.get("FAKE_SSH_REFUSES"):
     sys.exit(print(refusal, file=sys.stderr) or 255)
 if "-N" not in argv:

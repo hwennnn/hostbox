@@ -137,9 +137,11 @@ def test_the_last_error_of_a_machine_stays_on_its_row():
         "template": {"id": "base", "version": "1"}, "priority": "batch",
         "spec": {"vcpus": 1, "memMiB": 1, "persistentDiskGiB": 1}, "metadata": {},
         "idleAction": "none", "maxRunMinutes": 1, "deleteAt": None,
-        "lastError": {"code": "internal", "message": f"{EVIL}\nforged"},
+        "lastError": {"code": "internal", "message": f"{EVIL}\nforged",
+                      "at": "2026-01-02T03:04:05Z"},
     }  # fmt: skip
-    assert f"internal: a{SHOWN}b\ufffdforged" in describe(machine)
+    said = f"2026-01-02 03:04:05 UTC: a{SHOWN}b\ufffdforged (internal)"
+    assert said in describe(machine)
 
 
 @pytest.mark.parametrize(

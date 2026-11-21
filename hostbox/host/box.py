@@ -3,10 +3,12 @@ import os
 import stat
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
+from threading import Thread
 
 from hostbox import durable
+from hostbox.host.steps import Steps
 
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
@@ -15,7 +17,10 @@ class Failed(Exception):
     pass
 
 
-def strict(argv: Sequence[str]) -> str:
+def strict(argv: Sequence[str], heard: Callable[[str], None] | None = None) -> str:
+    """Its stdout. With `heard`, each line on its stderr goes there as it comes."""
+    if heard:
+        return streamed(argv, heard)
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True
@@ -26,6 +31,29 @@ def strict(argv: Sequence[str]) -> str:
         said = (done.stderr or done.stdout).strip()
         raise Failed(f"{' '.join(map(str, argv))} failed: {said}")
     return done.stdout
+
+
+def streamed(argv: Sequence[str], heard: Callable[[str], None]) -> str:
+    pipe, out = subprocess.PIPE, []
+    try:
+        child = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe, text=True
+        )
+    except OSError as why:
+        raise Failed(f"{argv[0]}: {why}") from why
+    with child:
+        reader = Thread(target=lambda: out.append(child.stdout.read()))
+        reader.start()
+        last = ""
+        for line in child.stderr:
+            heard(line := line.rstrip("\n"))
+            last = line.strip() or last
+        reader.join()
+    if child.returncode:
+        # Every line reached the person already; the last says why.
+        said = last or out[0].strip()
+        raise Failed(f"{' '.join(map(str, argv))} failed: {said}")
+    return out[0]
 
 
 def gid_of(group: str) -> int:
@@ -42,6 +70,7 @@ class Box:
     run: Callable[[Sequence[str]], str] = strict
     expose: Callable[[Path], None] | None = None
     gid: Callable[[str], int] = gid_of
+    steps: Steps = field(default_factory=Steps, compare=False)
 
     def at(self, path: str) -> Path:
         return self.root / path.lstrip("/")

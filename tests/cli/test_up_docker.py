@@ -105,7 +105,8 @@ def test_a_job_outlives_a_killed_hostboxd(rig):
 def test_a_guest_port_reaches_the_owner_and_the_host_publishes_none(rig):
     assert rig("create", "--name", "t").returncode == 0
     assert "Directory listing for /" in served(rig).text
-    (container,) = left(rig.install_id)[0]
+    running = f"label=hostbox.install={rig.install_id}"  # a holder never runs
+    (container,) = docker("ps", "-q", "--filter", running)
     shown = "{{json .HostConfig.PortBindings}}"
     assert docker("inspect", "--format", shown, container) in (["{}"], ["null"])
 

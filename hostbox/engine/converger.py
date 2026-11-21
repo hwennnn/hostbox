@@ -47,7 +47,9 @@ def _said(error: Exception) -> str:
     """hostbox's own words for a failure that carries only an id."""
     if isinstance(error, base.Unsupported):
         return f"this runtime does not support {error.capability}"
-    return _SAID.get(type(error), type(error).__name__)
+    if type(error) in _SAID:
+        return _SAID[type(error)]
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 class _Stale(Exception):
@@ -170,7 +172,7 @@ class Converger:
             try:
                 async with self._image(machine_id):
                     seen, listed = await self._observe(machine, now), True
-            except base.RuntimeUnavailable as error:
+            except Exception as error:
                 listing_error = error
                 seen, listed = _assumed(machine, now), False
             drained = self._drained(machine)
@@ -204,8 +206,7 @@ class Converger:
                 pass
             except _Parked:
                 return
-            except (base.DiskMissing, base.Unsupported, base.RuntimeUnavailable,
-                    base.DiskBusy, base.ImageMissing) as error:
+            except Exception as error:
                 with self._store.transaction() as tx:
                     values = [s.value for s in tx.secrets()]
                 said = getattr(error, "reason", None) or _said(error)
@@ -218,7 +219,10 @@ class Converger:
                 if isinstance(error, (base.DiskMissing, base.Unsupported)):
                     attempt.deadline = now
                 else:
-                    await self._sleep(attempt.next_delay(now))
+                    delay = attempt.next_delay(now)
+                    if isinstance(error, (base.HostRefused, PermissionError)):
+                        attempt.deadline = now
+                    await self._sleep(delay)
 
     @asynccontextmanager
     async def _image(self, machine_id: t.MachineId) -> AsyncIterator[None]:

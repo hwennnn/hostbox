@@ -80,3 +80,28 @@ async def dashboard(request: Request) -> Response:
         machines = [at_work(state, tx, m, ends, now) for m in listing]
     shown = page.pool(host, pool(state), tokens, machines, version("hostbox"), now)
     return HTMLResponse(shown, headers=KEPT_IN)
+
+
+async def screen_page(request: Request, id: str) -> Response:
+    """The viewer. Its policy lets its script reach this origin and this
+    machine's screen, and run nothing but hostboxd's own scripts."""
+    state = request.app.state
+    if not request.state.signed_in:
+        return HTMLResponse(page.signin(wire.host(state)["hostname"]), headers=KEPT_IN)
+    with state.store.transaction() as tx:
+        machine = tx.machine_by_ref(id)
+    if machine is None:
+        raise ApiError(Http.NOT_FOUND, f"no machine {id!r}")
+    host = request.headers["host"].lower()
+    scheme = "ws" if host in state.loopback else "wss"
+    allowed = page.watching(f"{scheme}://{host}/v1/machines/{machine.id}/vnc")
+    shown = page.screen(machine.name, machine.id)
+    return HTMLResponse(shown, headers={**KEPT_IN, "Content-Security-Policy": allowed})
+
+
+async def script(request: Request, name: str) -> Response:
+    if name not in page.SCRIPTS:
+        raise ApiError(Http.NOT_FOUND, f"hostboxd serves no script {name!r}")
+    policy = {"Content-Security-Policy": page.watching()}
+    headers = KEPT_IN | policy | {"X-Content-Type-Options": "nosniff"}
+    return Response(page.SCRIPTS[name], media_type="text/javascript", headers=headers)

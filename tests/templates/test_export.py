@@ -71,6 +71,7 @@ def test_exported_filesystem_has_the_users_and_the_agent(tmp_path):
     data = debugfs(rootfs, "stat /data").stdout
     assert re.search(r"User:\s+1000\s+Group:\s+1000", data)
     assert "not found" in debugfs(rootfs, "stat /.dockerenv").stderr
+    assert "Filesystem volume name:   hostbox:256\n" in debugfs(rootfs, "stats").stdout
     assert rootfs.stat().st_uid == os.getuid()
 
 

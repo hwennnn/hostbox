@@ -4,7 +4,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from hostbox.runtime.base import RuntimeUnavailable
+from hostbox.runtime.base import HostRefused, RuntimeUnavailable
 
 CLAIMS = Path("/run/hostbox/uids")
 STRIDE, RANGE_SIZE = 1000, 3
@@ -47,6 +47,12 @@ def claim(uid: int, owner: str) -> bool:
             os.symlink(owner, CLAIMS / str(uid))
             return True
         return False
+    except PermissionError as error:
+        raise HostRefused(
+            f"cannot claim uid {uid}: uid {os.geteuid()} cannot write {CLAIMS}, and "
+            "the claims are for the whole host: run hostboxd as root, as the "
+            "installed service does"
+        ) from error
     except OSError as error:
         raise RuntimeUnavailable(f"cannot claim uid {uid}: {error!r}") from error
 

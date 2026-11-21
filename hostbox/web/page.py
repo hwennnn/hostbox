@@ -11,7 +11,10 @@ POLICY = (
     "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
     "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 )
+SCRIPTS = {name: (HERE / name).read_text() for name in ("screen.js", "rfb.js")}
 BOUNDARY = {"vm": "virtual machine", "shared_kernel": "shared kernel"}
+HELD = {"owner": "Run this on the computer that holds it; until then its owner "
+        "verbs ask for sudo."}
 REACH = {"local": "this computer", "tailnet": "tailnet", "public": "public"}
 DOT = {"running": "g", "queued": "v", "suspended": "b", "stopped": "", "error": "r"}
 ORDER = {"error": 0, "running": 1, "suspended": 3, "stopped": 3}
@@ -25,6 +28,16 @@ def shell(hostname: str, body: str, about: str = "", counts: str = "") -> str:
     return T["page"].format(
         name=name, css=CSS, about=about, counts=counts, body=body, script=SCRIPT
     )
+
+
+def watching(socket: str = "") -> str:
+    """The viewer's policy: only hostboxd's own scripts, and only its screen."""
+    policy = POLICY.replace("script-src 'unsafe-inline'", "script-src 'self'")
+    return policy.replace("connect-src 'self'", f"connect-src 'self' {socket}".strip())
+
+
+def screen(name: str, id: str) -> str:
+    return T["screen"].format(name=escape(name), id=escape(id), css=CSS)
 
 
 def signin(hostname: str) -> str:
@@ -153,7 +166,10 @@ def live(t: dict, now) -> bool:
 
 def renewal(t: dict, taken: set[str]) -> str:
     """The CLI command for a token with this one's scope, limit, and lifetime,
-    named the lowest `<name>-N` from 2 that is not in `taken`, which it joins."""
+    named the lowest `<name>-N` from 2 that is not in `taken`, which it joins.
+    An owner credential is made only by connecting its computer again."""
+    if t["scope"] == "owner":
+        return "hostbox connect ssh://USER@ADDR --owner"
     n = 2
     while (name := f'{t["name"][: 62 - len(str(n))]}-{n}') in taken:
         n += 1
@@ -174,7 +190,7 @@ def needs(host: dict, pool: dict, tokens: list, machines: list, now) -> str:
         for m in machines if m["state"] == "error"
     ] + [
         ("a", f'{t["name"]} expires in {short(until(t["expiresAt"], now))}',
-         "Agents holding it are refused once it expires.",
+         HELD.get(t["scope"], "Agents holding it are refused once it expires."),
          renewal(t, taken))
         for t in tokens
         if not t["revokedAt"] and 0 < (until(t["expiresAt"], now) or DAY) < DAY
@@ -226,12 +242,25 @@ def machine_row(m: dict, now: datetime) -> str:
         idle=when(idle and idle.isoformat(), now), by=escape(m["by"]),
         stops=when(stops and stops.isoformat(), now, ahead=True),
     )  # fmt: skip
-    error = m["lastError"]
-    if m["state"] != "error" or not error:
-        return row
-    return row + T["broken"].format(
-        find=find, code=escape(error["code"]), message=escape(error["message"]),
-        ago=when(error["at"], now), name=escape(m["name"]),
+    return row + error_line(m, find, now)
+
+
+def error_line(m: dict, find: str, now: datetime) -> str:
+    """Why it last left running, and the next step; on a machine running since,
+    that it started again, in grey, as a thing of the past."""
+    error, name = m["lastError"], escape(m["name"])
+    if not error:
+        return ""
+    then = {"error": f"run <code>hostbox rm {name}</code>",
+            "stopped": f"run <code>hostbox start {name}</code>"}.get(m["state"])
+    past = m["state"] == "running" and error["code"] != "disk_over_limit"
+    if past:
+        began = m["runStartedAt"] and f' {when(m["runStartedAt"], now)} ago'
+        then = f"started again{began or ''}, and running now"
+    ago = error["at"] and f' <span class="muted">{when(error["at"], now)} ago</span>'
+    return T["broken"].format(
+        find=find, past=" past" * past, code=escape(error["code"]),
+        said=escape(error["message"]) + (ago or "") + (then and f" · {then}" or ""),
     )  # fmt: skip
 
 

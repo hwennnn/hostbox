@@ -487,7 +487,8 @@ def test_route_table_is_what_the_app_serves(client):
     assert served == {(method, path) for method, path, _ in ROUTES}
     assert {f"{method} {path}" for method, path in served} == {
         "GET /healthz", "POST /v1/admin/pair", "POST /v1/pair",
-        "POST /v1/session", "GET /", "GET /v1/host", "GET /v1/templates",
+        "POST /v1/session", "GET /", "GET /m/{id}/screen", "GET /web/{name}",
+        "GET /v1/host", "GET /v1/templates",
         "GET /v1/operations",
         "GET /v1/operations/{id}", "POST /v1/machines", "GET /v1/machines",
         "GET /v1/machines/{id}", "PATCH /v1/machines/{id}",
@@ -527,7 +528,7 @@ def test_only_healthz_and_pair_go_without_a_token(client):
             }  # fmt: skip
         elif path in ("/v1/pair", "/v1/session"):
             assert code(response) == (400, "bad_request")
-        elif path == "/":
+        elif path in ("/", "/m/{id}/screen"):
             assert "hostbox pair" in response.text
         else:
             assert code(response) == (401, "missing_key")

@@ -87,7 +87,6 @@ allowed() {
 ^[<>] vm\.dirty_(background_)?(bytes|ratio) = [0-9]+$ ## the install sets the dirty limits, and purge says they stay until the next boot
 ^> hostbox:[0-9]+:[0-9]+$ ## purge keeps hostbox's guest uid row in /etc/subuid and /etc/subgid, as the spec says
 ^[<>] [0-9a-f]{64}  /etc/sub[ug]id-?$ ## the hashes of /etc/subuid, /etc/subgid, and their backups follow from that row
-^< hostbox-template-base:latest sha256:[0-9a-f]{64}$ ## the shared VM had this tag before up; the panel's prune untags it, retag puts it back
 LIST
 }
 judge_diff() {
@@ -153,6 +152,8 @@ limactl shell "$vm" bash -c "mkdir ~/$dir ~/$dir/now && tar -xzf - -C ~/$dir/now
 limactl shell --workdir / "$vm" bash -s "$dir" <<'EOF' || { failed "the release build" && exit 1; }
 set -e
 cd ~/"$1"/next
+# A build moves the tag latest, and this one is put back after, as on a host that built neither.
+latest=$(sudo docker image inspect -f '{{.Id}}' hostbox-template-base:latest 2>/dev/null || true)
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
 sed -i "0,/^version = .*/s//version = \"$(echo "$v" | awk -F. '{ $NF = $NF + 1 } 1' OFS=.)\"/" pyproject.toml
 echo 'LABEL hostbox.upgrade=1' >>templates/base/Dockerfile
@@ -166,8 +167,9 @@ for release in now next; do
     id=$(sudo docker image inspect -f '{{.Id}}' "$base")
     sudo grep -qx "$id" /var/tmp/busy-server/images || sudo docker image rm -f "$id" >/dev/null
 done
+if [ -n "$latest" ]; then sudo docker tag "$latest" hostbox-template-base:latest; else
+    sudo docker image rm hostbox-template-base:latest >/dev/null 2>&1 || true; fi
 EOF
-scripts/lima/busy-server.sh "$vm" retag || failed "retag"
 
 phase doctor
 in_vm "sudo now/.venv/bin/hostbox doctor" >"$out/doctor.txt" 2>&1 || failed "doctor says the host is not ready"

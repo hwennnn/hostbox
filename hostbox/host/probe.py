@@ -75,7 +75,10 @@ class HostFacts:
     hostboxd: str = ""
     firewall: str = ""
     firewall_wanted: str = ""
+    nat_missing: str = ""
     guests_mib: int | None = 0
+    claims: tuple[str, int, int, int] | None = None
+    hostboxd_uid: str = ""
 
 
 def command(argv: Sequence[str]) -> str:
@@ -98,6 +101,7 @@ def probe(
     config = _config(_text(root / "etc/hostbox/config.toml"))
     docker_version = ("docker", "version", "--format", "{{.Server.Version}}")
     uid, install_id = run(("id", "-u")).strip(), _text(root / "etc/hostbox/install_id")
+    holder = _port_holder(proc, port)
     return HostFacts(
         mem_total_mib=_mib(meminfo, "MemTotal"),
         mem_available_mib=_mib(meminfo, "MemAvailable"),
@@ -119,7 +123,7 @@ def probe(
                 r'"BackendState":\s*"Running"', run(("tailscale", "status", "--json"))
             )
         ),
-        port_holder=_port_holder(proc, port),
+        port_holder=holder,
         install_id=install_id.strip(),
         metadata_reachable=_connects(metadata),
         containers=tuple(run(("docker", "ps", "--format", "{{.Names}}")).split()),
@@ -150,8 +154,30 @@ def probe(
         hostboxd=why_down(run, uid == "0") if install_id.strip() else "",
         firewall=install_id and run(TABLE),
         firewall_wanted=install_id and run((*SCRATCH, f"{root}{FIREWALL_PATH}")),
+        nat_missing=install_id.strip() and _nat_missing(root, run, install_id.strip()),
         guests_mib=guests,
+        claims=_claims(root, root / "run/hostbox"),
+        hostboxd_uid=_uid_of(holder, _listeners_on(proc, port)),
     )
+
+
+def _claims(root: Path, run: Path) -> tuple[str, int, int, int] | None:
+    """The folder hostboxd must write a uid claim in: uids, or with none its parent."""
+    for path in (run / "uids", run):
+        try:
+            found = path.lstat()
+        except OSError:
+            continue
+        return f"/{path.relative_to(root)}", found.st_uid, found.st_gid, found.st_mode
+    return None
+
+
+def _nat_missing(root: Path, run: Callable[[Sequence[str]], str], install: str) -> str:
+    """The egress NAT table's name where the proxy namespace is up and nft lists no
+    such table: an allowlist machine on Firecracker then has no route out."""
+    name = f"hostbox-egress-{install}"
+    held = (root / "run/netns" / name).exists()
+    return name if held and not run(("nft", "list", "table", "ip", name)) else ""
 
 
 def guests_mib(slice_: Path) -> int | None:
@@ -302,14 +328,31 @@ def _answers_as_hostboxd(port: int) -> bool:
     )
 
 
-def _listener(proc: Path, port: int) -> str:
+LOOPBACK = (
+    "0100007F",
+    "00000000",
+)  # 127.0.0.1 and any address, as /proc/net/tcp has them
+
+
+def _uid_of(holder: str, rows: list[list[str]]) -> str:
+    """The uid of the listener that answered on loopback: another address's
+    listener on the same port is someone else's."""
+    ours = [row[7] for row in rows if row[1].split(":")[0] in LOOPBACK]
+    return ours[0] if holder == HOSTBOXD and len(set(ours)) == 1 else ""
+
+
+def _listeners_on(proc: Path, port: int) -> list[list[str]]:
     rows = _text(proc / "net/tcp") + _text(proc / "net/tcp6")
     fields = [line.split() for line in rows.splitlines()]
-    sockets = {
-        f"socket:[{row[9]}]"
+    return [
+        row
         for row in fields
         if len(row) > 9 and row[3] == LISTEN and row[1].endswith(f":{port:04X}")
-    }
+    ]
+
+
+def _listener(proc: Path, port: int) -> str:
+    sockets = {f"socket:[{row[9]}]" for row in _listeners_on(proc, port)}
     for fd in proc.glob("[0-9]*/fd/*"):
         try:
             if os.readlink(fd) in sockets:

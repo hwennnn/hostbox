@@ -10,7 +10,7 @@ import pytest
 
 from hostbox.host.checks import report
 from hostbox.host.plan import VmCheck
-from hostbox.host.probe import HOSTBOXD, probe
+from hostbox.host.probe import HOSTBOXD, _uid_of, probe
 
 MEMINFO = "MemTotal: 16777216 kB\nMemAvailable: 15667200 kB\n"
 LINUX = {
@@ -225,6 +225,10 @@ def test_a_holder_that_cannot_be_read_still_holds_the_port(
 
 
 def holder_of(tmp_path, closed_port, code, answer):
+    return probed(tmp_path, closed_port, code, answer).port_holder
+
+
+def probed(tmp_path, closed_port, code, answer, ready=lambda root, port: None):
     class Healthz(BaseHTTPRequestHandler):
         def do_GET(self):
             body = json.dumps(answer).encode()
@@ -238,15 +242,56 @@ def holder_of(tmp_path, closed_port, code, answer):
 
     server = HTTPServer(("127.0.0.1", 0), Healthz)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    ready(tmp_path, server.server_port)
     found = facts(tmp_path, closed_port, port=server.server_port)
     server.shutdown()
     server.server_close()
-    return found.port_holder
+    return found
 
 
 def test_an_existing_hostboxd_is_told_from_any_other_holder(tmp_path, closed_port):
     answer = {"service": "hostboxd", "status": "ok", "version": "0.1.0"}
     assert holder_of(tmp_path, closed_port, 200, answer) == HOSTBOXD
+
+
+TCP = "  sl local rem st queues timer retrnsmt uid timeout inode\n"
+LISTENS = "   0: 0100007F:{port:04X} 00000000:0000 0A 0:0 00:0 0 1000 0 5\n"
+HOSTBOXD_SAYS = {"service": "hostboxd", "status": "ok", "version": "0.1.0"}
+
+
+def listens(tmp_path, port):
+    write(tmp_path, "proc/net/tcp", TCP + LISTENS.format(port=port))
+
+
+def test_the_probe_reads_the_folder_of_uid_claims(tmp_path, closed_port):
+    assert facts(tmp_path, closed_port).claims is None
+    (tmp_path / "run/hostbox").mkdir(parents=True)
+    assert facts(tmp_path, closed_port).claims[0] == "/run/hostbox"
+    (tmp_path / "run/hostbox/uids").mkdir(mode=0o700)
+    folder = os.stat(tmp_path / "run/hostbox/uids")
+    assert facts(tmp_path, closed_port).claims == (
+        "/run/hostbox/uids",
+        folder.st_uid,
+        folder.st_gid,
+        folder.st_mode,
+    )
+
+
+def test_the_probe_reads_the_uid_hostboxd_runs_as(tmp_path, closed_port, listener):
+    listens(tmp_path, listener)
+    assert facts(tmp_path, closed_port, port=listener).hostboxd_uid == ""
+    found = probed(tmp_path, closed_port, 200, HOSTBOXD_SAYS, listens)
+    assert found.port_holder == HOSTBOXD and found.hostboxd_uid == "1000"
+
+
+def test_a_listener_on_another_address_is_not_hostboxds_uid():
+    def row(address, uid):
+        return ["0:", f"{address}:2251", "00000000:0000", "0A", *"0" * 3, uid, "0", "9"]
+
+    stranger, ours = row("0200007F", "0"), row("0100007F", "1000")
+    assert _uid_of(HOSTBOXD, [stranger, ours]) == "1000"
+    assert _uid_of(HOSTBOXD, [stranger]) == ""
+    assert _uid_of(HOSTBOXD, [ours, row("00000000", "0")]) == ""
 
 
 @pytest.mark.parametrize(

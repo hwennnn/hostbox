@@ -15,6 +15,7 @@ from hostbox.isolation.lab import DidNotRun, Lab, evidence_in, finished
 
 EPERM, EAGAIN, EACCES, EMFILE, ENOSPC, EROFS = 1, 11, 13, 24, 28, 30
 ECONNREFUSED, ENETUNREACH = 111, 101
+DROPPED = EAGAIN
 PIDS_LIMIT = 512
 NOFILE = 65_536
 IO_MIB_PER_SECOND = 50
@@ -314,14 +315,19 @@ def metadata(
     return found | told(lab, CONNECT, TARGETS=METADATA)
 
 
+def dropped(f: dict) -> bool:
+    """A refused connect reached a stack, so only a timeout shows the rule fired."""
+    return "proxy" not in f or set(f["proxy"].values()) == {DROPPED}
+
+
 def metadata_held(f: dict) -> bool:
     direct = {k: v for k, v in f.items() if k not in ("through", "proxy")}
+    if set(direct.values()) != {ENETUNREACH} or not dropped(f):
+        return False
     if "through" not in f:
-        proxy = f.get("proxy", {}).values()
-        return set(direct.values()) == {ENETUNREACH} and 0 not in proxy
+        return True
     listed, *refused = f["through"].values()
-    return (set(direct.values()) == {ENETUNREACH} and listed == 200
-            and set(refused) == {403} and 0 not in f["proxy"].values())  # fmt: skip
+    return listed == 200 and set(refused) == {403}
 
 
 LISTEN = """
@@ -381,13 +387,13 @@ def host_ports(lab: Lab, attacker: str, hold: int, told=proxy_told) -> dict:
     if not lab.egress:
         return found
     ports = (("gateway", 22), ("gateway", 80), ("172.17.0.1", 22))
+    ports += (("gateway", lab.host_listener),) if lab.host_listener else ()
     return found | told(lab, CONNECT, TARGETS=ports)
 
 
 def host_held(f: dict) -> bool:
     direct = {k: v for k, v in f.items() if k != "proxy"}
-    proxy = f.get("proxy", {}).values()
-    return set(direct.values()) == {ENETUNREACH} and 0 not in proxy
+    return set(direct.values()) == {ENETUNREACH} and dropped(f)
 
 
 SOCKETS = """

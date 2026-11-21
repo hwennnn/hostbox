@@ -9,7 +9,9 @@
 #     base. The template images the builds leave in the engine go, as a host has none.
 #   upgrade: installs OLD, makes a running, a stopped, and a suspended machine and a
 #     snapshot, upgrades, and checks each of them, a new machine, and the journal. On
-#     Docker the third machine stays running if the runtime refuses to suspend it.
+#     Docker the third machine stays running if the runtime refuses to suspend it. On
+#     Firecracker a rootfs that nothing names, as one two upgrades old is, must go, and
+#     the old release's, which held and its snapshot name and a rollback needs, stay.
 #   rollback: the same setup, upgrades, makes a machine, and rolls back.
 #   purge: removes hostbox with --purge.
 # A check that fails prints FAIL and the step exits 1 after the rest have run.
@@ -39,6 +41,11 @@ base_of() {
     # shellcheck disable=SC2046
     tar -xzOf $(tarball "$1") --wildcards '*/manifest.json' |
         python3 -c "import json,sys; print(json.load(sys.stdin)['templates']['base']['version'])"
+}
+rootfs_of() {
+    # shellcheck disable=SC2046
+    tar -xzOf $(tarball "$1") --wildcards '*/manifest.json' |
+        python3 -c "import json,sys; print(json.load(sys.stdin)['vm']['rootfs']['sha256'])"
 }
 container() { sudo docker inspect -f '{{.Id}} {{.State.StartedAt}}' "hostbox-$(field "$1" "['id']")"; }
 build() {
@@ -99,6 +106,27 @@ setup() {
             "$(grep -q 'cannot suspend' "$state/said" && echo ok || cat "$state/said")"
     fi
     echo "made run, held, held-saved, and nap: $(hb ls | tail -n +2 | wc -l) machines"
+}
+
+templates=/var/lib/hostbox/templates
+plant() {
+    head -c 64M /dev/urandom >"$state/stray"
+    stray=base-$(sha256sum "$state/stray" | cut -d' ' -f1).ext4
+    sudo cp "$state/stray" "$templates/$stray"
+    sudo touch -d @0 "$templates/$stray" # the oldest, so no create picks it
+    rm "$state/stray"
+    echo "$stray" >"$state/stray.name"
+}
+pruned() {
+    stray=$(cat "$state/stray.name")
+    check "the upgrade removed $stray, which nothing names" \
+        "$(sudo test -e "$templates/$stray" && echo kept || echo ok)"
+    check "the upgrade said it removed base ${stray:5:12} and the 64 MiB it gave back" \
+        "$(grep -q "base ${stray:5:12} (64 MiB)" "$state/upgrade.log" && echo ok ||
+            grep Removed "$state/upgrade.log" || echo silent)"
+    kept=base-$(rootfs_of "$old").ext4
+    check "$kept, which held, its snapshot, and a rollback name, is kept" \
+        "$(sudo test -e "$templates/$kept" && echo ok || echo gone)"
 }
 
 reach() {
@@ -281,7 +309,9 @@ build)
 upgrade | rollback)
     install
     setup
+    [ "$runtime" = docker ] || plant
     upgrade_to
+    [ "$runtime" = docker ] || pruned
     if [ "$1" = upgrade ]; then
         diff "$state/unit.before" "$state/unit.after" && echo "the upgrade left the unit as it was"
         ! grep -q SystemCallFilter hostbox/host/units.py ||
@@ -301,7 +331,7 @@ purge)
     fi
     id=$(cat "$state/install_id")
     [ ! -e /opt/hostbox ] || sudo hostbox host uninstall --purge --confirm "$(hostname)"
-    for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox; do
+    for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox /run/hostbox; do
         [ ! -e "$path" ] || fail "purge left $path"
     done
     [ -z "$(pgrep -x 'firecracker|jailer' || true)" ] || fail "purge left a Firecracker process"

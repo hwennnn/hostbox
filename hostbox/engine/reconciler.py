@@ -12,7 +12,14 @@ from uuid import uuid4
 from hostbox.domain import types as t
 from hostbox.domain.errors import MachineErrorCode as Why
 from hostbox.domain.invariants import on_host
-from hostbox.domain.lifecycle import disk_found, repaired, request, with_error
+from hostbox.domain.lifecycle import (
+    LOST_ALONE,
+    LOST_WITH_HOST,
+    disk_found,
+    repaired,
+    request,
+    with_error,
+)
 from hostbox.domain.types import MachineState as S
 from hostbox.engine.converger import Converger
 from hostbox.runtime import base
@@ -35,7 +42,7 @@ class _Read(NamedTuple):
     machines: dict[t.MachineId, t.Machine]
     slots: dict[t.MachineId, t.Slot]
     busy: set[t.MachineId]
-    snapshots: set[t.SnapshotId]
+    snapshots: dict[t.SnapshotId, t.SnapshotState]
     last_machine: int
 
 
@@ -77,22 +84,29 @@ class _Tick(NamedTuple):
     def orphans(self) -> dict[str, list[str]]:
         disks = {disk.machine_id for disk in self.listed.disks}
         held = [id for id in disks if self._holds_a_disk(id)]
-        rows = self.before.snapshots | self.after.snapshots
+        rows = self.before.snapshots.keys() | self.after.snapshots.keys()
         return {
             "disks": sorted(disks.difference(held)),
             "snapshots": sorted({s.snapshot_id for s in self.listed.snapshots} - rows),
         }
 
+    def gone(self) -> set[t.SnapshotId]:
+        """Ready at both reads and not listed between them: removed outside hostbox."""
+        was, now = self.before.snapshots, self.after.snapshots
+        ready = t.SnapshotState.READY
+        kept = {id for id, state in was.items() if state is now.get(id) is ready}
+        return kept - {s.snapshot_id for s in self.listed.snapshots}
+
     def _holds_a_disk(self, id: t.MachineId) -> bool:
         return any(row.state is not S.DELETED for row in self.rows_of(id))
 
-    def everything_went(self) -> bool:
-        """Every guest that ran at the first read is gone, as after a reboot or an
-        engine restart. With one machine running, a lone crash looks the same."""
+    def went_together(self, before: set[t.InstanceId]) -> set[t.InstanceId]:
+        """Every guest that ran at the first read, if all are gone, as after a reboot
+        or an engine restart, with those of an earlier one that rows still name."""
         rows = self.before.machines.values()
         ran = {m.instance_id for m in rows if m.state in HAD_A_GUEST and m.instance_id}
         up = {i.instance_id for i in self.listed.instances if i.phase != "exited"}
-        return bool(ran) and not ran & up
+        return before & ran | (set() if ran & up else ran)
 
     def violations(self) -> Counter[str]:
         listed, busy = self.listed, self.busy()
@@ -133,9 +147,11 @@ class Reconciler:
         self.ticked_at: datetime | None = None
         self.violations: Counter[str] = Counter()
         self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0}
+        self.gone: set[t.SnapshotId] = set()
         self.first_look = asyncio.Event()
         self.unlisted: str | None = None
         self._give_up, self._unrepaired = 0.0, False
+        self._went: set[t.InstanceId] = set()
 
     @property
     def disk_use_bytes(self) -> int:
@@ -153,7 +169,7 @@ class Reconciler:
                 {m.id: m for m in tx.machines_at_work()},
                 {s.machine_id: s for s in tx.slots()},
                 {o.machine_id for o in tx.active_operations()},
-                {s.id for s in tx.snapshots()},
+                {s.id: s.state for s in tx.snapshots()},
                 tx.last_machine(),
             )
 
@@ -191,6 +207,7 @@ class Reconciler:
             self._removed.clear()
             looked = self._now()
             seen = await self._look()
+            self.gone = seen.gone()
             self.violations = seen.violations()
             destroyed = await self._destroy_orphans(seen)
             freed = await self._drop_stray_slots(seen)
@@ -390,7 +407,7 @@ class Reconciler:
 
     async def _repair_machines(self, seen: _Tick) -> list[dict[str, str]]:
         repairs, again, self._unrepaired = [], [], False
-        rebooted = seen.everything_went()
+        self._went = seen.went_together(self._went)
         for machine in seen.settled():
             try:
                 code = await self._repair(machine, seen.listed)
@@ -399,7 +416,9 @@ class Reconciler:
                 continue
             if code:
                 repairs.append({"machineId": machine.id, "repair": code})
-            if code is Why.INSTANCE_LOST and rebooted and machine.start_on_boot:
+            went = machine.instance_id in self._went
+            self._went.discard(machine.instance_id)
+            if code is Why.INSTANCE_LOST and went and machine.start_on_boot:
                 again.append(machine)
         for machine in sorted(again, key=lambda m: m.created_at):
             self._start_again(machine.id)
@@ -411,13 +430,16 @@ class Reconciler:
         at = self._now()
         with self._store.transaction() as tx:
             machine = tx.machine(id)
-            row, operation = request(
+            made = machine and machine.start_on_boot and request(
                 machine, t.OperationType.START, self._runtime.capabilities(),
                 operation_id=t.OperationId(f"op_{uuid4().hex[:26]}"), now=at,
                 trigger=t.OperationTrigger.RECONCILER,
             )  # fmt: skip
+            if not isinstance(made, tuple):  # Changed or deleted since its repair.
+                return
+            row, operation = made
             if why := self._converger.refuses(tx, row, operation):
-                said = f"not started again after the host restarted: {why}"
+                said = f"{machine.last_error_message} It was not started again: {why}."
                 tx.write_machine(with_error(machine, Why.START_FAILED, at, said))
                 return
             tx.submit(machine, row, operation)
@@ -437,13 +459,14 @@ class Reconciler:
             return await self._rest(machine, [], S.STOPPED, Why.IMAGE_MISSING)
         if machine.state is not S.RUNNING:
             return None
+        said = LOST_WITH_HOST if machine.instance_id in self._went else LOST_ALONE
         if not named:
-            return await self._rest(machine, [], S.STOPPED, Why.INSTANCE_LOST)
+            return await self._rest(machine, [], S.STOPPED, Why.INSTANCE_LOST, said)
         if named[0].phase != "exited":
             return None
-        oom = named[0].exit_reason == "oom"
-        code = Why.OOM_KILLED if oom else Why.INSTANCE_LOST
-        return await self._rest(machine, named, S.STOPPED, code)
+        if named[0].exit_reason == "oom":
+            return await self._rest(machine, named, S.STOPPED, Why.OOM_KILLED)
+        return await self._rest(machine, named, S.STOPPED, Why.INSTANCE_LOST, said)
 
     def _found(self, machine: t.Machine) -> str | None:
         at = self._now()
@@ -454,13 +477,18 @@ class Reconciler:
         return "disk_found"
 
     async def _rest(
-        self, machine: t.Machine, doomed: list[base.InstanceStatus], to: S, code: Why
+        self, machine: t.Machine, doomed: list[base.InstanceStatus], to: S, code: Why,
+        said: str | None = None,
     ) -> Why | None:
         for instance in doomed:
             await self._runtime.destroy_instance(instance.instance_id)
-        row = repaired(machine, to, code, self._now())
+        row = repaired(machine, to, code, self._now(), said)
         with self._store.transaction() as tx:
             return code if tx.repair(machine, row) else None
+
+    def unsure(self, machine: t.Machine) -> bool:
+        """Whether the run a row records, with its clocks, went with the host."""
+        return not self.first_look.is_set() or machine.instance_id in self._went
 
     async def looked(self) -> bool:
         """Whether a tick has compared the runtime with the rows since hostboxd

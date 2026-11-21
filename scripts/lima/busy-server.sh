@@ -7,10 +7,10 @@
 #     Docker that is not on the containerd image store.
 #   snapshot: the host's state, normalised so that two boots compare.
 #   neighbours: each neighbour runs with its id, restart count, and on this boot its
-#     start time, and the proxy and the database answer. retag: tags back as before up.
+#     start time, and the proxy and the database answer.
 #   down: removes what up made and diffs the host against before up. It removes only
 #     the rehearsal of the run id up printed, given as --run ID, or any with --force.
-# usage: scripts/lima/busy-server.sh VM up|snapshot|neighbours|retag|down [--run ID] [--force]
+# usage: scripts/lima/busy-server.sh VM up|snapshot|neighbours|down [--run ID] [--force]
 set -eu
 
 vm=$1 action=$2 run="" force=0
@@ -79,6 +79,8 @@ snapshot() {
     find /usr/local/bin -printf '%y %p %l\n' | sort -k 2
     echo "== loop devices"
     losetup -n -O NAME,BACK-FILE -l | sort
+    echo "== /run/hostbox"
+    { find /run/hostbox 2>/dev/null || true; } | sort
     echo "== mounts"
     findmnt -rn -o TARGET,SOURCE,FSTYPE | grep -v -e /run/docker/netns -e /run/user/ -e /run/credentials | sort
 }
@@ -225,6 +227,11 @@ sed -n '/^== sysctl/,/^== \//p' "$st/before" | grep ' = ' | while IFS= read -r l
     echo "down: setting ${line%% = *} back to ${line#* = }" && sysctl -qw "${line%% = *}=${line#* = }" || true
 done
 ! grep -qx 'Status: active' "$st/ufw.status" || ufw --force enable
+# Disabling ufw sets FORWARD to ACCEPT, where Docker may have set DROP.
+for family in ip4:iptables ip6:ip6tables; do
+    policy=$(sed -n "s/^${family%:*} filter :FORWARD \([A-Z]*\) *$/\1/p" "$st/before")
+    [ -z "$policy" ] || ${family#*:} -P FORWARD "$policy"
+done
 snapshot >"$st/after"
 if diff "$st/before" "$st/after"; then echo "down: the host is as it was before up"; rm -rf "$st"; else
     echo "down: the lines above differ from before up; $st is kept"; exit 1; fi
@@ -234,7 +241,7 @@ EOF
 case "$action" in
 up | down) ;;
 neighbours) action=check ;;
-snapshot | retag) action="echo $action" ;;
-*) echo "say an action: up, snapshot, neighbours, retag, or down" >&2 && exit 2 ;;
+snapshot) action="echo $action" ;;
+*) echo "say an action: up, snapshot, neighbours, or down" >&2 && exit 2 ;;
 esac
 { common && $action; } | limactl shell --workdir / "$vm" sudo bash -s

@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -99,8 +100,20 @@ def tools() -> str:
     return image("export", "hostbox-export-tools", "hostbox.tools=export")
 
 
+def volume_name(template_id: str) -> str:
+    """The labels a Firecracker host reads from a rootfs, in its 16-byte ext4 volume
+    name, because a rootfs carries no image labels."""
+    argv = ["image", "inspect", "--format", "{{json .Config.Labels}}"]
+    labels = json.loads(docker(*argv, f"hostbox-template-{template_id}").stdout) or {}
+    mem = labels.get("hostbox.min_mem_mib", "256")
+    if not (mem.isascii() and mem.isdecimal() and 256 <= int(mem) < 10**6):
+        raise Refused(f"its label hostbox.min_mem_mib, {mem!r}, is not 256 to 999999")
+    desktop = ":d" if labels.get("hostbox.desktop") == "true" else ""
+    return f"hostbox:{int(mem)}{desktop}"
+
+
 def export(template_id: str, agent: Path, output: Path) -> None:
-    label = f"hostbox.template={template_id}"
+    label, name = f"hostbox.template={template_id}", volume_name(template_id)
     helper = tools()
     argv = ["docker", "create", "--pull", "never", "--label", label]
     argv += [f"hostbox-template-{template_id}"]
@@ -109,7 +122,7 @@ def export(template_id: str, agent: Path, output: Path) -> None:
     output = output.resolve()
     argv = ["docker", "run", "--rm", "-i", "--network", "none", "--label", label]
     argv += ["-v", f"{agent.resolve()}:/in/agent:ro", "-v", f"{output.parent}:/out"]
-    argv += [helper, output.name, f"{os.getuid()}:{os.getgid()}"]
+    argv += [helper, output.name, f"{os.getuid()}:{os.getgid()}", name]
     try:
         reader = ["docker", "export", container]
         with subprocess.Popen(reader, stdout=subprocess.PIPE) as tree:
@@ -133,7 +146,11 @@ def fetch(template_id: str) -> int:
 
 def run(_client, args) -> int | None:
     if args.action == "export":
-        export(args.template, args.agent, args.output)
+        try:
+            export(args.template, args.agent, args.output)
+        except Refused as why:
+            print(f"hostbox: {args.template}: {why}", file=sys.stderr)
+            return 1
     elif args.action == "install":
         return fetch(args.template)
     else:

@@ -480,8 +480,9 @@ TOOLS = (
         "get_machine",
         "Read one machine. Use it to learn its state before a tool that needs one, "
         "and list_machines when you do not know the name. Returns the machine; read "
-        "state, operationId for work in progress, and lastError for why it left "
-        "running. It only reads.",
+        "state, operationId for work in progress, and lastError for why it last "
+        "left running; a running machine whose runStartedAt is after lastError.at "
+        "has started again since. It only reads.",
         lambda client, arguments: client.machine(arguments["machine"]),
         {"machine": MACHINE},
         ("machine",),
@@ -1191,4 +1192,6 @@ def for_scope(scope: str, machine: str | None) -> dict[str, Tool]:
     every = offered(admin=True)
     if scope == "all":
         return every
-    return without(every, "drain_host", "reap_now", "list_secrets", "delete_secret")
+    if scope == "own":
+        return without(every, "drain_host", "reap_now", "list_secrets", "delete_secret")
+    return {}

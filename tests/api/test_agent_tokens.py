@@ -51,7 +51,7 @@ def ask(client, method, path, body=None, ref="k"):
 @pytest.mark.parametrize("route", SERVED)
 def test_every_route_has_the_scope_rule_the_spec_gives_it(route):
     assert route in RULES, f"{route} has no scope rule"
-    assert bool(RULES[route]) == (route not in NO_TOOL)
+    assert bool(RULES[route] - {t.TokenScope.OWNER}) == (route not in NO_TOOL)
     tools = tool_rows(PAGE)
     pinned = {r for name in SCOPED for r in tools[name].routes}
     wanted = route in pinned | {"GET /v1/operations/{id}", "GET /v1/snapshots/{id}"}

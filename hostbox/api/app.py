@@ -22,7 +22,7 @@ from hostbox.api.host import Host
 from hostbox.api.limits import FAILED, BodyCap, Limits, Release, unended
 from hostbox.api.mcp import Lapsing, serve
 from hostbox.api.pair import Pairing
-from hostbox.api.ports import PORT, port_stream
+from hostbox.api.ports import PORT, SCREEN, port_stream, vnc_stream
 from hostbox.api.routes import ROUTES, refresh_templates, ulid
 from hostbox.desktop.control import Controls
 from hostbox.domain.errors import HttpErrorCode as Http
@@ -61,8 +61,8 @@ def create_app(
 ) -> FastAPI:  # fmt: skip
     converger = Converger(store, runtime, host.budget)
     converger.unwalled = lambda: app.state.firewall and app.state.firewall.down
-    reaper = Reaper(store, runtime, converger, now=now)
     reconciler = Reconciler(store, runtime, converger, now=now)
+    reaper = Reaper(store, runtime, converger, now=now, unsure=reconciler.unsure)
     sampler = Sampler(store, runtime, reconciler, converger.metrics, now=now)
 
     @asynccontextmanager
@@ -75,8 +75,9 @@ def create_app(
             reaper.run(), reconciler.run(), sampler.run(),
             kill_orphans(store, runtime, orphans),
         )  # fmt: skip
-        if hold := getattr(runtime, "hold_templates", None):  # Docker's alone
-            tasks += (keep_held(hold),)
+        if hasattr(runtime, "hold_volumes"):  # Docker's alone
+            holds = runtime.hold_templates, runtime.hold_volumes
+            tasks += tuple(keep_held(hold) for hold in holds)
         if app.state.firewall:
             tasks += (app.state.firewall.run(),)
         ticking = [asyncio.create_task(task) for task in tasks]
@@ -106,6 +107,7 @@ def create_app(
     for method, path, handler in ROUTES:
         app.add_api_route(path, handler, methods=[method])
     app.add_api_websocket_route(PORT, port_stream)
+    app.add_api_websocket_route(SCREEN, vnc_stream)
     app.state.mcp = mcp
     if mcp:
         app.add_api_route(MCP, serve, methods=["POST"])

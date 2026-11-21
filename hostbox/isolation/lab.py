@@ -88,6 +88,7 @@ class Lab:
         self.data, self.guest_root = data, guest_root
         self.disk_limit = client.host()["capabilities"]["diskLimit"]
         self.egress: dict | None = None
+        self.host_listener: int | None = None
         self.secrets: list[str] = []
 
     @property

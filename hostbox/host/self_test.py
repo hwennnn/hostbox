@@ -1,6 +1,16 @@
+import shutil
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from os.path import isfile, islink
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from hostbox import durable
-from hostbox.host.box import Box
-from hostbox.host.own import DATABASE, OPT, check_home, database_id, foreign, is_home
+from hostbox.host import own
+from hostbox.host.box import Box, Failed, read
+from hostbox.host.own import DATABASE, INSTALL_ID, OPT, check_home, foreign, is_home
+from hostbox.store import evidence
 
 
 def passed(box: Box, version: str) -> bool:
@@ -15,13 +25,47 @@ def result(box: Box, version: str) -> bytes:
 
 
 def ran_guest(box: Box) -> bool:
-    # A self-test machine that is still there holds a slot and never passed.
-    sql = (
-        "SELECT id FROM execs WHERE exit_code = 0 AND timed_out = 0 AND NOT EXISTS ("
-        "SELECT 1 FROM machines WHERE machines.id = execs.machine_id AND "
-        "state <> 'deleted' AND name LIKE 'hostbox-self-test-%') LIMIT 1"
-    )
-    return database_id(box.at(DATABASE), sql) is not None
+    """Read from one snapshot of the store without changing it, as own.database_id
+    reads. Execs the store held when it was adopted prove nothing."""
+    path, mark = box.at(DATABASE), read(box, own.ADOPTED).strip() or "0"
+    if islink(path) or not path.is_file() or not mark.isdigit():
+        return False
+    with reading(path) as data:
+        return evidence.ran_guest(data, read(box, INSTALL_ID).strip(), int(mark))
+
+
+def adopting(box: Box) -> None:
+    """Called before the store's install id becomes this host's, and not again on a
+    rerun that finds them equal, so the mark stays the one taken at adoption."""
+    with reading(box.at(DATABASE)) as data:
+        own.write(box, own.ADOPTED, f"{evidence.held(data)}\n")
+
+
+@contextmanager
+def reading(path: Path) -> Iterator[sqlite3.Connection]:
+    try:
+        with snapshot(path) as data:
+            yield data
+    except sqlite3.Error as why:
+        raise Failed(
+            f"cannot read whether this host has run a guest from {path}: {why}; "
+            "this is a bug in hostbox, so report this line"
+        ) from why
+
+
+@contextmanager
+def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+    wal, shm = f"{path}-wal", f"{path}-shm"
+    with TemporaryDirectory() as folder:
+        place = f"{path.as_uri()}?mode=ro&readonly_shm=1"
+        if not (isfile(wal) and isfile(shm)):
+            place = (copy := Path(folder) / path.name).as_uri()
+            # A connection opened now only moves frames out of the WAL: copy it first.
+            for part, twin in ((wal, f"{copy}-wal"), (str(path), copy)):
+                if isfile(part):
+                    shutil.copyfile(part, twin)
+        with closing(sqlite3.connect(place, uri=True)) as data:
+            yield data
 
 
 def save(box: Box, version: str, result: bytes) -> None:

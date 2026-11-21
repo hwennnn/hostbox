@@ -12,7 +12,7 @@ from hostbox.client.client import Client
 TOKENS = "/v1/admin/tokens"
 OBJECT = (
     "id", "name", "scope", "machineId", "maxMachines", "machines", "createdAt",
-    "expiresAt", "lastUsedAt", "revokedAt",
+    "expiresAt", "lastUsedAt", "revokedAt", "madeBy",
 )  # fmt: skip
 
 

@@ -184,7 +184,8 @@ def reach(name: str | None, typed: str = "", agent: bool = False) -> Iterator[Cl
     mine = not given and not agent and on_this_machine(saved)
     owner = owner_here() if mine else None
     with client_at(saved["address"], owner or token) as client:
-        client.lima = saved.get("lima")
+        client.lima, client.address = saved.get("lima"), saved["address"]
+        client.sent = "owner" if owner else "env" if token == given else "saved"
         try:
             yield client
         except HostboxError as error:

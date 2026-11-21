@@ -8,10 +8,11 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, replace
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host import boot, checks
+from hostbox.host import boot, checks, self_test
 from hostbox.host.box import Box, Failed, fits, read
 from hostbox.host.changes import listed, others
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
@@ -36,6 +37,7 @@ from hostbox.host.own import (
     NEW_LINK,
     OPT,
     POOL_UNIT,
+    RUN,
     SERVICE,
     SETTINGS,
     SLICE,
@@ -78,9 +80,12 @@ from hostbox.host.release import (
     add_template,
     add_vm,
     check_unfinished,
+    found_before,
     keep_tags,
+    kept_before,
     numbers,
     point_link,
+    repo_tags,
     unhold,
     unpack,
 )
@@ -205,10 +210,11 @@ def rerun_wall(box: Box, facts: HostFacts, options: Options, release: Release) -
 
 
 def add_base(box: Box, home: Path, release: Release, wall: Wall) -> None:
-    if isinstance(wall, VirtualMachine):
-        add_vm(box, home, release)
-    else:
-        add_template(box, home, release, "base")
+    with box.steps("loading the base image"):
+        if isinstance(wall, VirtualMachine):
+            add_vm(box, home, release)
+        else:
+            add_template(box, home, release, "base")
 
 
 def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
@@ -227,13 +233,19 @@ def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
 def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
     wanted, amazon = needed(box, facts, wall), facts.distribution.startswith("amzn")
     vm = isinstance(wall, VirtualMachine)
+    if wanted:
+        box.steps.say(f"not installed: {', '.join(wanted)}")
     if wanted and amazon:
-        box.run(("dnf", "install", "-y", *wanted))
+        with box.steps(f"installing {', '.join(wanted)}"):
+            box.run(("dnf", "install", "-y", *wanted))
     elif wanted:
-        box.run(("apt-get", "update"))
-        box.run(("apt-get", "install", "-y", *wanted))
+        with box.steps("fetching the package lists"):
+            box.run(("apt-get", "update"))
+        with box.steps(f"installing {', '.join(wanted)}"):
+            box.run(("apt-get", "install", "-y", *wanted))
     if not facts.docker_version and not vm:
-        box.run(("systemctl", "enable", "--now", "docker"))
+        with box.steps("starting Docker"):
+            box.run(("systemctl", "enable", "--now", "docker"))
 
 
 def add_user(box: Box) -> None:
@@ -246,7 +258,9 @@ def identity(box: Box, adopted: bool) -> str:
     database = box.at(DATABASE)
     install_id = read(box, INSTALL_ID).strip()
     if database.exists() and (adopted or not install_id):
-        install_id = database_id(database)
+        if (found := database_id(database)) not in (None, install_id):
+            self_test.adopting(box)
+        install_id = found
     install_id = install_id or str(uuid.uuid4())
     write(box, INSTALL_ID, f"{install_id}\n")
     if not database.exists():
@@ -550,23 +564,74 @@ def named_templates(database: Path) -> set[tuple[str, str]]:
 
 def remove_template(box: Box, marker: Path) -> bool:
     """The engine refuses to remove an image by id while it has two tags."""
-    version = marker.name
-    box.asks("docker", "rmi", f"hostbox-template-{marker.parent.name}:{version}")
+    name, version = marker.parent.name, marker.name
+    tags, images = kept_before(box, name)
+    if version in images:
+        # The image stays, and so does each tag it had, but no tag this install gave it.
+        # A load gives `latest` and the install the version: any other is the owner's.
+        now = repo_tags(box, name)
+        for tag in (version, "latest"):
+            if now.get(tag) == version and tags.get(tag) != version:
+                box.asks("docker", "rmi", f"hostbox-template-{name}:{tag}")
+        return True
+    if version not in tags:
+        box.asks("docker", "rmi", f"hostbox-template-{name}:{version}")
     if box.asks("docker", "image", "inspect", version):
         return box.asks("docker", "rmi", version)
     # No image only if the engine answered: one that did not has removed nothing.
     return box.asks("docker", "version")
 
 
-def prune_templates(box: Box, *releases: Release) -> None:
+def prune_templates(box: Box, *releases: Release) -> list[tuple[str, int | None]]:
     """The release before is kept for a rollback, and so are its templates."""
-    keep = named_templates(box.at(DATABASE))
+    keep, removed = named_templates(box.at(DATABASE)), []
     for release in releases:
         keep |= {(name, entry["version"]) for name, entry in release.templates.items()}
     for marker in box.at(TEMPLATES).glob("*/[!.]*"):
-        wanted = (marker.parent.name, marker.name) in keep
+        # Untagged, an image the engine held before may have no tag left, and go.
+        before = marker.name in kept_before(box, marker.parent.name)[1]
+        wanted = before or (marker.parent.name, marker.name) in keep
         if not wanted and remove_template(box, marker):
             remove(box, f"{TEMPLATES}/{marker.parent.name}/{marker.name}")
+            removed.append((f"{marker.parent.name} {marker.name}", None))
+    return removed + prune_vm_files(box, keep, releases)
+
+
+def prune_vm_files(
+    box: Box, keep: set[tuple[str, str]], releases: Sequence[Release]
+) -> list[tuple[str, int]]:
+    """A machine and a snapshot name the rootfs `<id>-<sha256>.ext4` as the runtime
+    lists it, by its digest's first 12 characters. A kernel only a release names."""
+    kernels = {PurePosixPath(r.vm["kernel"]["file"]).name for r in releases if r.vm}
+    keep |= {("base", r.vm["rootfs"]["sha256"][:12]) for r in releases if r.vm}
+    removed = []
+    for path in sorted(box.at(TEMPLATES).glob("[!.]*")):
+        template_id, _, digest = path.stem.rpartition("-")
+        version = (template_id, digest[:12])
+        if fnmatchcase(path.name, "vmlinux-*"):
+            label, wanted = path.name, path.name in kernels
+        elif fnmatchcase(path.name, "base-*.ext4"):
+            label, wanted = " ".join(version), version in keep
+        else:
+            continue
+        if not wanted:
+            # The blocks the file took: a rootfs can be sparse. A kernel a running
+            # guest's jail still links gives nothing back until that guest ends.
+            found = path.stat()
+            size = found.st_blocks * 512 if found.st_nlink == 1 else 0
+            remove(box, f"{TEMPLATES}/{path.name}")
+            removed.append((label, size))
+    return removed
+
+
+def say_removed(removed: Sequence[tuple[str, int | None]]) -> None:
+    if not removed:
+        return
+    mib = [(name, size and round(size / 2**20)) for name, size in removed]
+    each = ", ".join(name if n is None else f"{name} ({n} MiB)" for name, n in mib)
+    back = sum(size or 0 for _, size in mib)
+    tail = f" That gave back {back} MiB of the pool." if back else ""
+    print(f"Removed what nothing names any more: {each}.{tail}", flush=True)
 
 
 def upgrade(
@@ -619,7 +684,8 @@ def upgrade(
         saved_pool(config["pool"], config["limits"]), dedicated=facts.dedicated
     )
     changed = lay_down(box, rendered(pool, wall, facts, allowed_hosts(config)))
-    prune_templates(box, release, Release.at(box.at(OPT) / old / "release"))
+    before = Release.at(box.at(OPT) / old / "release")
+    say_removed(prune_templates(box, release, before))
     try:
         apply(box, changed, pool)
     except Failed as why:
@@ -798,11 +864,20 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
             box.run(("docker", *deleting, *found))
     if docker:
         unhold(box)
-    for marker in box.at(TEMPLATES).glob("*/[!.]*") if docker else ():
+    # A load recorded and killed before its marker is this install's too.
+    loaded = set(box.at(TEMPLATES).glob("*/[!.]*")) if docker else set()
+    for name, seen in found_before(box).items() if docker else ():
+        loaded |= {
+            box.at(f"{TEMPLATES}/{name}/{version}") for version in seen["images"]
+        }
+        for tag, image in seen["tags"].items():
+            if box.asks("docker", "image", "inspect", image):
+                box.asks("docker", "tag", image, f"hostbox-template-{name}:{tag}")
+    for marker in sorted(loaded):
         remove_template(box, marker)
     remove_pool(box)
-    remove_tree(box, DATA)
-    remove_tree(box, CONFIG_DIR)
+    for place in (DATA, CONFIG_DIR, RUN):
+        remove_tree(box, place)
 
 
 def status(box: Box) -> dict | None:

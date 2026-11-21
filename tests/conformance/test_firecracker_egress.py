@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from test_runtime_contract import appears, contract, guest, sh, spec
 
+from hostbox.engine.firewall import CHECK_SECONDS, Firewall
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime import microvm_net as net
 
@@ -28,7 +29,12 @@ def through(target):
             tls = ssl.create_default_context().wrap_socket(s, server_hostname=target)
             said += " " + tls.version()
         return said
-print(json.dumps({t: through(t) for t in TARGETS}))
+def tried(target):
+    try:
+        return through(target)
+    except OSError as why:
+        return type(why).__name__
+print(json.dumps({t: tried(t) for t in TARGETS}))
 """
 OPENED = "HTTP/1.1 200 Connection established TLS"
 OUTSIDERS = """
@@ -199,6 +205,68 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     assert namespace not in tables.stdout
     rules = subprocess.run(["iptables", "-S"], capture_output=True, text=True)
     assert net.out_link(runtime.install_id) not in rules.stdout
+
+
+def flush(install_id):
+    """What `nft flush ruleset` takes of this install's, and leaves other work's."""
+    nat = ["nft", "delete", "table", "ip", net.proxy_netns(install_id)]
+    subprocess.run(nat, check=True)
+    lose_forward_rules(install_id)
+
+
+def routed(install_id, rules):
+    held = net.listed_nat(install_id) is not None
+    return held and forward_rules_in(install_id) == rules
+
+
+def host_end(runtime):
+    argv = ["ip", "-j", "-4", "addr", "show", "dev", net.out_link(runtime.install_id)]
+    said = subprocess.run(argv, capture_output=True, text=True, check=True)
+    return json.loads(said.stdout)[0]["addr_info"][0]["local"]
+
+
+async def table_in_place(argv):
+    """The host's table inet hostbox as loaded: another hostboxd may own it here."""
+    return 0, "table inet hostbox {}", ""
+
+
+@contract
+async def test_an_allowlist_machine_gets_its_route_back_after_a_flush(
+    firecracker_runtimes, forward_dropped
+):
+    runtime = firecracker_runtimes()
+    runtime.allowed = lambda: {"m-a": [LISTED]}
+    await runtime.ensure_disk("m-a", 1, None)
+    proxied = replace(spec(runtime), network=base.ProxyOnly((LISTED,)))
+    await runtime.ensure_instance(proxied)
+    assert (await through(runtime, LISTED))[LISTED].startswith(OPENED)
+    rules = forward_rules_in(runtime.install_id)
+    flush(runtime.install_id)
+    found = await through(runtime, LISTED, OTHER)
+    assert not found[LISTED].startswith(OPENED), found
+    assert found[OTHER] == "HTTP/1.1 403 Forbidden"
+
+    firewall = Firewall(Path("/etc/hostbox/firewall.nft"), run=table_in_place,
+                        mend=runtime.mend_route)  # fmt: skip
+    checking, end = asyncio.create_task(firewall.run()), host_end(runtime)
+    try:
+        for again in (False, True):
+            if again:
+                flush(runtime.install_id)
+            flushed = time.monotonic()
+            while not routed(runtime.install_id, rules):
+                assert time.monotonic() - flushed < CHECK_SECONDS + 3, "no route back"
+                await asyncio.sleep(0.05)
+            assert firewall.down is None
+            found = await through(runtime, LISTED, OTHER, "localhost", end)
+            assert found.pop(LISTED).startswith(OPENED), found
+            assert set(found.values()) == {"HTTP/1.1 403 Forbidden"}, found
+            assert not knocked(0)
+        knock = f"import socket; socket.create_connection(('{end}', 22), 3)"
+        status, _, _ = await sh(runtime, f'python3 -c "{knock}"')
+        assert status.exit_code != 0
+    finally:
+        checking.cancel()
 
 
 PEEK = r"""

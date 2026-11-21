@@ -238,3 +238,21 @@ def test_create_that_gives_up_after_its_disk_exists_stops_and_can_start_again():
     assert isinstance(
         request(step.machine, T.START, caps, operation_id="o_2", now=EPOCH), tuple
     )
+
+
+def test_a_start_that_gives_up_with_no_disk_seen_does_not_say_it_was_kept():
+    caps = Capabilities(True, False, False, False, 0)
+    row, op = request(
+        proposal("m1"), T.CREATE, caps, operation_id="o_1", now=EPOCH
+    )  # fmt: skip
+    made = Observed(
+        disk=True, image=False, instance=None, ready=False, at=EPOCH, gave_up=True
+    )
+    stopped = next_step(row, op, made).machine
+    row, op = request(stopped, T.START, caps, operation_id="o_2", now=EPOCH)
+    for reason in ("the machine disk is missing", None):
+        gone = made._replace(disk=False, reason=reason)
+        message = next_step(row, op, gone).machine.last_error_message
+        assert "kept" not in message and (reason or "not found") in message
+    kept = next_step(row, op, made._replace(reason="x")).machine
+    assert "was kept" in kept.last_error_message

@@ -58,6 +58,10 @@ ALLOWED_IN = {
         "d9c3c671ce9302cc2dec4e2bd151b6a51963f3939c41daa870a2308f5f0ab24e",
     },
 }
+ALLOWED_IN |= dict.fromkeys(  # the agent template installs that CLI by its name
+    ["docs/spec/runtime.md", "templates/agent/Dockerfile",
+     "tests/templates/test_agent.py"], ALLOWED_IN["docs/spec/api.md"],
+)
 OWN_PATH = "hwennnn/hostbox"
 PLACEHOLDER_TAILNETS = {"tail", "tail1234", "evil", "<tailnet>"}
 GONE = [

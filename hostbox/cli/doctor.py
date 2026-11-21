@@ -1,12 +1,13 @@
 import os
 import sys
-from dataclasses import asdict
+from contextlib import closing
+from dataclasses import asdict, replace
 
 from hostbox.cli.commands import show, table
-from hostbox.cli.host import held, target
+from hostbox.cli.host import held, owner, target
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
-from hostbox.host.checks import Report, report
+from hostbox.host.checks import Finding, Report, Verdict, report
 from hostbox.host.install import pool_memory, saved_pool_line
 from hostbox.host.plan import pool_description
 from hostbox.host.probe import probe
@@ -15,7 +16,29 @@ from hostbox.isolation.attacks import ATTACKS, host_root
 from hostbox.isolation.lab import DidNotRun, Lab
 from hostbox.isolation.microvm import MICROVM
 
-NO_HOST_ROOT = "this row reads the proxy's processes, which needs root on a Linux host"
+NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Linux host"
+ALLOWLIST = {"mode": "allowlist", "hosts": ["pypi.org"]}
+ON_A_NETWORK = (9, 10, 11)
+PRUNES = (
+    "hostboxd put back {} holders or template tags since it started: another tool "
+    "here prunes Docker. Pool disks and snapshots are safe, but a template version no "
+    "machine runs can go, and what needs it cannot start; have that tool skip "
+    "hostbox's holders, as `docker container prune --filter label!=hostbox.hold` does"
+)
+
+
+def pool_answer(box) -> dict | None:
+    try:
+        with closing(owner(box)) as client:
+            return client.request("GET", "/v1/pool", budget=0, timeout=5)
+    except (HostboxError, OSError):
+        return None
+
+
+def pruned(box) -> tuple[Finding, ...]:
+    """A holder put back since hostboxd started is evidence another tool prunes."""
+    count = (pool_answer(box) or {}).get("holdersPutBack", 0)
+    return (Finding("Prunes", Verdict.WARN, PRUNES.format(count)),) if count else ()
 
 
 def text(
@@ -68,6 +91,16 @@ def tried(lab: Lab, attack) -> dict:
             "said": "; ".join(problems)}  # fmt: skip
 
 
+def on_allowlist(lab: Lab, attack) -> dict:
+    """The same row on a machine with a network: rows 9 and 11 also probe from the
+    proxy, which has a route out."""
+    lab.egress = ALLOWLIST
+    probes = attack.row != 10 or attack.needs_host_root
+    return tried(lab, replace(
+        attack, title=f"{attack.title}, allowlist", needs_host_root=probes
+    ))  # fmt: skip
+
+
 def crowd(client: Client) -> int:
     slots = client.host()["pool"]["maxInstances"]
     return max(0, min((os.cpu_count() or 1) + 1, slots - 3))
@@ -75,7 +108,11 @@ def crowd(client: Client) -> int:
 
 def contained(client: Client, attacks: dict, lab=Lab) -> dict:
     size = crowd(client)
-    rows = [tried(lab(client, crowd=size), attack) for attack in attacks.values()]
+    rows = []
+    for attack in attacks.values():
+        rows.append(tried(lab(client, crowd=size), attack))
+        if attack.row in ON_A_NETWORK:
+            rows.append(on_allowlist(lab(client, crowd=size), attack))
     held, failed, skipped = (
         sum(row["verdict"] == verdict for row in rows)
         for verdict in ("held", "failed", "skipped")
@@ -106,6 +143,7 @@ def run(_: None, args) -> int:
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
+    found = replace(found, findings=found.findings + pruned(box))
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))
     return 0 if found.ready else 1

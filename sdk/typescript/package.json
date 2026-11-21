@@ -1,0 +1,9 @@
+{
+  "name": "hostbox-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
+  "engines": { "node": ">=20" }
+}

@@ -205,6 +205,7 @@ def second_schema(path, machines=(), keys=()):
             for key in keys:
                 Transaction(db).remember(replace(idempotency(key), response=key))
         db.execute("ALTER TABLE machines DROP COLUMN start_on_boot")
+        db.execute("ALTER TABLE tokens DROP COLUMN made_by")
 
 
 def test_a_second_schema_keeps_its_machines_and_never_reuses_a_seq(tmp_path):
@@ -379,3 +380,16 @@ def test_exec_records_do_not_wait_for_the_disk(tmp_path):
     with store.transaction() as tx:
         assert tx._conn.execute("PRAGMA synchronous").fetchone()[0] == 2
     store.close()
+
+
+def test_the_migration_to_schema_5_records_no_maker_for_a_token(tmp_path):
+    path = tmp_path / "hostbox.sqlite3"
+    second_schema(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(MIGRATIONS[3][0])
+        db.execute("UPDATE meta SET schema_version = 4")
+        old = ("tok_1", "old", "own", None, 4, "s", NOW.isoformat(), None, None, None)
+        db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,?,?,?,?)", old)
+    with closing(Store(path)) as store, store.transaction() as tx:
+        assert store.meta.schema_version == SCHEMA_VERSION == 5
+        assert tx.token_by_ref("old").made_by is None

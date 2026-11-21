@@ -1,9 +1,11 @@
 import json
 import sys
+from datetime import datetime
 from uuid import uuid4
 
+from hostbox.cli import acting
 from hostbox.cli.terminal import inert, legible
-from hostbox.client.client import Client, HostboxError
+from hostbox.client.client import Client
 
 
 def show(args, value: object, text: str) -> None:
@@ -41,24 +43,8 @@ def report(client: Client, args, answer: dict) -> None:
         show(args, final, inert(f"{final['name']} {final['state']}"))
 
 
-WIDER = (
-    "; a token of scope all may: make one with hostbox token create NAME --all, "
-    "then run this again with HOSTBOX_TOKEN set to it"
-)
-
-
 def create(client: Client, args) -> None:
-    try:
-        answer = client.create(create_body(args))
-    except HostboxError as error:
-        if error.code != "permission_denied" or not (args.secret or args.allow):
-            raise
-        # The same words whatever was named, so they tell an own token nothing.
-        host = getattr(args, "chosen", None)
-        said = error.message + WIDER + (f" and HOSTBOX_HOST={host}" if host else "")
-        error.message = error.error["message"] = said
-        raise
-    report(client, args, answer)
+    report(client, args, client.create(create_body(args)))
 
 
 def table(given: list[tuple[str, ...]]) -> str:
@@ -75,8 +61,23 @@ def template(machine: dict) -> str:
     return f"{machine['template']['id']}@{machine['template']['version']}"
 
 
+ALL = "lists every machine"
+
+
+def every_machine(client: Client, host: str | None) -> str:
+    """How the owner lists every machine, from where this ran."""
+    if client.sent == "env":
+        return f"a token of scope all in HOSTBOX_TOKEN, or sudo hostbox ls there, {ALL}"
+    if way := acting.as_owner(client, host):
+        return f"{way} {ALL}, after one sudo"
+    if client.lima:
+        return f"limactl shell {client.lima} sudo hostbox ls {ALL}"
+    return f"sudo hostbox ls on the host {ALL}"
+
+
 def ls(client: Client, args) -> None:
-    machines = client.machines(args.state, args.meta or ())
+    last: dict = {}
+    machines = client.machines(args.state, args.meta or (), last)
     rows = [("NAME", "STATE", "TEMPLATE", "VCPUS", "MEM MIB", "DISK GIB", "ID")]
     rows += [
         (m["name"], m["state"], template(m), str(m["spec"]["vcpus"]),
@@ -84,7 +85,20 @@ def ls(client: Client, args) -> None:
         for m in machines
     ]  # fmt: skip
     text = table(rows) if machines else "No machines. Run hostbox create to make one."
-    show(args, {"machines": machines}, text)
+    # An own token sees only what it made, and the host says so on the list.
+    said, owner = "", client.sent == "owner" or (client.token or "").startswith("hbo_")
+    if last.get("scope") == "own":
+        how = every_machine(client, getattr(args, "chosen", None))
+        said = f"This token lists only the machines it made: {how}."
+    elif "scope" not in last and not owner:
+        said = "This host does not say whether this token sees every machine: "
+        said += "hostbox host upgrade there brings one that does."
+    if said and not machines:
+        text += " " + said
+    elif said and not args.json:
+        print(legible(said), file=sys.stderr)
+    shown = {"machines": machines} | {k: last[k] for k in ("scope",) if k in last}
+    show(args, shown, text)
 
 
 def idle(m: dict) -> str:
@@ -96,8 +110,26 @@ def idle(m: dict) -> str:
 REBOOT = {True: "starts again", False: "stays stopped"}
 
 
+def utc(stamp: str) -> str:
+    return f"{datetime.fromisoformat(stamp):%Y-%m-%d %H:%M:%S} UTC"
+
+
+def last_error(m: dict) -> tuple[str | None, str | None]:
+    """When and what, and whether the machine runs again since. Every code but
+    disk_over_limit says why it left running or did not reach it."""
+    error = m["lastError"]
+    if not error:
+        return None, None
+    when = f"{utc(error['at'])}: " if error["at"] else ""
+    said = f"{when}{error['message']} ({error['code']})"
+    if m["state"] != "running" or error["code"] == "disk_over_limit":
+        return said, None
+    began = m["runStartedAt"] and f" at {utc(m['runStartedAt'])}"
+    return said, f"started again{began or ''}, and running now"
+
+
 def describe(m: dict) -> str:
-    spec, error = m["spec"], m["lastError"]
+    spec, (error, since) = m["spec"], last_error(m)
     labels = " ".join(f"{key}={value}" for key, value in m["metadata"].items())
     facts = {
         "name": m["name"], "id": m["id"], "state": m["state"],
@@ -110,7 +142,7 @@ def describe(m: dict) -> str:
         "after a reboot": REBOOT.get(m.get("startOnBoot")),
         "delete at": m["deleteAt"],
         "metadata": labels,
-        "last error": error and f"{error['code']}: {error['message']}",
+        "last error": error, "since then": since,
     }  # fmt: skip
     return table([(f"{key}:", value) for key, value in facts.items() if value])
 

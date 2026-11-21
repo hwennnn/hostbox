@@ -42,6 +42,7 @@ class DiskBusy(Exception):
 @dataclass(eq=False)
 class DiskMissing(Exception):
     machine_id: str
+    reason: str = ""
 
 
 @dataclass(eq=False)
@@ -56,6 +57,10 @@ class RuntimeUnavailable(Exception):
 
     def __str__(self):
         return self.context + self.reason
+
+
+class HostRefused(RuntimeUnavailable):
+    """The host refused a step, as a missing permission does: waiting mends nothing."""
 
 
 class NotSent(RuntimeUnavailable):
@@ -176,6 +181,7 @@ class UnixSocket:
     user: Literal["agent", "desktop", "init"]
 
 
+VNC = UnixSocket("/run/hostbox-desktop/vnc.sock", "desktop")
 type StreamTarget = TcpPort | UnixSocket
 type ByteStream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
@@ -222,5 +228,6 @@ class Runtime(Protocol):
     async def stats(self, instance_id: str) -> Stats: ...
     async def set_clocks(self) -> None: ...
     async def egress_counts(self) -> dict[tuple[str, str], int]: ...
+    async def mend_route(self) -> None: ...
 
     async def list_foreign(self) -> list[ForeignInfo]: ...

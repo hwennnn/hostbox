@@ -172,3 +172,16 @@ def test_every_template_version_on_the_host_is_listed_newest_last(tmp_path):
         os.utime(path, (time() - age, time() - age))
     listed = [(x.id, x.version) for x in asyncio.run(runtime.list_templates())]
     assert listed == [("base", "b" * 12), ("base", "a" * 12)]
+
+
+def test_a_rootfs_says_its_desktop_and_memory_in_its_volume_name(tmp_path):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime.templates.mkdir()
+    for name, said in (("base", b""), ("desktop", b"hostbox:2048:d"),
+                       ("dev", b"hostbox:1024"), ("bad", b"hostbox:12:d")):  # fmt: skip
+        with (runtime.templates / f"{name}-{'a' * 64}.ext4").open("wb") as file:
+            file.write(bytes(1144) + said.ljust(16, b"\0") + bytes(64))
+    listed = asyncio.run(runtime.list_templates())
+    assert {x.id: (x.desktop, x.min_mem_mib) for x in listed} == {
+        "base": (False, 256), "desktop": (True, 2048), "dev": (False, 1024),
+    }  # fmt: skip

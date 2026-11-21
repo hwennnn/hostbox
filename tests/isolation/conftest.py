@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from uuid import uuid4
 import pytest
 import weaken
 from cli_rig import Rig
+from tidy import docker, forget_template
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
@@ -38,10 +40,6 @@ vcpu_budget = 16
 """
 
 
-def docker(*argv):
-    return subprocess.run(["docker", *argv], capture_output=True, text=True).stdout
-
-
 def pytest_generate_tests(metafunc):
     if "runtime" in metafunc.fixturenames:
         mark = metafunc.definition.get_closest_marker("runs_on")
@@ -51,9 +49,9 @@ def pytest_generate_tests(metafunc):
 
 
 class IsolationRig(Rig):
-    def __init__(self, home, weakening, **given):
+    def __init__(self, home, weakening, runtime, **given):
         super().__init__(home, DOCKER_SOCKET=find_docker_socket(), **given)
-        self.weakening = weakening
+        self.weakening, self.runtime = weakening, runtime
         self.data = home / ".hostbox"
 
     def launch(self, *argv):
@@ -66,7 +64,7 @@ class IsolationRig(Rig):
     def clean(self):
         self.stop()
         store = Store(self.home / ".hostbox/hostbox.sqlite3")
-        if self.given.get("HOSTBOX_DATA_DIR"):
+        if self.runtime == "firecracker":
             left = FirecrackerRuntime(store.meta.install_id, self.home / ".hostbox")
             for vm in left._vms():
                 left._reclaim(vm)
@@ -99,15 +97,15 @@ class Installed:
 def started(home, weakening, runtime, template, **given):
     data = home / ".hostbox"
     data.mkdir()
+    given = dict.fromkeys(NAMES, str(data)) | given
     pool = f'disk_pool = "{POOL}"\ncgroup_parent = "hostbox.slice"' if POOL else ""
     if runtime == "docker":
         (data / "config.toml").write_text(CONFIG.format(pool=pool))
-        return IsolationRig(home, weakening, **given).up("--runtime", runtime)
+        return IsolationRig(home, weakening, runtime, **given).up("--runtime", runtime)
     (data / "config.toml").write_text(CONFIG.format(pool=""))
     shutil.copytree(template[1], data / "templates", copy_function=os.link)
-    found = dict.fromkeys(NAMES, str(data)) | {"HOSTBOX_TEST_PYTHON": net.PYTHON}
-    given = found | given
-    return IsolationRig(home, weakening, **given).up("--runtime", runtime)
+    given = {"HOSTBOX_TEST_PYTHON": net.PYTHON} | given
+    return IsolationRig(home, weakening, runtime, **given).up("--runtime", runtime)
 
 
 def with_guest_root(rootfs):
@@ -150,6 +148,13 @@ def metadata_service():
     subprocess.run(["ip", "netns", "del", "hostbox-imds"], check=True)
 
 
+@pytest.fixture(scope="session")
+def host_listener():
+    """A port on every host address, so the proxy's connect succeeds unless dropped."""
+    with socket.create_server(("0.0.0.0", 0)) as listener:
+        yield listener.getsockname()[1]
+
+
 @pytest.fixture(scope="module")
 def runtime(request):
     return request.param
@@ -185,7 +190,7 @@ def docker_template():
     tag = f"hostbox-template-{name}"
     image("base", tag, f"hostbox.template={name}")
     yield name, None
-    docker("rmi", tag)
+    forget_template(name, tag)
 
 
 @pytest.fixture(scope="module")
@@ -215,9 +220,13 @@ def lab(unweakened, runtime, template):
 def weakened(tmp_path, runtime, template):
     if os.environ.get("HOSTBOX_ISOLATION_CONTROLS") != "1":
         pytest.skip("a control does deliberate harm: set HOSTBOX_ISOLATION_CONTROLS=1")
-    rigs = []
+    rigs, stopped = [], []
 
     def lab_without(weakening):
+        if INSTALLED and weakening in weaken.FIREWALL_RULES:
+            # The installed hostboxd would load the whole table again within 2 s.
+            subprocess.run(["systemctl", "stop", "hostboxd"], check=True)
+            stopped.append(weakening)
         rigs.append(started(tmp_path, weakening, runtime, template))
         given = options(rigs[-1], runtime)
         return rigs[-1].lab(template[0], **given | ALONE.get(runtime, {}))
@@ -225,6 +234,8 @@ def weakened(tmp_path, runtime, template):
     yield lab_without
     for rig in rigs:
         rig.clean()
+    if stopped:
+        subprocess.run(["systemctl", "start", "hostboxd"], check=True)
 
 
 def options(rig, runtime):

@@ -303,6 +303,8 @@ def test_purge_removes_keys_and_tombstones_after_7_days(store):
         remember(store, "eight", 8, now)
         with store.transaction() as tx:
             tx.append_event(now, "machine.deleted", {}, machine_id=old)
+            ran = "INSERT INTO execs VALUES ('ex_1', ?, 'true', 0, 0, 1, ?)"
+            store._conn.execute(ran, (old, now.isoformat()))
 
         client.app.state.reaper.purge()
 
@@ -315,6 +317,7 @@ def test_purge_removes_keys_and_tombstones_after_7_days(store):
         keys = {row["key"] for row in rows(store, "SELECT key FROM idempotency")}
         assert "six" in keys and "eight" not in keys
         assert rows(store, "SELECT 1 FROM operations WHERE machine_id = ?", old) == []
+        assert rows(store, "SELECT 1 FROM execs WHERE machine_id = ?", old) == []
         logged = """SELECT 1 FROM events
                     WHERE kind = 'machine.deleted' AND machine_id = ?"""
         assert len(rows(store, logged, old)) == 1

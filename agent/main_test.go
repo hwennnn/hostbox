@@ -11,6 +11,7 @@ func TestMountPlanHasTheGuestMounts(t *testing.T) {
 	want := []mount{{"proc", "/proc", "proc", 0, ""}, {"sys", "/sys", "sysfs", 0, ""}, {"dev", "/dev", "devtmpfs", 0, ""},
 		{"shm", "/dev/shm", "tmpfs", 0, ""}, {"tmp", "/tmp", "tmpfs", 0, ""},
 		{"run", "/run", "tmpfs", 14, "size=16m,uid=1001,gid=1001,mode=0755"},
+		{"desktop", "/run/hostbox-desktop", "tmpfs", 14, "size=1m,nr_inodes=64,uid=1002,gid=1002,mode=0700"},
 		{"/dev/vdb", "/data", "ext4", 6, ""}}
 	if got := mountPlan(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mountPlan() = %v", got)

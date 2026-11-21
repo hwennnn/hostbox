@@ -122,7 +122,10 @@ def test_vnc_and_x_listen_on_unix_sockets_alone(desktop):
         assert await asyncio.wait_for(reader.readexactly(12), 10) == b"RFB 003.008\n"
         writer.close()
         target = base.UnixSocket(target.path, "agent")
-        reader, writer = await desktop.open_stream("i-d", target)
+        try:
+            reader, writer = await desktop.open_stream("i-d", target)
+        except base.RuntimeUnavailable:  # Firecracker's agent opens no stream
+            return
         assert await asyncio.wait_for(reader.read(), 10) == b""
         writer.close()
 

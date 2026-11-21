@@ -1,6 +1,6 @@
 "use strict";
 const given = decodeURIComponent(location.hash.slice(1));
-if (given) history.replaceState(null, "", "/");
+if (given) history.replaceState(null, "", location.pathname);
 const form = document.getElementById("signin");
 async function signIn(code) {
   const headers = { "Content-Type": "application/json" };
