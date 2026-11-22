@@ -86,7 +86,9 @@ class Box:
 def same(target: Path, text: str, mode: int, gid: int) -> bool:
     found = target.stat()
     group = gid < 0 or found.st_gid == gid
-    return group and stat.S_IMODE(found.st_mode) == mode and target.read_text() == text
+    # Bytes, since a file a power loss tore need not be text.
+    mode_fits = stat.S_IMODE(found.st_mode) == mode
+    return group and mode_fits and target.read_bytes() == text.encode()
 
 
 def fits(target: Path, text: str, mode: int = 0o644, gid: int = -1) -> bool:

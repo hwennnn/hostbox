@@ -3,9 +3,11 @@ import errno
 import fcntl
 import fnmatch
 import functools
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -19,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from stat import S_ISREG, S_ISSOCK
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 from uuid import uuid4
 
 import httpx
@@ -40,8 +42,9 @@ NETNS = Path("/var/run/netns")
 VMM_MEM_MIB, PIDS_MAX, OVERHEAD_MIB, MIN_MEM_MIB = 64, 64, 12, 256
 GUEST_UID, BOOT_SECONDS, FLUSH_SECONDS, SNAPSHOT_SECONDS = 1000, 30, 5, 300
 CONNECT_SECONDS, RESTART_SECONDS = 5, 1
-CLOCK_TRIES, CLOCK_SECONDS = 3, 2
+CLOCK_TRIES, CLOCK_SECONDS, RESEED_TRIES = 3, 2, 3
 OLD_AGENT = "the guest agent predates the clock frame, so the clock stays as it was"
+OLD_SEED = "the guest agent predates the reseed frame: it keeps its image's random pool"
 CPU_PERIOD_USEC, CPU_WEIGHT, VMM_NOFILE = 100_000, 100, 1024
 VOLUME_NAME = 1024 + 120  # s_volume_name, 16 bytes, in the ext4 superblock
 DRIVE_BYTES_PER_SECOND, DRIVE_OPS_PER_SECOND = 50 * 2**20, 2000
@@ -65,6 +68,7 @@ LOAD = {
 }
 SNAPSHOT = {"snapshot_type": "Full", "snapshot_path": "state", "mem_file_path": "mem"}
 COPY = ("cp", "--reflink=auto", "--sparse=auto")
+PLACEHOLDER = re.compile(r"hostboxsec_[0-9a-f]{32}")
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # O_PATH is Linux's, where a microVM runs. Elsewhere no socket opens, and none is there.
@@ -144,6 +148,19 @@ def jailer_args(
     ]  # fmt: skip
 
 
+def _image_files(run: str, net: int | None, secrets: dict) -> dict[str, bytes | None]:
+    """What an older release wrote, and reads to resume after a rollback."""
+    return {
+        "run": run.encode(),
+        "net": None if net is None else str(net).encode(),
+        "secrets": json.dumps(secrets).encode() if secrets else None,
+    }
+
+
+class _Refused(base.RuntimeUnavailable):
+    """Firecracker answered and said no: the same request would fail again."""
+
+
 def _declared(method):
     @functools.wraps(method)
     async def translated(*args, **kwargs):
@@ -169,18 +186,23 @@ def _sized(folder: Path, pattern: str) -> list[tuple[Path, os.stat_result]]:
     return found
 
 
-def _labels(path: Path) -> tuple[bool, int] | None:
+def _labels(path: Path) -> tuple[bool, int, int] | None:
     """The image's labels as `hostbox template export` names the ext4 volume:
-    `hostbox:<min_mem_mib>`, and `:d` after it for a desktop. A malformed name is
-    not a template, as a malformed label is not on Docker."""
+    `hostbox:<min_mem_mib>`, then `:d` for a desktop, then `:<vcpus>` when it asks
+    for more than one. A malformed name is not a template, as a malformed label is
+    not on Docker."""
     with path.open("rb") as file:
         file.seek(VOLUME_NAME)
         name = file.read(16).rstrip(b"\0").decode("ascii", "replace")
     if not name.startswith("hostbox:"):
-        return False, MIN_MEM_MIB
-    mem, _, desktop = name.removeprefix("hostbox:").partition(":")
-    if mem.isdecimal() and int(mem) >= MIN_MEM_MIB and desktop in ("", "d"):
-        return desktop == "d", int(mem)
+        return False, MIN_MEM_MIB, 1
+    mem, *rest = name.removeprefix("hostbox:").split(":")
+    desktop = rest[:1] == ["d"]
+    vcpus, *extra = rest[desktop:] or ["1"]
+    if extra or not (mem.isdecimal() and vcpus.isdecimal()):
+        return None
+    if int(mem) >= MIN_MEM_MIB and int(vcpus) >= 1:
+        return desktop, int(mem), int(vcpus)
     return None
 
 
@@ -446,6 +468,11 @@ class FirecrackerRuntime:
         durable.write(self._record(vm.instance_id), json.dumps(asdict(vm)).encode())
         return vm
 
+    async def _saved(self, vm: _Vm) -> _Vm:
+        """The record is on disk before the step that relies on it, and its syncs
+        hold a thread, never the event loop."""
+        return await asyncio.to_thread(self._save, vm)
+
     def _adopt_jails(self) -> None:
         """A reboot empties /run, so a jail whose record was lost has no claim. Its
         `data` is a link to one of this install's disks, whatever the files in it
@@ -504,7 +531,7 @@ class FirecrackerRuntime:
                 if labels := _labels(path):
                     found.append(Template(
                         id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
-                        desktop=labels[0], min_mem_mib=labels[1],
+                        desktop=labels[0], min_mem_mib=labels[1], vcpus=labels[2],
                     ))  # fmt: skip
         return found
 
@@ -850,7 +877,8 @@ class FirecrackerRuntime:
             uid_claims.release(uid)
         self.proxy_uid = None
 
-    def _free_net(self) -> int:
+    def _taken_nets(self, but: str | None = None) -> set[int | None]:
+        """An image's `net` that cannot be read is skipped: a resume refuses it."""
         taken = {vm.net for vm in self._vms()}
         for folder in _listed(self.jails / "firecracker", "[0-9]*"):
             with suppress(FileNotFoundError, ValueError):
@@ -858,7 +886,12 @@ class FirecrackerRuntime:
                     taken.add(int(self._wired(uid).read_text()))
         for image in _listed(self.images, "*"):
             with suppress(FileNotFoundError, ValueError):
-                taken.add(int((image / "net").read_text()))
+                if image.name != but:
+                    taken.add(int((image / "net").read_text()))
+        return taken
+
+    def _free_net(self) -> int:
+        taken = self._taken_nets()
         for index in net.GUESTS:
             if index not in taken:
                 return index
@@ -908,22 +941,106 @@ class FirecrackerRuntime:
             raise base.ImageMissing(machine)
         if any(vm.machine_id == machine for vm in self._vms()):
             raise base.DiskBusy(machine)
-        index, env, hosts, chosen = None, spec.env, (), {}
-        if isinstance(spec.network, base.ProxyOnly):
-            saved = self.images / machine / "net"
-            index = int(saved.read_text()) if spec.restore else self._free_net()
-            old = saved.with_name("secrets")
-            old = json.loads(old.read_text()) if spec.restore and old.exists() else {}
-            chosen = {s: old.get(s) or f"hostboxsec_{token_hex(16)}"
+        env, hosts, chosen = spec.env, (), {}
+        proxied = isinstance(spec.network, base.ProxyOnly)
+        kept = self._kept(machine, proxied) if spec.restore else (None, {}, None)
+        if proxied:
+            chosen = {s: kept[1].get(s) or f"hostboxsec_{token_hex(16)}"
                       for s in spec.network.secrets if self.grant(s)}  # fmt: skip
             trust = dict.fromkeys(base.TRUST, base.BUNDLE) if chosen else {}
-            env = env | chosen | net.proxy_env(index) | trust
+            env = env | chosen | trust
             hosts = spec.network.hosts
+        made = (spec, proxied, env, hosts, chosen, kept)
+        vm = await asyncio.to_thread(self._claimed, *made)
+        try:
+            await asyncio.to_thread(self._launch, vm, spec)
+        except (base.RuntimeUnavailable, base.ImageMissing, OSError):
+            await asyncio.to_thread(self._reclaim, vm)
+            raise
+        if not spec.restore:
+            return vm
+        try:
+            await self._api(vm, "PUT", "/snapshot/load", LOAD)
+        except _Refused as refused:
+            await asyncio.to_thread(self._reclaim, vm)
+            self._refuse_image(machine, self.images / machine / "state", refused)
+        vm = await self._saved(replace(vm, phase="paused"))
+        self._reached("load")
+        return vm
+
+    def _refuse_image(self, machine: str, path: Path, why: object) -> NoReturn:
+        logging.error(
+            "%s cannot be read (%s): the memory image of %s cannot be resumed, and "
+            "`hostbox start %s` boots it from its disk without what its memory held",
+            path, why, machine, machine,
+        )  # fmt: skip
+        raise base.ImageMissing(machine)
+
+    def _kept(self, machine: str, proxied: bool) -> tuple[int | None, dict, Path]:
+        """The network and placeholders the guest's memory holds, from a record the
+        files an older release reads must match, or, with none, from those files."""
+        image = self.images / machine
+        record = image / "meta"
+        try:
+            digest, _, body = record.read_bytes().partition(b"\n")
+            if hashlib.sha256(body).hexdigest().encode() != digest:
+                raise ValueError("its digest does not match what it holds")
+            found = json.loads(body)
+        except FileNotFoundError:
+            path = image / "net"
+            try:
+                index = int(path.read_bytes().decode("ascii")) if proxied else None
+            except (OSError, ValueError) as error:
+                self._refuse_image(machine, path, error)
+            return index, self._kept_secrets(machine) if proxied else {}, path
+        except (OSError, ValueError) as error:
+            self._refuse_image(machine, record, error)
+        for name, data in _image_files(**found).items():
+            beside = (image / name).read_bytes() if (image / name).exists() else None
+            if beside != data:
+                self._refuse_image(machine, image / name, f"not what {record} holds")
+        return found["net"], found["secrets"], record
+
+    def _held(self, machine: str, index: int | None, _: dict, path: Path) -> int:
+        """The guest wakes on the address its memory holds, so the index is the one
+        the image names or none: a guessed one could be another machine's."""
+        if index not in net.GUESTS:
+            self._refuse_image(machine, path, f"{index} names no machine network")
+        if index in self._taken_nets(but=machine):
+            self._refuse_image(machine, path, f"another machine holds network {index}")
+        return index
+
+    def _kept_secrets(self, machine: str) -> dict[str, str]:
+        """The placeholders the guest's memory holds. An image with none has no
+        file; one that cannot be read is never swapped for new placeholders."""
+        path = self.images / machine / "secrets"
+        try:
+            found = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return {}
+        except ValueError as error:
+            self._refuse_image(machine, path, error)
+        if not isinstance(found, dict) or not all(
+            isinstance(v, str) and PLACEHOLDER.fullmatch(v) for v in found.values()
+        ):
+            self._refuse_image(machine, path, "not a map of placeholders")
+        return found
+
+    def _claimed(self, spec, proxied, env, hosts, chosen, kept) -> _Vm:
+        """The disk's lock, a network, a uid, and the record that names them, all or
+        none: a start cancelled before this thread runs has taken nothing. The
+        network is chosen under the lock its record is written under, so two starts
+        at once never take one."""
+        machine, index = spec.machine_id, None
         self._lock(machine)
         with self.claiming:
             try:
+                if proxied:
+                    restore = spec.restore
+                    index = self._held(machine, *kept) if restore else self._free_net()
+                    env = env | net.proxy_env(index)
                 uid = self._claim_uid(machine, index)
-            except (OSError, base.RuntimeUnavailable):
+            except (OSError, ValueError, base.RuntimeUnavailable, base.ImageMissing):
                 self._unlock(machine)
                 raise
             phase = "loading" if spec.restore else "booting"
@@ -933,21 +1050,10 @@ class FirecrackerRuntime:
                 chosen,
             )  # fmt: skip
             try:
-                self._save(vm)
+                return self._save(vm)
             except OSError:
                 self._reclaim(vm)
                 raise
-        try:
-            await asyncio.to_thread(self._launch, vm, spec)
-        except (base.RuntimeUnavailable, base.ImageMissing, OSError):
-            await asyncio.to_thread(self._reclaim, vm)
-            raise
-        if not spec.restore:
-            return vm
-        await self._api(vm, "PUT", "/snapshot/load", LOAD)
-        vm = self._save(replace(vm, phase="paused"))
-        self._reached("load")
-        return vm
 
     async def _request(self, vm: _Vm, method: str, path: str, body: dict):
         held = _held_socket(self._jail(vm), "fc.sock", vm.uid)
@@ -972,7 +1078,7 @@ class FirecrackerRuntime:
                     raise base.RuntimeUnavailable(str(error)) from error
                 await asyncio.sleep(0.002)
         if reply.status_code >= 300:
-            raise base.RuntimeUnavailable(f"{path}: {reply.text[:300]}")
+            raise _Refused(f"{path}: {reply.text[:300]}")
 
     def _drop_image(self, machine_id: str) -> None:
         doomed = self.images / f".{machine_id}"
@@ -993,7 +1099,7 @@ class FirecrackerRuntime:
         await asyncio.to_thread(self._unlink_image, vm)
         self._reached("removal")
         await self._api(vm, "PATCH", "/vm", {"state": "Resumed"})
-        return await self._wait_ready(vm, trust=False)
+        return await self._wait_ready(vm, restored=True)
 
     async def _connect(self, vm: _Vm) -> base.ByteStream:
         try:
@@ -1012,7 +1118,7 @@ class FirecrackerRuntime:
             raise base.RuntimeUnavailable(f"vsock: {error!r}") from error
         raise base.RuntimeUnavailable("the guest agent is not listening")
 
-    async def _wait_ready(self, vm: _Vm, trust: bool = True) -> _Vm:
+    async def _wait_ready(self, vm: _Vm, restored: bool = False) -> _Vm:
         deadline = time.monotonic() + BOOT_SECONDS
         while self._alive(vm):
             with suppress(base.RuntimeUnavailable):
@@ -1020,9 +1126,9 @@ class FirecrackerRuntime:
                 try:
                     await wire.stats(connection)
                     await self._clock(vm)
-                    if trust and vm.secrets:
+                    if not restored and vm.secrets:
                         await self._trust(vm)
-                    return self._save(replace(vm, phase="ready"))
+                    break
                 finally:
                     connection[1].close()
             if time.monotonic() > deadline:
@@ -1030,7 +1136,28 @@ class FirecrackerRuntime:
                     "boot timed out: the guest agent did not answer"
                 )
             await asyncio.sleep(0.002)
-        return vm
+        else:
+            return vm
+        if restored:
+            await self._reseed(vm)
+        return await self._saved(replace(vm, phase="ready"))
+
+    async def _reseed(self, vm: _Vm) -> None:
+        """A restored guest is not ready until its kernel has fresh random bytes."""
+        for _ in range(RESEED_TRIES):
+            try:
+                connection = await self._connect(vm)
+                try:
+                    return await wire.reseed(connection, CLOCK_SECONDS)
+                finally:
+                    connection[1].close()
+            except wire.NoReseed:
+                return logging.warning("%s: %s", vm.instance_id, OLD_SEED)
+            except base.RuntimeUnavailable as error:
+                why = error
+        raise base.RuntimeUnavailable(
+            f"{vm.instance_id}: the guest's random pool was not reseeded: {why}"
+        )
 
     async def _set_clock(self, vm: _Vm) -> str | None:
         """Why the guest's clock is still not the host's, or None."""
@@ -1208,22 +1335,26 @@ class FirecrackerRuntime:
             for name in ("state", "mem"):
                 os.rename(self._jail(vm) / name, temporary / name)
                 bad = base.RuntimeUnavailable(f"{vm.instance_id}: a bad {name}")
-                os.close(_open_file(name, folder, bad, single=True))
+                descriptor = _open_file(name, folder, bad, single=True)
+                try:  # whatever the pinned Firecracker's default for its own sync
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
         except base.RuntimeUnavailable:
             shutil.rmtree(temporary, ignore_errors=True)
             raise
         finally:
             os.close(folder)
-        (temporary / "run").write_text(vm.run)
-        if vm.net is not None:
-            (temporary / "net").write_text(str(vm.net))
-        if vm.secrets:
-            only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with os.fdopen(os.open(temporary / "secrets", only, 0o600), "w") as file:
-                file.write(json.dumps(vm.secrets))
-        for name in ("run", "net", "secrets"):
-            with suppress(FileNotFoundError):
-                durable.sync(temporary / name)
+        kept = {"run": vm.run, "net": vm.net, "secrets": vm.secrets}
+        body = json.dumps(kept).encode()
+        files = {n: d for n, d in _image_files(**kept).items() if d is not None}
+        files["meta"] = hashlib.sha256(body).hexdigest().encode() + b"\n" + body
+        only = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        for name, data in files.items():
+            with os.fdopen(os.open(temporary / name, only, 0o600), "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
         durable.sync(temporary)
         temporary.rename(self.images / vm.machine_id)
         durable.sync(self.images)
@@ -1237,7 +1368,7 @@ class FirecrackerRuntime:
             raise base.RuntimeUnavailable(f"{instance_id} is not running")
         if vm.phase == "ready":
             await self._flush(vm)
-        vm = self._save(replace(vm, phase="suspended"))
+        vm = await self._saved(replace(vm, phase="suspended"))
         (self._group(vm) / "memory.max").write_text("max")
         await self._api(vm, "PATCH", "/vm", {"state": "Paused"})
         await self._api(vm, "PUT", "/snapshot/create", SNAPSHOT)

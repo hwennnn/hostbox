@@ -24,6 +24,8 @@ WRITES = {
     f"POST {ONE}/snapshots": (f"{ONE}/snapshots", {"name": "late"}),
     f"POST {ONE}/fork": (f"{ONE}/fork", {"name": "late"}),
     f"PUT {ONE}/files": (f"{ONE}/files?path=/data/late", {}),
+    f"POST {ONE}/desktop/actions": (f"{ONE}/desktop/actions", {"type": "scroll",
+                                                                "direction": "up"}),
     "DELETE /v1/secrets/{name}": ("/v1/secrets/KEY", None),
     "PUT /v1/secrets/{name}": ("/v1/secrets/LATE", {"value": "v", "hosts": ["a.io"]}),
     "POST /v1/admin/tokens": ("/v1/admin/tokens", {"name": "made"}),

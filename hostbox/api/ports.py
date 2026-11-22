@@ -61,7 +61,7 @@ async def opened(websocket: WebSocket, id: str, target, protocol: str):
     if protocol not in offered or len(tickets) != 1:
         said = f"offer the subprotocols {protocol} and {TICKET}<ticket>"
         raise ApiError(Http.BAD_REQUEST, said)
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         machine = tx.machine_by_ref(id)
     held = state.tickets.pop(tickets[0], None)
     live = held and held[2] > datetime.now(UTC)
@@ -86,8 +86,9 @@ def screened(state, machine: t.Machine, held: tuple):
     def kept(data: bytes) -> bytes:
         control = state.controls.get(machine.id)
         acts = not view_only and control is not None and (
-            control.instance_id, control.controller, control.holder,
-        ) == (machine.instance_id, "human", session)  # fmt: skip
+            control.instance_id == machine.instance_id
+            and control.may_act(session, state.controls.clock())
+        )
         try:
             return inbound.feed(data, acts)
         except Refused as error:
@@ -134,9 +135,12 @@ async def relay(websocket: WebSocket, id: str, target, protocol: str) -> None:
     await websocket.accept(protocol)
     more = (watched(),) if target == "vnc" else ()
     pumps = [asyncio.create_task(p) for p in (inward(), outward(), *more)]
+    seen = target == "vnc" and state.controls.of(machine.id, machine.instance_id)
+    seen and seen.opened(held[-1])
     try:
         await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        seen and seen.closed(held[-1], state.controls.clock())
         for pump in pumps:
             pump.cancel()
         await asyncio.gather(*pumps, return_exceptions=True)

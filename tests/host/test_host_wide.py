@@ -45,8 +45,6 @@ def test_a_busy_docker_host_hears_each_change_and_a_no_changes_nothing(
         "Takes 30 GiB of the 60 GiB free",
         "/var/lib/hostbox-pool.img",
         "30 GiB stays free for everything else",
-        "vm.dirty_bytes from 20 percent of available memory to 64 MiB",
-        "vm.dirty_background_bytes from 10 percent of available memory to 16 MiB",
         "uids and gids 200000 to 10199999",
         "no account's range moves",
         "1024 of 4096 MiB of swap",
@@ -54,6 +52,7 @@ def test_a_busy_docker_host_hears_each_change_and_a_no_changes_nothing(
     ):
         assert line in said
     assert "DOCKER-USER" not in said and "forwarding" not in said
+    assert "Leaves vm.dirty_bytes and vm.dirty_background_bytes as they are" in said
     # The pool's own number first, as the Pool line prints it, then the slice's cap.
     budget, cap = re.search(
         r"use up to (\d+) MiB of memory, (\d+) MiB with", said

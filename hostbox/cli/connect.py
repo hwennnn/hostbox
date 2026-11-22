@@ -1,18 +1,21 @@
 import json
+import os
 import re
 import secrets
 import sys
 import webbrowser
-from argparse import ArgumentTypeError
+from argparse import ArgumentTypeError, Namespace
 from contextlib import contextmanager
+from functools import partial
 from getpass import getpass
 from itertools import chain, count
 from urllib.parse import urlsplit
 
+from hostbox.cli.acting import ends_soon
 from hostbox.cli.commands import show, table
 from hostbox.cli.tokens import answered, still_made
-from hostbox.client import keychain
-from hostbox.client.client import Client, HostboxError, made_here
+from hostbox.client import keychain, tunnel
+from hostbox.client.client import DEFAULT_URL, Client, HostboxError, made_here
 from hostbox.client.hosts import (
     NAME,
     choosing,
@@ -24,6 +27,7 @@ from hostbox.client.hosts import (
     save,
 )
 from hostbox.client.tunnel import ADDRESS, HERE, fetch_code, in_lima, on_host, parse_ssh
+from hostbox.host import mac
 
 TARGETS = "a target is ssh://USER@ADDR, https://NAME, or local"
 TOKEN = re.compile(r"hba_[A-Za-z0-9_-]{43}")
@@ -67,9 +71,9 @@ def cleaned(text: str) -> str:
 def open_to(install_id: str, name: str) -> bool:
     try:
         return load(name).get("install_id") == install_id
-    except HostboxError:
-        return True
-    except (ValueError, OSError):
+    except HostboxError:  # missing, or torn: a torn one is kept unless named
+        return not path_of(name).exists()
+    except OSError:
         return False
 
 
@@ -110,35 +114,43 @@ def hostboxs(asked) -> dict:
     raise HostboxError(made_here("internal", NOT_HOSTBOX, False))
 
 
+SSH = "connect without --owner, and each owner verb asks for sudo"
+MAC = "hostbox up starts the virtual machine, then hostbox connect local"
+OLDER = "hostbox host install --from TARBALL brings it a release that makes one"
+WHERE = "sudo hostbox {} on the host"
+
+
 @contextmanager
-def as_owner(args):
-    """One sudo on the host makes a credential of scope owner, which makes this
-    computer's agent token over the tunnel and then goes to the keychain. A step
-    after the sudo that fails revokes both, so nothing it made stays live."""
+def as_owner(args, address: str, run, instead: str, kept: str | None = None):
+    """One root command on the host makes a credential of scope owner, which
+    makes this computer's agent token over the tunnel, unless it keeps the live
+    one given, and then goes to the keychain. A step after the root command that
+    fails revokes both, so nothing it made stays live."""
     handle, agent = f"owner-{secrets.token_hex(5)}", f"paired-{secrets.token_hex(5)}"
     words = ("token", "create", f"--host={HERE}", "--json", "--owner", "--", handle)
-    status, out, said = on_host(parse_ssh(args.target), "sudo", "hostbox", *words)
+    status, out, said = run("sudo", "hostbox", *words)
     value = (answered(status, out) or {}).get("token", "")
     if not TOKEN.fullmatch(value):
         why = said.splitlines()[-1] if said else f"it exited {status}"
-        instead = "connect without --owner, and each owner verb asks for sudo"
         raise HostboxError(made_here("host_unavailable", f"{why}; {instead}", False))
-    place = None
+    place, made = None, (handle,) if kept else (agent, handle)
     try:
-        with client_at(args.target, value) as there:
-            answer = hostboxs(lambda: there.host() | minted(there, args.machine, agent))
-        kept = keychain.Kept(value, args.target, answer["installId"])
-        place, said = keychain.keep(handle, kept)
+        with client_at(address, value) as there:
+            mint = partial(minted, there, args.machine, agent)
+            token = (lambda: {"token": kept}) if kept else mint
+            answer = hostboxs(lambda: there.host() | token())
+        kept_with = keychain.Kept(value, address, answer["installId"])
+        place, said = keychain.keep(handle, kept_with)
         if said:
             print(said, file=sys.stderr)
         yield answer, place
     except BaseException:
         if place:
             keychain.forget(place)
-        why = revoked(args.target, value, agent, handle)
-        live = f"{agent} and {handle} may be live on the host: {why}. "
+        why, each = revoked(address, value, *made), " and ".join(made)
+        live = f"{each} may be live on the host: {why}. "
         live += "sudo hostbox token revoke NAME ends each there"
-        done = f"Revoked {agent} and {handle}, which it made."
+        done = f"Revoked {each}, which it made."
         print(live if why else done, file=sys.stderr)
         raise
 
@@ -149,16 +161,137 @@ def minted(client: Client, machine: str | None, name: str | None = None) -> dict
     return {"token": client.create_token({"name": name} | scope)["token"]}
 
 
-def connect(_: None, args) -> None:
-    if args.owner and not args.target.startswith("ssh://"):
-        said = "--owner needs an ssh:// target, whose sudo makes the credential"
+def the_mac(name: str | None) -> dict:
+    """A Mac is known by the virtual machine its install made, whatever is
+    saved, and the host saved for it, whose lima channel is root in it."""
+    try:
+        vms = [json.loads(x) for x in tunnel.ran([*mac.LIST])[1].splitlines() if x]
+    except ValueError:
+        return {}
+    vm = next((x for x in vms if x.get("name") == mac.NAME), {})
+    if (vm.get("config") or {}).get("message") != mac.MADE:
+        return {}
+    if name not in (None, "local"):
+        said = "this Mac's virtual machine is saved once, as local, the name its "
+        said += "install and its hints use: hostbox connect local, with no --name"
         raise HostboxError(made_here("bad_request", said, False), 400)
+    saved = saved_or_none("local") or {}
+    saved = saved if saved.get("lima") == mac.NAME else {}
+    there = {"address": os.environ.get("HOSTBOX_URL") or DEFAULT_URL, "lima": mac.NAME}
+    return there | saved | {"status": vm.get("status")}
+
+
+def answers(address: str, token: str, place: str | None = None) -> bool:
+    try:
+        with client_at(address, token, place) as there:
+            there.host()
+    except HostboxError:
+        return False
+    return True
+
+
+def on_the_mac(args, found: dict) -> None:
+    """On a Mac the owner sits at the host, and root in its virtual machine is
+    theirs with no prompt, so connect local pairs the owner, keeping the agent
+    token that still answers, so the machines its agent made stay its own."""
+    if found["status"] != "Running":
+        said = f"the virtual machine {mac.NAME} is {found['status']}; {MAC}"
+        raise HostboxError(made_here("host_unavailable", said, False))
+    token, same = found.get("token"), args.machine is None and "machine" not in found
+    kept = token if token and same and answers(found["address"], token) else None
+    paired_mac(args, found, partial(in_lima, found["lima"]), kept)
+
+
+def paired_mac(args, found: dict, run, kept: str | None) -> None:
+    """Each of the two that still answers is kept, and only what does not is
+    made: the owner credential through the virtual machine's own SSH, pinned to
+    the host key read through Lima's shell."""
+    address, lima, place = found["address"], found["lima"], live_owner(found)
+    if place:
+        held, name = keychain.read(place), f"paired-{secrets.token_hex(5)}"
+        with client_at(held.address, held.token, place) as there:
+            token = {"token": kept} if kept else minted(there, args.machine, name)
+            answer = hostboxs(lambda: there.host() | token)
+            try:
+                reaches(address, answer)
+            except HostboxError:
+                if not kept:
+                    there.revoke_token(name)
+                raise
+        return saved_as(args, answer, address, "local", place, bool(kept), lima=lima)
+    run("sudo", "sh", "-c", mac.KEEP_KEYS)  # The key pinned next lasts past a boot.
+    status, out, said = run("cat", tunnel.KEY_FILE)
+    if status != 0 or not tunnel.HOST_KEY.fullmatch(key := " ".join(out.split()[:2])):
+        why = f"the virtual machine's SSH host key is unreadable: {said or out}"
+        raise HostboxError(made_here("host_unavailable", f"{why}; {MAC}", False))
+    with as_owner(args, f"lima://{lima}#{key}", run, OLDER, kept) as (answer, place):
+        reaches(address, answer)
+        saved_as(args, answer, address, "local", place, lima=lima, kept=bool(kept))
+
+
+def live_owner(saved: dict) -> str | None:
+    """The place of a Mac's owner credential while it answers and is not
+    within RENEW_DAYS of its end."""
+    place = saved.get("owner")
+    held = place and keychain.read(place)
+    if not held or keychain.elsewhere(held, saved, own=True):
+        return None
+    try:
+        with client_at(held.address, held.token, place) as there:
+            found = there.made_by(place.partition(":")[2])
+    except HostboxError:
+        return None
+    return None if ends_soon(found) else place
+
+
+def renew(host: str, saved: dict) -> str:
+    """A Mac's owner credential near its end, or past it, is made again as
+    connect local makes it, through limactl shell, keeping the agent token, and
+    the old one is revoked, or recorded as owner_left. One command renews at a
+    time, and one that waited takes what the other made. The new value."""
+    with choosing(".renew"):
+        now = saved_or_none(host) or {}
+        if now.get("owner") != saved.get("owner") and (place := live_owner(now)):
+            return keychain.read(place).token
+        if not (found := the_mac(host)):
+            said = f"limactl lists no virtual machine {mac.NAME} that an install made"
+            raise HostboxError(made_here("host_unavailable", said, False))
+        # A renewal leaves the default host where it was.
+        args = Namespace(name=host, machine=None, quiet=True, default=False)
+        on_the_mac(args, found)
+        return keychain.read(load(host)["owner"]).token
+
+
+def reaches(address: str, answer: dict) -> None:
+    """The address saved, where hostbox mcp sends the agent token, reaches the
+    install the virtual machine's own SSH reached, as the install checks."""
+    said, install = f"another hostboxd answers at {address}", answer["installId"]
+    try:
+        with client_at(address, answer["token"]) as there:
+            if there.host().get("installId") == install:
+                return
+    except HostboxError as error:
+        if error.code != "invalid_key":
+            said = f"{address} does not reach install {install}: {error.message}"
+    said += "; hostbox down stops a developer hostboxd, and HOSTBOX_URL names another"
+    raise HostboxError(made_here("host_unavailable", said, False))
+
+
+def connect(_: None, args) -> None:
+    found = the_mac(args.name) if args.target == "local" else {}
+    if args.owner and not args.target.startswith("ssh://") and not found:
+        said = "--owner needs an ssh:// target, whose sudo makes the credential, "
+        said += "or a Mac's local"
+        raise HostboxError(made_here("bad_request", said, False), 400)
+    if found:
+        return on_the_mac(args, found)
     if args.target == "local":
         client = Client.from_env()
         answer, address = client.host() | minted(client, args.machine), client.url
         hostname = "local"
     elif args.owner:
-        with as_owner(args) as (answer, place):
+        run = partial(on_host, parse_ssh(args.target))
+        with as_owner(args, args.target, run, SSH) as (answer, place):
             return saved_as(args, answer, args.target, answer["hostname"], place)
     else:
         code = code_for(args)
@@ -168,17 +301,25 @@ def connect(_: None, args) -> None:
     saved_as(args, answer, address, hostname)
 
 
-def saved_as(args, answer, address: str, hostname: str, place=None) -> None:
+def saved_as(args, answer, address, hostname, place=None, kept=False, **more):
+    """A kept agent token was made by the credential this replaces, so what that
+    one made is not counted, and on a Mac what ends it runs from the Mac."""
     with choosing():
-        name = default_name(hostname, answer["installId"], args.name)
+        # A Mac's virtual machine has one saved host, named as its install names it.
+        asked = "local" if "lima" in more else args.name
+        name = default_name(hostname, answer["installId"], asked)
         pin = {"scope": "host"} if args.machine is None else {"machine": args.machine}
-        pin |= {"owner": place} if place else {}
-        left, said = ending(saved_or_none(name) or {})
+        pin |= ({"owner": place} if place else {}) | more
+        where = "hostbox {}" if "lima" in more else WHERE
+        left, said = ending(saved_or_none(name) or {}, place, where, not kept)
         pin |= {"owner_left": left} if left else {}
         save(name, address, answer["token"], answer["installId"], **pin)
-        mark(name)
+        if getattr(args, "default", True):
+            mark(name)
     for line in said:
         print(line, file=sys.stderr)
+    if getattr(args, "quiet", False):
+        return
     pinned = [] if args.machine is None else ["--machine", args.machine]
     entry = {"command": "hostbox", "args": ["mcp", "--host", name, *pinned]}
     text = f"Connected to {name}, now the default host. "
@@ -199,7 +340,7 @@ def pair(client: Client, args) -> None:
 
 def open_page(client: Client, args, path: str = "/") -> None:
     """The fragment carries the code: a browser never sends it to a server."""
-    if client.tunneled:
+    if client.tunneled and not client.lima:
         said = (
             "a browser cannot use an ssh:// host's tunnel: run hostbox pair on "
             "that host, forward its port with ssh -L 8817:127.0.0.1:8817 <host>, "
@@ -257,18 +398,21 @@ def credentials(saved: dict) -> list[str]:
     return ([saved["owner"]] if "owner" in saved else []) + left
 
 
-def ending(saved: dict) -> tuple[list[str], list[str]]:
-    """Ends each through the address kept with it, and no other: those left,
-    and what to say."""
+def ending(saved, keep=None, where=WHERE, count=True) -> tuple[list, list]:
+    """Ends each through the address kept with it, and no other, but the one
+    kept: those left, and what to say."""
     left, said = [], []
-    for place in credentials(saved):
-        done, line = ended(saved, place, place == saved.get("owner"))
+    for place in (x for x in credentials(saved) if x != keep):
+        own = place == saved.get("owner")
+        done, line = ended(saved, place, own, where, count)
         left += [place] * (done is False)
         said.append(line)
     return left, said
 
 
-def revoked(address: str, value: str | None, *names: str, said=None) -> str | None:
+def revoked(
+    address, value, *names, said=None, where=WHERE, place=None
+) -> str | None:
     """Revokes each name with the credential, its own name last: None when each
     revoke happened, or else why not. Its own revoke answers invalid_key, as one
     that had ended already does, and a name it never made is not_found. said
@@ -276,9 +420,9 @@ def revoked(address: str, value: str | None, *names: str, said=None) -> str | No
     if not value:
         return "this computer no longer holds the credential"
     try:
-        with client_at(address, value) as there:
+        with client_at(address, value, place) as there:
             if said is not None:
-                said.append(left_made(there, names[-1]))
+                said.append(left_made(there, names[-1], where))
             for name in names:
                 try:
                     there.revoke_token(name)
@@ -293,35 +437,37 @@ def revoked(address: str, value: str | None, *names: str, said=None) -> str | No
     return None
 
 
-def left_made(there: Client, handle: str) -> str:
+def left_made(there: Client, handle: str, where: str = WHERE) -> str:
     try:
         found = there.made_by(handle)
     except HostboxError as error:
         return f"Which tokens it made is unknown: {error.message}."
-    return still_made(found, "sudo hostbox {} on the host")
+    return still_made(found, where)
 
 
-def ended(saved: dict, place: str, own: bool) -> tuple[bool | None, str]:
+def ended(saved, place, own, where, count) -> tuple[bool | None, str]:
     """The owner credential revokes itself, and only then is forgotten here.
     One the file may not send is left alone: None."""
     handle, kept = place.partition(":")[2], keychain.read(place)
+    ends = where.format(f"token revoke {handle}") + " ends it"
     if kept and (why := keychain.elsewhere(kept, saved, own)):
-        ends = f"sudo hostbox token revoke {handle} there ends it"
         return None, f"The owner credential {handle} {why}, so it stays here. {ends}."
-    address, note = kept.address if kept else "", []
-    if why := revoked(address, kept and kept.token, handle, said=note):
-        ends = f"sudo hostbox token revoke {handle} on the host ends it"
+    address, note = kept.address if kept else "", [] if count else None
+    token = kept and kept.token
+    if why := revoked(address, token, handle, said=note, where=where, place=place):
         return False, f"the owner credential {handle} may be live: {why}. {ends}"
     keychain.forget(place)
     said = f"Revoked the owner credential {handle} on the host."
-    return True, " ".join([said, *note])
+    return True, " ".join([said, *(note or [])])
 
 
 def forget(_: None, args) -> None:
     """The agent token stays live on the host until hostbox token revoke ends it."""
     with choosing():
         saved, said = load(args.name), f"Removed {args.name} from this computer."
-        left, lines = ending(saved)
+        lima, where = saved.get("lima"), WHERE
+        where = f"limactl shell {lima} sudo hostbox {{}}" if lima else where
+        left, lines = ending(saved, where=where)
         more = " ".join(lines)
         if left and not args.force:
             kept = {k: v for k, v in saved.items() if k != "owner_left"}

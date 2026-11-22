@@ -88,8 +88,8 @@ class Engine:
 def runtime(engine, sends=None):
     found = DockerRuntime("ours", Mock(request=engine.request))
 
-    async def send(networks):
-        sends.append(networks)
+    async def send():
+        sends.append(True)
 
     if sends is not None:
         found._send_policy = send
@@ -204,7 +204,7 @@ def sending(engine):
 def test_a_proxy_that_restarts_during_a_send_is_sent_the_policy_again():
     engine = Engine(started=(T[1], T[2], T[2], T[2]))
     found, sent = sending(engine)
-    asyncio.run(found._send_policy([engine.network]))
+    asyncio.run(found._send_policy())
     assert len(sent) == 2
     assert found.sent[0] == T[2]
 

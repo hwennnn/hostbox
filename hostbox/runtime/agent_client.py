@@ -1,13 +1,15 @@
 import asyncio
 import dataclasses
 import json
+import os
 import struct
 import time
 
 from hostbox.runtime import base
 
-EXEC, STDIN, KILL, OPEN_STREAM, STATS, CLOCK = 1, 2, 3, 4, 5, 6
+EXEC, STDIN, KILL, OPEN_STREAM, STATS, CLOCK, RESEED = 1, 2, 3, 4, 5, 6, 7
 STDOUT, STDERR, EXIT, STREAM_OPEN, STATS_RESULT, CLOCK_SET = 16, 17, 18, 19, 20, 21
+RESEEDED, SEED_BYTES = 22, 64
 HEADER = struct.Struct(">BI")
 STATS_BODY = struct.Struct(">5q")
 MAX_PAYLOAD = 1 << 20
@@ -74,6 +76,16 @@ class NoClock(base.RuntimeUnavailable):
     knows it always answers."""
 
 
+class NoReseed(base.RuntimeUnavailable):
+    """An agent that predates the reseed frame closes on it without a word."""
+
+
+def _silent(error: base.RuntimeUnavailable) -> bool:
+    ended = error.__cause__
+    silent = isinstance(ended, asyncio.IncompleteReadError) and not ended.partial
+    return silent and ended.expected == HEADER.size
+
+
 async def set_clock(connection: base.ByteStream, seconds: float = 5) -> int | None:
     """None once the guest's clock is set, or the guest's own clock in nanoseconds
     when its kernel refused the set."""
@@ -81,11 +93,26 @@ async def set_clock(connection: base.ByteStream, seconds: float = 5) -> int | No
     try:
         reply = await call(connection, request, CLOCK_SET, seconds)
     except base.RuntimeUnavailable as error:
-        ended = error.__cause__
-        silent = isinstance(ended, asyncio.IncompleteReadError) and not ended.partial
-        if silent and ended.expected == HEADER.size:
+        if _silent(error):
             raise NoClock("the guest agent predates the clock frame") from error
         raise
     if len(reply) not in (0, 8):
         raise base.RuntimeUnavailable("guest agent sent a bad clock frame")
     return struct.unpack(">q", reply)[0] if reply else None
+
+
+async def reseed(connection: base.ByteStream, seconds: float = 5) -> None:
+    """Returns once the guest's kernel has credited fresh bytes from this host and
+    reseeded its generator."""
+    request = frame(RESEED, os.urandom(SEED_BYTES))
+    try:
+        reply = await call(connection, request, RESEEDED, seconds)
+    except base.RuntimeUnavailable as error:
+        if _silent(error):
+            raise NoReseed("the guest agent predates the reseed frame") from error
+        raise
+    if len(reply) > 1 or reply == b"\0":
+        raise base.RuntimeUnavailable("guest agent sent a bad reseed frame")
+    if reply:
+        why = os.strerror(reply[0])
+        raise base.RuntimeUnavailable(f"the guest's kernel refused it: {why}")

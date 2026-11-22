@@ -7,6 +7,7 @@ from hostbox.cli.commands import show, table
 from hostbox.cli.host import held, owner, target
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
+from hostbox.host import install as host
 from hostbox.host.checks import Finding, Report, Verdict, report
 from hostbox.host.install import pool_memory, saved_pool_line
 from hostbox.host.plan import pool_description
@@ -39,6 +40,11 @@ def pruned(box) -> tuple[Finding, ...]:
     """A holder put back since hostboxd started is evidence another tool prunes."""
     count = (pool_answer(box) or {}).get("holdersPutBack", 0)
     return (Finding("Prunes", Verdict.WARN, PRUNES.format(count)),) if count else ()
+
+
+def upgrade_left(box) -> tuple[Finding, ...]:
+    line = host.unfinished_line(host.left_unfinished(box))
+    return (Finding("Upgrade", Verdict.WARN, line),) if line else ()
 
 
 def text(
@@ -75,20 +81,22 @@ def tried(lab: Lab, attack) -> dict:
     if attack.needs_host_root and not host_root():
         return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
                 "said": NO_HOST_ROOT}  # fmt: skip
+    unproven = None
     try:
         found = lab.contain(attack)
-        problems = found.problems
-        if not attack.held(found.evidence):
-            problems = [*problems, f"the limit did not fire: {found.evidence}"]
+        problems, unproven = found.problems, found.unproven
+        if not unproven and not attack.held(found.evidence):
+            problems = [*problems, f"the limit did not hold: {found.evidence}"]
     except HostboxError as why:
         problems = [f"hostboxd refused: {why.error}"]
     except DidNotRun as why:
         problems = [f"the attack did not run: {why}"]
     finally:
         lab.clean()
-    verdict = "failed" if problems else "held"
+    verdict = "failed" if problems else "skipped" if unproven else "held"
+    said = "; ".join(problems) or unproven or attack.unchecked
     return {"row": attack.row, "attack": attack.title, "verdict": verdict,
-            "said": "; ".join(problems)}  # fmt: skip
+            "said": said}  # fmt: skip
 
 
 def on_allowlist(lab: Lab, attack) -> dict:
@@ -143,7 +151,7 @@ def run(_: None, args) -> int:
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
-    found = replace(found, findings=found.findings + pruned(box))
+    found = replace(found, findings=found.findings + upgrade_left(box) + pruned(box))
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))
     return 0 if found.ready else 1

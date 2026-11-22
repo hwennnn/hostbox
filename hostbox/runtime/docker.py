@@ -28,7 +28,7 @@ INSTALL, MACHINE, INSTANCE = "hostbox.install", "hostbox.machine", "hostbox.inst
 GIB, ENV = "hostbox.disk_gib", "hostbox.env"
 TEMPLATE, HOLD = "hostbox.template", "hostbox.hold"
 PROCESS_1 = "/usr/local/bin/hostbox-init"
-DESKTOP, MIN_MEM = "hostbox.desktop", "hostbox.min_mem_mib"
+DESKTOP, MIN_MEM, VCPUS = "hostbox.desktop", "hostbox.min_mem_mib", "hostbox.vcpus"
 UID = "hostbox.uid"
 USERS = {"agent": 0, "init": 1, "desktop": 2}
 HOMES = (("home", "agent", 0o755), ("desktop", "desktop", 0o700))
@@ -57,6 +57,7 @@ LOG_CAP = {"max-size": "1m", "max-file": "1", "compress": "false"}
 LAYERS = ("upper", "work", "lower")
 LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
+POLICY_SECONDS = 10  # a send holds the lock every sender waits for
 PROXY = ""  # an exec in the proxy runs as the proxy's own user
 BUNDLE, TRUST = base.BUNDLE, base.TRUST
 WRITE_BUNDLE = (
@@ -351,9 +352,9 @@ def _egress_hosts(labels: dict[str, str]) -> tuple[str, ...] | None:
     return tuple(hosts)
 
 
-def _min_mem(labels: dict[str, str]) -> int | None:
-    said = labels.get(MIN_MEM, str(MIN_MEM_MIB))
-    ok = said.isascii() and said.isdecimal() and int(said) >= MIN_MEM_MIB
+def _whole(labels: dict[str, str], name: str, unset: int) -> int | None:
+    said = labels.get(name, str(unset))
+    ok = said.isascii() and said.isdecimal() and int(said) >= unset
     return int(said) if ok else None
 
 
@@ -415,15 +416,16 @@ class DockerRuntime:
             tags = image["RepoTags"] or ()
             repo = f"hostbox-template-{id}"
             latest, hosts = f"{repo}:latest" in tags, _egress_hosts(image["Labels"])
-            mem = _min_mem(image["Labels"])
-            if hosts is None or mem is None:
+            mem = _whole(image["Labels"], MIN_MEM, MIN_MEM_MIB)
+            vcpus = _whole(image["Labels"], VCPUS, 1)
+            if hosts is None or mem is None or vcpus is None:
                 continue
             if not latest and f"{repo}:{version}" not in tags:
                 continue
             template = Template(
                 id=id, version=version, digest=image["Id"],
                 desktop=image["Labels"].get(DESKTOP) == "true",
-                min_mem_mib=mem, egress_hosts=hosts,
+                min_mem_mib=mem, egress_hosts=hosts, vcpus=vcpus,
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
         listed = [template for _, template in sorted(found, key=lambda x: x[0])]
@@ -903,7 +905,7 @@ class DockerRuntime:
                 found, proxy = await request("GET", f"/containers/{self.proxy}/json")
                 running = found == 200 and proxy["State"]["Running"]
                 if running and self.sent != (_started(proxy), self._policy([])):
-                    await self._send_policy([])
+                    await self._send_policy()
                 return
             out = egress.out_body(self.install_id)
             if (await request("GET", f"/networks/{out['Name']}"))[0] == 404:
@@ -927,7 +929,7 @@ class DockerRuntime:
             if any(egress.SECRETS in net["Labels"] for net in networks):
                 await self._authority()
             if self.sent != (_started(proxy), self._policy(networks)):
-                await self._send_policy(networks)
+                await self._send_policy()
 
     def _policy(self, networks: list[dict[str, Any]]) -> bytes:
         entries = egress.policy(networks, self.grant, self.allowed and self.allowed())
@@ -943,8 +945,9 @@ class DockerRuntime:
         self.ca = durable.read_json(self.authority)
         if self.ca is None:
             made = await self._said(self.proxy, [*egress.CONTROL, "authority"], PROXY)
-            self.ca = json.loads(made)
-            durable.write(self.authority, made)
+            ca = json.loads(made)
+            await asyncio.to_thread(durable.write, self.authority, made)
+            self.ca = ca
 
     async def _trust_once(self, inspected: dict[str, Any]) -> None:
         """A guest that holds a placeholder is ready only once its bundle is written,
@@ -1055,19 +1058,27 @@ class DockerRuntime:
         if waited != 200 or ended["StatusCode"]:
             raise base.RuntimeUnavailable(f"{guest} kept the engine's resolver")
 
-    async def _send_policy(self, networks: list[dict[str, Any]]) -> None:
-        """Each send is the whole policy, from the machine networks as they are. A
+    async def _send_policy(self) -> None:
+        """Under `sending`, each try reads the policy again just as its bytes go. A
         proxy that restarted holds no policy until it is sent one again."""
-        request, sent = self.engine.request, self._policy(networks)
+        request = self.engine.request
         for _ in range(50):
             _, before = await request("GET", f"/containers/{self.proxy}/json")
+            networks = await self._list("networks", egress.HOSTS)
             ran, reader, writer = await self._start(
                 self.proxy, egress.POLICY, PROXY, stdin=True
             )
-            writer.write(sent)
-            writer.write_eof()
-            said = await helper_said(reader)
-            writer.close()
+            sent = self._policy(networks)
+            try:
+                writer.write(sent)
+                writer.write_eof()
+                async with asyncio.timeout(POLICY_SECONDS):
+                    said = await helper_said(reader)
+            except TimeoutError:
+                # Given up, so the lock goes to the next sender, which reads anew.
+                raise base.RuntimeUnavailable("the proxy took no policy") from None
+            finally:
+                writer.close()
             if (await request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]:
                 await asyncio.sleep(0.1)
                 continue
@@ -1077,6 +1088,26 @@ class DockerRuntime:
             self.sent = (_started(after), sent)
             return
         raise base.RuntimeUnavailable(f"the proxy took no policy: {said[-200:]!r}")
+
+    async def keep_policy(self, again: float = 1) -> None:
+        """The proxy holds its policy in memory alone, and the engine starts it again
+        by its restart policy, without hostboxd, so each start the engine reports is
+        sent the policy at once. Each connection to the engine's events sends it too,
+        for a start while there was none."""
+        wanted = {"type": ["container"], "event": ["start"], "container": [self.proxy]}
+        path = f"/events?filters={quote(json.dumps(wanted))}"
+        while True:
+            try:
+                reader, writer = await self.engine.request("GET", path, stream=True)
+                try:
+                    await self._egress()
+                    while await reader.readline():
+                        await self._egress()
+                finally:
+                    writer.close()
+            except (base.RuntimeUnavailable, OSError, ValueError) as why:
+                logging.warning("the proxy's policy waits for the engine: %s", why)
+            await asyncio.sleep(again)
 
     async def _summary(self, instance_id: str) -> dict[str, Any] | None:
         found = await self._list("containers/json", f"{INSTANCE}={instance_id}")

@@ -44,7 +44,7 @@ class Seen(NamedTuple):
 
 def seen(state) -> Seen:
     now = state.now()
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         machines, slots = tx.live_machines(), tx.slots()
         active = {
             o.machine_id for o in tx.active_operations()
@@ -131,7 +131,7 @@ def sample(kept: Sample) -> dict[str, object]:
 
 async def machine_metrics(request: Request, id: str) -> Response:
     state, span = request.app.state, window(request)
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         machine = find(tx, id)
     kept = state.sampler.samples.get(machine.id, ())
     since = datetime.now(UTC) - span
@@ -153,7 +153,7 @@ async def feed(
     yield f"id: {seq}\n\n"
     pinged = 0.0
     while True:
-        with store.transaction() as tx:
+        with store.read() as tx:
             if caller and not tx.token_live(caller.id, datetime.now(UTC)):
                 return
             rows = tx.events_after(seq, BATCH)
@@ -183,7 +183,7 @@ def resumed(request: Request) -> int | None:
 async def stream_events(request: Request) -> Response:
     store, seq = request.app.state.store, resumed(request)
     ref = request.query_params.get("machineId")
-    with store.transaction() as tx:
+    with store.read() as tx:
         machine = find(tx, ref).id if ref else None
         start = tx.last_event() if seq is None else max(seq, tx.first_event() - 1)
     events = feed(store, start, machine, CALLER.get())

@@ -47,6 +47,9 @@ class Attack:
     needs_guest_root: bool = False
     needs_host_root: bool = False
     before: Callable[[Lab, str, int], dict] = lambda *_: {}
+    unproven: Callable[[dict], str | None] = lambda _: None
+    unshown: Callable[[dict], str | None] = lambda _: None
+    unchecked: str = ""
 
 
 FORK = """
@@ -231,9 +234,8 @@ def cpu_spin(lab: Lab, attacker: str, hold: int) -> dict:
 FLOOD = """
 import json, os, time
 block, wrote, began = bytes(2**20), 0, time.monotonic()
-open("/tmp/ready", "w").close()
 with open("/data/flood", "wb", buffering=0) as file:
-    while wrote < CAP and time.monotonic() - began < HOLD:
+    while time.monotonic() - began < HOLD:
         file.seek(0)
         for _ in range(64):
             file.write(block)
@@ -242,30 +244,105 @@ with open("/data/flood", "wb", buffering=0) as file:
 print(json.dumps({"mib_per_second": wrote / (time.monotonic() - began)}))
 """
 FSYNC = """
-import json, os, statistics, time
-took = []
+import json, os, time
+took, began = [], time.monotonic()
+open("/tmp/ready", "w").close()
 with open("/data/fsync", "wb", buffering=0) as file:
-    began = time.monotonic()
     while time.monotonic() - began < HOLD:
         at = time.monotonic()
         file.write(bytes(4096))
         os.fsync(file.fileno())
-        took.append((time.monotonic() - at) * 1000)
-        time.sleep(0.2)
-print(json.dumps({
-    "fsync_p95_ms": statistics.quantiles(took, n=20)[-1], "fsync_max_ms": max(took),
-}))
+        took.append([round(at - began, 4), round((time.monotonic() - at) * 1000, 2)])
+        time.sleep(PAUSE)
+print(json.dumps({"took": took}))
 """
+CALM_SECONDS, FLOOD_SECONDS, PAUSE = 10, 20, 0.1
+STALL_SECONDS, STALLED_BOUND, BLOCKED_BOUND = 0.01, 20, 40
+
+
+def io_windows(took: list, start: float, end: float) -> dict:
+    """The milliseconds of each second the neighbour was not answered, and of those
+    the ones in stalls of over 10 ms, before, during, and after the flood, on its own
+    clock, which runs ahead of the test's by the time the test took to see it start.
+    Everything between one call's start and the next's, less the pause, counts, split
+    by overlap where it spans two windows."""
+    windows = (
+        ("before", 0, start), ("during", start, end + 1),
+        ("after", end + 1, end + 1 + CALM_SECONDS),
+    )  # fmt: skip
+    nexts = [at for at, _ in took[1:]] + [took[-1][0] + took[-1][1] / 1000 + PAUSE]
+    paired = zip(took, nexts, strict=True)
+    busy = [(at, max(at, then - PAUSE)) for (at, _), then in paired]
+    if took[0][0] > 1 or busy[-1][1] < windows[-1][2]:
+        raise DidNotRun(
+            f"the neighbour's fsyncs ran from {took[0][0]} to {busy[-1][1]:.1f} s, "
+            f"not to {windows[-1][2]:.1f} s"
+        )
+    found = {}
+    for key, began, ended in windows:
+        overlaps = [(max(0, min(ended, b) - max(began, a)), b - a) for a, b in busy]
+        for name, least in (("blocked", 0), ("stalled", STALL_SECONDS)):
+            spent = sum(part for part, length in overlaps if length > least)
+            found[f"{name}_{key}"] = round(1000 * spent / (ended - began), 1)
+    found["longest_ms"] = max(ms for at, ms in took if start - ms / 1000 < at < end + 1)
+    return found
 
 
 def io_flood(lab: Lab, attacker: str, hold: int) -> dict:
-    neighbour = lab.machine("neighbour")
-    calm = lab.told(neighbour, FSYNC, hold + 60, HOLD=min(hold, 10))
-    found, seen = lab.during(
-        attacker, FLOOD, lambda: lab.told(neighbour, FSYNC, hold + 60, HOLD=hold),
-        HOLD=hold, CAP=2048,
-    )  # fmt: skip
-    return found | seen | {"calm": calm}
+    neighbour, marks = lab.machine("neighbour"), {}
+
+    def flood() -> dict:
+        began = monotonic()
+        sleep(CALM_SECONDS)
+        marks["start"] = monotonic() - began
+        found = lab.told(attacker, FLOOD, FLOOD_SECONDS + 120, HOLD=FLOOD_SECONDS)
+        marks["end"] = monotonic() - began
+        return found
+
+    hold = 3 * CALM_SECONDS + FLOOD_SECONDS + 15
+    seen, found = lab.during(neighbour, FSYNC, flood, HOLD=hold, PAUSE=PAUSE)
+    return found | io_windows(seen["took"], marks["start"], marks["end"])
+
+
+def io_neighbour(f: dict) -> str:
+    """slowed, calm, or moved: the flood's window stands out against both calm
+    windows, against neither, or against one, when the disk moved by itself."""
+    over = [
+        f["stalled_during"] - f[f"stalled_{key}"] > STALLED_BOUND
+        or f["blocked_during"] - f[f"blocked_{key}"] > BLOCKED_BOUND
+        for key in ("before", "after")
+    ]
+    return "slowed" if all(over) else "moved" if any(over) else "calm"
+
+
+def io_within(f: dict) -> bool:
+    return f["mib_per_second"] <= IO_MIB_PER_SECOND * 1.1
+
+
+def io_said(f: dict) -> str:
+    return (
+        "before, during, and after the flood the neighbour was not answered for "
+        f"{f['blocked_before']}, {f['blocked_during']}, and {f['blocked_after']} ms "
+        f"of each second, {f['stalled_before']}, {f['stalled_during']}, and "
+        f"{f['stalled_after']} of them in stalls"
+    )
+
+
+def io_moved(f: dict) -> str | None:
+    if io_neighbour(f) == "moved":
+        return f"unproven on this disk: {io_said(f)}, so the disk's own speed moved"
+    return None
+
+
+def io_unshown(f: dict) -> str | None:
+    if io_within(f):
+        return None
+    if io_neighbour(f) != "calm":
+        return io_moved(f)
+    return (
+        f"unproven on this disk: a flood at {f['mib_per_second']:.0f} MiB/s with no "
+        f"limit did not slow the neighbour: {io_said(f)}"
+    )
 
 
 CONNECT = """
@@ -692,9 +769,12 @@ ATTACKS = {
     ),
     "io_flood": Attack(
         8, "Flood disk I/O", io_flood,
-        lambda f: f["mib_per_second"] <= IO_MIB_PER_SECOND * 1.1,
-        lambda f: f["mib_per_second"] > IO_MIB_PER_SECOND * 1.1,
-        mem_mib=ROOMY_MIB, needs_disk_limit=True,
+        lambda f: io_within(f) and io_neighbour(f) == "calm",
+        lambda f: not io_within(f) and io_neighbour(f) == "slowed", mem_mib=ROOMY_MIB,
+        needs_disk_limit=True, unshown=io_unshown,
+        unproven=lambda f: io_moved(f) if io_within(f) else None,
+        unchecked="the flood was held to its limit, and the neighbour was not slowed; "
+        "harm without the limit is shown by the suite's control, not here",
     ),
     "metadata": Attack(
         9, "Reach the metadata service", metadata, metadata_held,

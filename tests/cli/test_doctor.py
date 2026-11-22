@@ -11,7 +11,7 @@ from cli_rig import Rig
 from hostbox.cli import doctor
 from hostbox.cli.doctor import contained, crowd, isolation_text
 from hostbox.host.plan import VmCheck, isolation, pick_runtime
-from hostbox.isolation.attacks import Attack
+from hostbox.isolation.attacks import ATTACKS, Attack
 from hostbox.isolation.lab import DidNotRun, Report
 
 
@@ -52,6 +52,7 @@ def test_version_says_the_version_and_needs_no_command(tmp_path):
 class ScriptedLab:
     disk_limit = False
     guest_root = None
+    cleaned = 0
 
     def __init__(self, client, crowd):
         self.crowd = crowd
@@ -186,3 +187,21 @@ def test_isolation_runs_rows_9_to_11_again_on_an_allowlist_machine(monkeypatch, 
     verdict = "held" if root else "skipped"
     for row in (9, 11):
         assert (f"attack {row}, allowlist", verdict) in names
+
+
+def test_isolation_prints_an_unproven_row_as_skipped_and_never_held():
+    moved = attack(8, Report({}, unproven="unproven on this disk"), held=False)
+    row = contained(client(), {"io": moved}, ScriptedLab)["rows"][0]
+    assert (row["verdict"], row["said"]) == ("skipped", "unproven on this disk")
+    harmed = attack(8, Report({}, ["it slowed"], unproven="unproven on this disk"))
+    assert contained(client(), {"io": harmed}, ScriptedLab)["rows"][0]["verdict"] == (
+        "failed"
+    )
+
+
+def test_a_held_row_8_says_what_it_tested_and_that_harm_is_shown_elsewhere():
+    unchecked = ATTACKS["io_flood"].unchecked
+    held = dataclasses.replace(attack(8, Report({})), unchecked=unchecked)
+    row = contained(client(), {"io": held}, ScriptedLab)["rows"][0]
+    assert (row["verdict"], row["said"]) == ("held", unchecked)
+    assert "not slowed" in unchecked and "the suite's control, not here" in unchecked

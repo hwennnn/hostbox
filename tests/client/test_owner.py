@@ -319,7 +319,7 @@ def test_a_server_that_claims_the_install_id_is_sent_no_owner_credential(
         monkeypatch.setenv("HOME", str(owner.home))
         monkeypatch.setattr(
             connecting, "client_at",
-            lambda at, token=None: real_at(url if "evil" in at else at, token),
+            lambda at, *more: real_at(url if "evil" in at else at, *more),
         )  # fmt: skip
         assert main(["connect", "https://evil.example", "--pair", "7K3M-Q9XA"]) == 0
         assert not [x for x in seen if value in x], seen

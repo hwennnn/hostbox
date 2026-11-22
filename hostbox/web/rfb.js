@@ -8,6 +8,28 @@ const ENCODINGS = [2, 0, 0, 3, ...[COPY, RAW, SIZE].flatMap((e) => [e >>> 24 & 2
 
 export const update = (incremental, width, height) =>
   Uint8Array.of(3, incremental ? 1 : 0, 0, 0, 0, 0, width >> 8, width & 255, height >> 8, height & 255);
+const u32 = (n) => [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255];
+export const key = (down, sym) => Uint8Array.of(4, down ? 1 : 0, 0, 0, ...u32(sym));
+export const pointer = (mask, x, y) => Uint8Array.of(5, mask, x >> 8, x & 255, y >> 8, y & 255);
+
+const NAMED = {
+  Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b, Delete: 0xffff, Home: 0xff50,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54, PageUp: 0xff55,
+  PageDown: 0xff56, End: 0xff57, Insert: 0xff63, ContextMenu: 0xff67, CapsLock: 0xffe5,
+};
+const SIDED = { Shift: 0xffe1, Control: 0xffe3, Alt: 0xffe9 };
+
+// X's keysym for what the browser reports: a character is its own code point,
+// Latin-1 as is and the rest above 0x1000000. Null for what has none, Meta too.
+export function keysym({ key, code = "" }) {
+  if (key in SIDED) return SIDED[key] + (code.endsWith("Right") ? 1 : 0);
+  if (key in NAMED) return NAMED[key];
+  const f = /^F([1-9]|1[0-2])$/.exec(key);
+  if (f) return 0xffbd + Number(f[1]);
+  if ([...key].length !== 1) return null;
+  const point = key.codePointAt(0);
+  return point < 0x100 ? point : 0x1000000 + point;
+}
 
 export class Rfb {
   constructor() {

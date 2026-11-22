@@ -15,3 +15,8 @@ func listenVsock(bool) (func() (io.ReadWriteCloser, error), error) {
 }
 
 func dialAs(network, address string, _ uint32) (net.Conn, error) { return net.Dial(network, address) }
+
+type guestRandom struct{}
+
+func (guestRandom) addEntropy([]byte) error { return errors.ErrUnsupported }
+func (guestRandom) reseed() error           { return errors.ErrUnsupported }

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, Field
 
 from hostbox.api import wire
-from hostbox.api.auth import acting
+from hostbox.api.auth import acted
 from hostbox.api.errors import ApiError
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
@@ -61,7 +61,8 @@ async def put_secret(request: Request, name: str) -> Response:
     if body.delivery == "env":
         said = "delivery env is reserved for later: no real value enters a guest"
         raise ApiError(Http.FEATURE_DISABLED, said)
-    with acting(request.app.state.store.transaction()) as tx:
+
+    def step(tx) -> tuple[t.Secret | None, t.Secret]:
         held = tx.secret(name)
         secret = t.Secret(
             name=name, value=body.value, delivery=body.delivery,
@@ -69,16 +70,22 @@ async def put_secret(request: Request, name: str) -> Response:
             version=held.version + 1 if held else 1, updated=datetime.now(UTC),
         )  # fmt: skip
         tx.put_secret(secret)
+        return held, secret
+
+    held, secret = await acted(request.app.state.store, step)
     return JSONResponse(shown(secret), 200 if held else 201)
 
 
 async def list_secrets(request: Request) -> Response:
-    with request.app.state.store.transaction() as tx:
+    with request.app.state.store.read() as tx:
         return JSONResponse({"secrets": [shown(x) for x in tx.secrets()]})
 
 
 async def delete_secret(request: Request, name: str) -> Response:
-    with acting(request.app.state.store.transaction()) as tx:
+
+    def step(tx) -> None:
         if not tx.delete_secret(name):
             raise ApiError(Http.NOT_FOUND, f"no secret {name}")
+
+    await acted(request.app.state.store, step)
     return JSONResponse({"deleted": True})

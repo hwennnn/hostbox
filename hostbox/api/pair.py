@@ -78,8 +78,7 @@ async def pair(request: Request) -> Response:
     asked = wire.NewToken(
         name=f"paired-{ulid()[-10:]}", scope=scope, machineId=body.machineId
     )
-    with state.store.transaction() as tx:
-        _, value = mint(tx, asked, now)
+    _, value = await state.store.write(lambda tx: mint(tx, asked, now))
     host = wire.host(state)
     return JSONResponse({
         "token": value, "installId": host["installId"], "hostname": host["hostname"],

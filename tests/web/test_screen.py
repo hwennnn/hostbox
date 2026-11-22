@@ -4,7 +4,7 @@ from argparse import Namespace
 import httpx
 from test_pool_page import browser, owner, running, session, store  # noqa: F401
 
-from hostbox.cli import connect, desktop
+from hostbox.cli import connect, desktop, parser
 from hostbox.client.client import Client
 
 
@@ -52,5 +52,18 @@ def test_desktop_open_opens_the_screen_page_with_a_code_and_no_ticket(
     desktop.open_screen(client, Namespace(machine="desk", json=False))
     assert opened == ["http://127.0.0.1:8817/m/desk/screen#7K3M-Q9XA"]
     assert capsys.readouterr().out.strip() == "Opened http://127.0.0.1:8817/m/desk/screen"
-    assert not any("/access" in call for call in asked), asked
+    taking = parser.build().parse_args(["desktop", "open", "desk", "--control"])
+    taking.run(client, taking)
+    assert opened[1] == "http://127.0.0.1:8817/m/desk/screen?control#7K3M-Q9XA"
+    assert not any("/access" in call or "/desktop" in call for call in asked), asked
+
+
+def test_handback_says_when_another_session_still_holds_the_controls():
+    shown = {"running": True, "width": 1280, "height": 800, "controller": "human"}
+    held = desktop.said({**shown, "yours": False})
+    assert "another session: hand back in its viewer, or close it" in held
+    given = parser.build().parse_args(["desktop", "handback", "desk"])
+    assert given.machine == "desk" and given.run.__name__ == "run"
+    back = desktop.said({**shown, "controller": "agent", "yours": False})
+    assert back.endswith("agent holds the controls")
 

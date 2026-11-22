@@ -84,3 +84,15 @@ def reserve(box: Box, block: UidBlock) -> None:
             flags += [flag, f"{block.first}-{block.last}"]
     if flags:
         box.run(("usermod", *flags, "hostbox"))
+
+
+def guest_block(box: Box) -> UidBlock | None:
+    """The one block both files give the hostbox account."""
+    count = configured({}).count
+
+    def firsts(path: str) -> set[int]:
+        rows = SUBORDINATE_ROW.findall(read(box, path))
+        return {int(r[1]) for r in rows if r[0] == "hostbox" and int(r[2]) == count}
+
+    both = firsts(SUBUID) & firsts(SUBGID)
+    return UidBlock(both.pop(), count) if len(both) == 1 else None

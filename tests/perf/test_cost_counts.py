@@ -1,3 +1,4 @@
+import threading
 import tomllib
 from collections import Counter
 from contextlib import contextmanager
@@ -19,22 +20,34 @@ AUTH = {"Authorization": "Bearer hbo_t", "Host": "127.0.0.1:8817"}
 BASE = Template(
     id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
 )
-FULL = 2
 
 
 class CountingStore(Store):
-    """A commit on a FULL connection that wrote is one fsync of the WAL."""
+    """Counts transactions, the commits that wrote on the durable connection, and
+    the syncs of the WAL, which run on the sync thread and never on the loop."""
 
     counts = Counter()
 
     @contextmanager
     def _atomically(self, conn):
-        wrote = conn.total_changes
         with super()._atomically(conn) as tx:
             yield tx
         self.counts["transactions"] += 1
-        durable = conn.execute("PRAGMA synchronous").fetchone()[0] == FULL
-        self.counts["fsyncs"] += durable and conn.total_changes > wrote
+
+    @contextmanager
+    def read(self):
+        with super().read() as tx:
+            yield tx
+        self.counts["transactions"] += 1
+
+    def _wrote(self, promised: bool) -> None:
+        super()._wrote(promised)
+        self.counts["writes"] += promised
+
+    def _fsync_wal(self) -> None:
+        assert threading.current_thread().name.startswith("hostbox-sync")
+        super()._fsync_wal()
+        self.counts["fsyncs"] += 1
 
 
 def steps(client):
@@ -87,4 +100,11 @@ def measured(tmp_path, monkeypatch) -> dict:
 
 
 def test_costs_are_pinned(tmp_path, monkeypatch):
-    assert measured(tmp_path, monkeypatch) == tomllib.loads(COSTS.read_text())
+    """A group sync can cover two waits, so fsyncs is a ceiling."""
+    measured_costs, pinned = measured(tmp_path, monkeypatch), tomllib.loads(
+        COSTS.read_text()
+    )
+    for step, cost in pinned.items():
+        got = measured_costs[step]
+        assert got.pop("fsyncs", 0) <= cost.pop("fsyncs"), step
+        assert got == cost, step

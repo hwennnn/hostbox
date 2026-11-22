@@ -35,8 +35,12 @@ async def frames(
 
 
 class Engine:
-    async def request(self, method, path, body=None, attach=False, timeout=30):
-        tar = isinstance(body, bytes)
+    async def request(
+        self, method, path, body=None, attach=False, timeout=30, stream=False
+    ):
+        """`stream` answers the reader past the head, for an answer that goes on, such
+        as the engine's events."""
+        tar, ahead = isinstance(body, bytes), attach or stream
         payload = body if tar else b"" if body is None else json.dumps(body).encode()
         upgrade = "1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nHost: x"
         version = upgrade if attach else "1.0"
@@ -50,7 +54,7 @@ class Engine:
                 reader, writer = await asyncio.open_unix_connection(socket_path)
                 failed = RuntimeUnavailable
                 writer.write(head.encode() + payload)
-                ending = reader.readuntil(b"\r\n\r\n") if attach else reader.read()
+                ending = reader.readuntil(b"\r\n\r\n") if ahead else reader.read()
                 raw = await ending
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as error:
             raise failed(f"{method} {path}: {error!r}") from error
@@ -61,14 +65,14 @@ class Engine:
             writer.close()
             said = f"{method} {path}: no answer {raw[:200]!r}"
             raise RuntimeUnavailable(said) from None
-        if status >= 400 and (attach or status not in (404, 409)):
+        if status >= 400 and (ahead or status not in (404, 409)):
             writer.close()
             try:
                 said = json.loads(reply)["message"] or f"HTTP {status}"
             except (ValueError, KeyError, TypeError):
                 said = f"HTTP {status}"
             raise RuntimeUnavailable(said, f"{method} {path}: ")
-        if attach:
+        if ahead:
             return reader, writer
         writer.close()
         return status, json.loads(reply) if reply[:1] in (b"{", b"[") else None

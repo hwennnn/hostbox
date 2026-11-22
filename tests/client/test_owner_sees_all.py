@@ -142,9 +142,15 @@ def test_a_maker_goes_as_the_agent_whether_or_not_the_keychain_answers(
     quiet(owner("create", "--name", "b", "--snapshot", "s", **me))
     quiet(owner("fork", "a", "--name", "f", **me))
     assert sorted(agent_sees(owner, remote)) == ["a", "b", "f"]
+    nothing = owner("run", "--template", "nope", "--", "true", **me)
+    assert nothing.returncode != 0 and "made as the owner" not in nothing.stderr
+    ran = owner("run", "--", "true", **me)
+    assert ran.returncode == 0 and "made as the owner" not in ran.stderr, ran.stderr
     for gone in ("b", "f"):
         assert owner("rm", gone, "--yes", **me).returncode == 0
     keychain.write_text("{}")
+    typo = owner("fork", "nosuch", "--name", "y", **me)
+    assert "only what this computer's agent made was searched" in typo.stderr
     quiet(owner("snapshot", "save", "a", "--name", "s2", **me))
     quiet(owner("create", "--name", "c", "--snapshot", "s2", **me))
     quiet(owner("fork", "a", "--name", "g", **me))

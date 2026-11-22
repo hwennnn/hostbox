@@ -69,7 +69,7 @@ def test_start_reason_reaches_every_surface(fake, monkeypatch, capsys, caplog,
 @pytest.mark.parametrize(("error", "said"), [
     (DiskBusy, "the machine's disk is in use"),
     (DiskMissing, "the machine's disk is missing"),
-    (ImageMissing, "the machine's suspended image is missing"),
+    (ImageMissing, "the machine's suspended image is missing or cannot be resumed"),
     (Unsupported, "this runtime does not support m_"),
 ])
 def test_a_failure_that_holds_only_an_id_is_put_in_words(

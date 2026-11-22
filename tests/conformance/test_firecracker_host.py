@@ -2,6 +2,8 @@ import asyncio
 import functools
 import os
 import shutil
+import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -414,3 +416,45 @@ async def test_a_guest_suspended_for_over_a_minute_wakes_with_the_hosts_clock(ru
     assert loop.time() - started < 5
     assert (await through(runtime, LISTED))[LISTED].startswith(OPENED)
     assert 25 <= await lasted(runtime, await renewed(runtime)) <= 45
+
+
+async def random_and_clock(runtime, instance):
+    """32 bytes of the guest's /dev/urandom, and its clock less the host's."""
+    line = "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'; echo; date +%s.%N"
+    before, (status, out, _) = time.time(), await sh(runtime, line, instance)
+    after, (drawn, clock) = time.time(), out.decode().split()
+    assert status.exit_code == 0
+    return drawn, min(float(clock) - before, 0) + max(float(clock) - after, 0)
+
+
+@contract
+async def test_two_restores_of_one_image_differ_in_random_bytes_and_agree_on_the_clock(
+    firecracker_runtimes, monkeypatch
+):
+    """The image is copied, disk and all, as a template snapshot would be used. The
+    last two restores skip the reseed, to show what the guest's kernel does alone."""
+    runtime = firecracker_runtimes()
+    await launch(runtime)
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await asyncio.sleep(3)
+    clones = ("m-b", "m-c", "m-d")
+    for clone in clones:
+        shutil.copytree(runtime.images / "m-a", runtime.images / clone)
+        subprocess.run(
+            ["cp", "--sparse=always", runtime._disk("m-a"), runtime._disk(clone)],
+            check=True,
+        )
+    seen = {}
+    for n, machine in enumerate(("m-a", *clones)):
+        if n == 2:
+            monkeypatch.setattr(runtime, "_reseed", lambda vm: asyncio.sleep(0))
+        instance = f"i-{machine[-1]}"
+        restored = replace(spec(runtime, instance, machine), restore=True)
+        assert (await runtime.ensure_instance(restored)).phase == "ready"
+        seen[machine] = await random_and_clock(runtime, instance)
+        await runtime.destroy_instance(instance)
+    print(f"restores and what each read: {seen}")
+    (a, a_offset), (b, b_offset) = seen["m-a"], seen["m-b"]
+    assert a != b and abs(a_offset) < 1 and abs(b_offset) < 1
+    print(f"with no reseed the bytes differ: {seen['m-c'][0] != seen['m-d'][0]}")

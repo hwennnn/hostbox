@@ -18,17 +18,20 @@ from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
 from hostbox.client.client import Client, HostboxError
+from hostbox.dirs import dirs
 from hostbox.host import install as host
 from hostbox.host import self_test as proof
 from hostbox.host.box import Box, Failed, read, strict
 from hostbox.host.checks import Report, Verdict, report, short_line
 from hostbox.host.install import TOKEN, Options
 from hostbox.host.own import HOST_SIGNERS
-from hostbox.host.plan import Pool, Refused, pool_description, saved_pool
+from hostbox.host.plan import Pool, Refused, pool_description
 from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
 from hostbox.host.signed import kept, verify
+from hostbox.host.units import REFUSED
 from hostbox.store.evidence import SELF_TEST_PREFIX
+from hostbox.store.store import Store
 
 URL = f"http://127.0.0.1:{PORT}"
 READY_SECONDS = 30
@@ -227,13 +230,15 @@ def install(_: None, args) -> int:
         force=args.force, adopt=args.adopt, resize=args.resize,
         expose=args.expose, require_vm=args.require_vm, runtime=args.runtime,
         dedicated=args.dedicated, pool_gib=args.pool_gib,
+        dirty_limits=args.dirty_limits, mem_mib=args.pool_mem_mib,
     )  # fmt: skip
     try:
         previous = host.installed_version(box)
         with checked(box, args.source, args.sha256) as (folder, _, _):
             existing = may_skip(box)
             release = Release.at(folder)
-            done = host.install(box, release, facts, options, agreed(args.yes))
+            asked = resize_confirmed(box, facts, args.yes)
+            done = host.install(box, release, facts, options, agreed(args.yes), asked)
         if (
             done.changed
             or previous != release.version
@@ -245,11 +250,6 @@ def install(_: None, args) -> int:
         return 1
     noted(report(done.facts))
     print(f"Pool: {host.saved_pool_line(box, done.facts)}.")
-    if args.resize:
-        config = host.saved_config(box)
-        pool = saved_pool(config["pool"], config["limits"])
-        for note in host.resize_notes(done.facts, pool, held(box)):
-            print(note)
     print(done.statement)
     for line in box.steps.table():
         print(line)
@@ -267,7 +267,7 @@ def upgrade(_: None, args) -> int:
     try:
         as_root()
         if args.rollback:
-            print(f"Back on {host.rollback(box)}.")
+            print(f"Back on {host.rollback(box, agreed(args.yes))}.")
             return 0
         if args.source is None:
             raise Refused("say which release: --from RELEASE, or --rollback")
@@ -329,7 +329,9 @@ def size_of(folder: Path) -> int:
     return sum(path.stat().st_size for path in files)
 
 
-def resize(_: None, args) -> int:
+def resize_confirmed(box: Box, facts, yes: bool) -> Callable[[Pool, Pool], bool]:
+    """What a resize, or a rerun that sizes the pool again, shows before it asks."""
+
     def confirmed(old: Pool, fresh: Pool) -> bool:
         limited = host.disks_limited(host.saved_config(box))
         print(
@@ -338,16 +340,21 @@ def resize(_: None, args) -> int:
         )
         for note in host.resize_notes(facts, fresh, held(box)):
             print(note)
-        if args.yes:
+        if yes:
             return True
         if not sys.stdin.isatty():
             print("hostbox: off a terminal this needs --yes", file=sys.stderr)
             return False
         return asked("Apply? [y/N] ").lower() == "y"
 
+    return confirmed
+
+
+def resize(_: None, args) -> int:
     try:
         as_root()
         box, facts = target(), probe()
+        confirmed = resize_confirmed(box, facts, args.yes)
         return 0 if host.resize(box, facts, confirmed) else 1
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
@@ -364,12 +371,35 @@ def status(_: None, args) -> int:
     now = host.pool_memory(box, facts, lambda: held(box))
     found["poolMemory"] = asdict(now) if now else None
     short = f"Memory: {short_line(now)}.\n" if now and now.short_mib else ""
+    left = host.unfinished_line(found["upgrading"])
     said = (
         f"hostbox {found['version']}, install {found['installId']}, "
         f"runtime {found['runtime']}, "
         f"hostboxd {'running' if found['hostboxd'] else 'not running'}.\n"
         + (f"{found['why']}\n" if found["why"] else "")
+        + (f"{left[0].upper()}{left[1:]}\n" if left else "")
         + f"Pool: {host.saved_pool_line(box, facts)}.\n{short}{found['isolation']}"
     )
     show(args, found, said)
+    return 0
+
+
+def made_by(_: None, args) -> int:
+    """The owner's word for a database that names no runtime and that no runtime
+    finds a disk of: which one made its machines."""
+    database = dirs().data / "hostbox.sqlite3"
+    if not database.is_file():
+        print(f"hostbox: there is no database at {database}", file=sys.stderr)
+        return 1
+    with closing(Store(database)) as store:
+        if store.meta.runtime not in (None, args.runtime):
+            said = f"the database already records that {store.meta.runtime} made"
+            print(f"hostbox: {said} its machines", file=sys.stderr)
+            return REFUSED
+        store.record_runtime(args.runtime)
+    print(
+        f"Recorded that {args.runtime} made the machines in {database}. Start "
+        f"hostboxd on {args.runtime}: a machine whose disk it does not list shows "
+        "disk_missing, and comes back stopped if the disk does."
+    )
     return 0

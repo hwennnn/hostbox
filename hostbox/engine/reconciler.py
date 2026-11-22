@@ -164,7 +164,7 @@ class Reconciler:
         self.snapshot_use.pop(id, None)
 
     def _read(self) -> _Read:
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             return _Read(
                 {m.id: m for m in tx.machines_at_work()},
                 {s.machine_id: s for s in tx.slots()},
@@ -179,7 +179,7 @@ class Reconciler:
         read but not live, was a tombstone then, and is the same in both reads."""
         named = chain(listed.instances, listed.disks, listed.images)
         ids = {item.machine_id for item in named} - before.machines.keys()
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             rows = {m.id: m for m in tx.tombstones(ids, before.last_machine)}
         return (
             before._replace(machines=rows | before.machines),
@@ -210,10 +210,8 @@ class Reconciler:
             self.gone = seen.gone()
             self.violations = seen.violations()
             destroyed = await self._destroy_orphans(seen)
-            freed = await self._drop_stray_slots(seen)
+            await self._drop_stray_slots(seen)
             repairs = await self._repair_machines(seen)
-            if freed or repairs:
-                self._converger.admit()
             # Requests wait while a row still says what the host no longer has,
             # but not for ever: after the wait, the next ticks finish the repair.
             self._give_up = self._give_up or monotonic() + FIRST_LOOK_WAIT_SECONDS
@@ -223,7 +221,7 @@ class Reconciler:
             await self.sweep_snapshots()
             await self._measure(seen, measure, looked)
             orphans = seen.orphans()
-            self._log_once(orphans, seen.listed.foreign)
+            await self._log_once(orphans, seen.listed.foreign)
             counts = {kind: len(names) for kind, names in orphans.items()}
             self.orphans = counts | {"foreign": len(seen.listed.foreign)}
             self.ticked_at = self._now()
@@ -245,15 +243,16 @@ class Reconciler:
     async def sweep_snapshots(self) -> None:
         """A row in deleting is an order, not an orphan: rule I17 does not cover it.
         It waits out a copy still running, which would seal after a sweep."""
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             rows = tx.snapshots()
         deleting = {s.id for s in rows if s.state is t.SnapshotState.DELETING}
-        for id in sorted(deleting - self._converger.saving):
+        if doomed := sorted(deleting - self._converger.saving):
+            await self._store.flush()  # The order outlives a power loss.
+        for id in doomed:
             with suppress(base.DiskBusy, base.RuntimeUnavailable):
                 await self._runtime.remove_snapshot(id)
                 self._forget(id)
-                with self._store.transaction() as tx:
-                    tx.drop_snapshot(id)
+                await self._store.write(lambda tx, id=id: tx.drop_snapshot(id))
 
     async def _measure(self, seen: _Tick, asked: bool, looked: datetime) -> None:
         """Snapshot sizes are the tick's listing, so the measurement began then."""
@@ -273,8 +272,7 @@ class Reconciler:
             over = use.get(machine.id, 0) > machine.disk_gib * 2**30
             if over and machine.last_error_code is not Why.DISK_OVER_LIMIT:
                 row = with_error(machine, Why.DISK_OVER_LIMIT, now)
-                with self._store.transaction() as tx:
-                    tx.write_machine(row)
+                await self._store.write(lambda tx, row=row: tx.write_machine(row))
 
     async def _ready(self) -> list[t.InstanceId]:
         guests = await self._runtime.list_instances()
@@ -325,8 +323,8 @@ class Reconciler:
                 ),
             }
             if any(removed.values()):
-                with self._store.transaction() as tx:
-                    tx.append_event(self._now(), "gc", removed)
+                at = self._now()
+                await self._store.write(lambda tx: tx.append_event(at, "gc", removed))
             left = (await self._look()).orphans()
             for id in {*chain(*orphans.values())} - {*chain(*left.values())}:
                 self._forget(id)
@@ -336,6 +334,8 @@ class Reconciler:
         self, ids: list[str], remove: Callable[[str], Awaitable[None]]
     ) -> list[str]:
         removed = []
+        if ids:
+            await self._store.flush()  # No row a power loss brings back names them.
         for id in ids:
             with suppress(base.DiskBusy, base.RuntimeUnavailable):
                 await remove(id)
@@ -343,16 +343,20 @@ class Reconciler:
                 removed.append(id)
         return removed
 
-    def _log_once(
+    async def _log_once(
         self, orphans: dict[str, list[str]], foreign: list[base.ForeignInfo]
     ) -> None:
         found = {("orphan_disk", id) for id in orphans["disks"]}
         found |= {("orphan_snapshot", id) for id in orphans["snapshots"]}
         found |= {("foreign", f.name) for f in foreign}
         if new := sorted(found - self._logged):
-            with self._store.transaction() as tx:
+            at = self._now()
+
+            def log(tx) -> None:
                 for kind, name in new:
-                    tx.append_event(self._now(), kind, {"name": name})
+                    tx.append_event(at, kind, {"name": name})
+
+            await self._store.write(log)
         self._logged = found
 
     async def _drop_stray_images(self, seen: _Tick) -> list[dict[str, str]]:
@@ -375,13 +379,12 @@ class Reconciler:
                 await self._runtime.destroy_instance(id)
                 destroyed.append(id)
                 self._converger.metrics.orphan_instances.inc()
-                with self._store.transaction() as tx:
-                    tx.append_event(self._now(), "orphan_instance", {"instance": id})
+                event = self._now(), "orphan_instance", {"instance": id}
+                await self._store.write(lambda tx, e=event: tx.append_event(*e))
         return destroyed
 
-    async def _drop_stray_slots(self, seen: _Tick) -> bool:
+    async def _drop_stray_slots(self, seen: _Tick) -> None:
         listed = {i.instance_id for i in seen.listed.instances}
-        freed = False
         for id, slot in seen.before.slots.items():
             row = seen.before.machines.get(id)
             same = seen.after.slots.get(id) == slot
@@ -392,18 +395,20 @@ class Reconciler:
             with suppress(base.RuntimeUnavailable):
                 if slot.instance_id in listed:
                     await self._runtime.destroy_instance(slot.instance_id)
-                freed = self._drop_slot(slot, row) or freed
-        return freed
+                await self._drop_slot(slot, row)
 
-    def _drop_slot(self, slot: t.Slot, read: t.Machine | None) -> bool:
+    async def _drop_slot(self, slot: t.Slot, read: t.Machine | None) -> bool:
         at, id = self._now(), slot.machine_id
-        with self._store.transaction() as tx:
+
+        def drop(tx) -> bool:
             if tx.machine(id) != read:
                 return False
             tx.release_slot(id, at)
             data = {"rule": "I5", "instance": slot.instance_id}
             tx.append_event(at, "invariant_repair", data, id)
-        return True
+            return True
+
+        return await self._store.write(drop, self._admit)
 
     async def _repair_machines(self, seen: _Tick) -> list[dict[str, str]]:
         repairs, again, self._unrepaired = [], [], False
@@ -421,14 +426,15 @@ class Reconciler:
             if code is Why.INSTANCE_LOST and went and machine.start_on_boot:
                 again.append(machine)
         for machine in sorted(again, key=lambda m: m.created_at):
-            self._start_again(machine.id)
+            await self._start_again(machine.id)
         return repairs
 
-    def _start_again(self, id: t.MachineId) -> None:
+    async def _start_again(self, id: t.MachineId) -> None:
         """The ordinary start, with its admission. No slot, no start, and the
         machine says why."""
         at = self._now()
-        with self._store.transaction() as tx:
+
+        def start(tx) -> bool:
             machine = tx.machine(id)
             made = machine and machine.start_on_boot and request(
                 machine, t.OperationType.START, self._runtime.capabilities(),
@@ -436,23 +442,24 @@ class Reconciler:
                 trigger=t.OperationTrigger.RECONCILER,
             )  # fmt: skip
             if not isinstance(made, tuple):  # Changed or deleted since its repair.
-                return
+                return False
             row, operation = made
             if why := self._converger.refuses(tx, row, operation):
                 said = f"{machine.last_error_message} It was not started again: {why}."
                 tx.write_machine(with_error(machine, Why.START_FAILED, at, said))
-                return
-            tx.submit(machine, row, operation)
-        self._converger.kick(id)
+                return False
+            return tx.submit(machine, row, operation)
+
+        await self._store.write(start, lambda made: made and self._converger.kick(id))
 
     async def _repair(self, machine: t.Machine, listed: _Listed) -> str | None:
         theirs = [i for i in listed.instances if i.machine_id == machine.id]
         named = [i for i in theirs if i.instance_id == machine.instance_id]
         disks = {d.machine_id for d in listed.disks if d.complete}
-        images = {i.machine_id for i in listed.images}
+        images = {i.machine_id: i.run for i in listed.images}
         lost = machine.last_error_code is Why.DISK_MISSING
         if machine.state is S.ERROR and lost and machine.id in disks:
-            return self._found(machine)
+            return await self._found(machine, images.get(machine.id))
         if machine.state in HAS_A_DISK and machine.id not in disks:
             return await self._rest(machine, theirs, S.ERROR, Why.DISK_MISSING)
         if machine.state is S.SUSPENDED and machine.id not in images:
@@ -468,13 +475,16 @@ class Reconciler:
             return await self._rest(machine, named, S.STOPPED, Why.OOM_KILLED)
         return await self._rest(machine, named, S.STOPPED, Why.INSTANCE_LOST, said)
 
-    def _found(self, machine: t.Machine) -> str | None:
+    async def _found(self, machine: t.Machine, image: str | None) -> str | None:
         at = self._now()
-        with self._store.transaction() as tx:
-            if not tx.repair(machine, disk_found(machine, at)):
+
+        def found(tx) -> str | None:
+            if not tx.repair(machine, disk_found(machine, at, image)):
                 return None
             tx.append_event(at, "disk_found", {}, machine.id)
-        return "disk_found"
+            return "disk_found"
+
+        return await self._store.write(found, self._admit)
 
     async def _rest(
         self, machine: t.Machine, doomed: list[base.InstanceStatus], to: S, code: Why,
@@ -483,8 +493,13 @@ class Reconciler:
         for instance in doomed:
             await self._runtime.destroy_instance(instance.instance_id)
         row = repaired(machine, to, code, self._now(), said)
-        with self._store.transaction() as tx:
-            return code if tx.repair(machine, row) else None
+        rest = await self._store.write(lambda tx: tx.repair(machine, row), self._admit)
+        return code if rest else None
+
+    def _admit(self, repaired: object) -> None:
+        """A repair or a freed slot can let a waiter in. Run once it commits."""
+        if repaired:
+            self._converger.admit_soon()
 
     def unsure(self, machine: t.Machine) -> bool:
         """Whether the run a row records, with its clocks, went with the host."""

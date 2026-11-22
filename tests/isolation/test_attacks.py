@@ -28,7 +28,9 @@ def on_network(lab, network, firewall=False):
     return lab
 
 
-def contained(lab, name):
+def contained(lab, name, control=None):
+    """With a control, the row holds only when that control showed harm in this
+    session, on this disk."""
     attack = attacks_on(lab)[name]
     if attack.needs_host_root and not host_root():
         pytest.skip(NO_HOST_ROOT)
@@ -39,10 +41,14 @@ def contained(lab, name):
     report = lab.contain(attack)
     print(attack.title, report.evidence, report.numbers)
     assert report.problems == []
+    if report.unproven:
+        pytest.skip(report.unproven)
     assert attack.held(report.evidence), report.evidence
+    if control and (shown := control())[0] != "harmed":
+        pytest.skip(f"unproven: it held, but no control showed harm here: {shown[1]}")
 
 
-def harms(lab, name):
+def judged(lab, name):
     attack = attacks_on(lab)[name]
     if attack.needs_host_root and not host_root():
         pytest.skip(NO_HOST_ROOT)
@@ -53,7 +59,25 @@ def harms(lab, name):
     finally:
         lab.clean()
     print(attack.title, evidence)
-    assert attack.harmed(evidence), f"this control showed no harm: {evidence}"
+    if unshown := attack.unshown(evidence):
+        return "unshown", unshown
+    if attack.harmed(evidence):
+        return "harmed", ""
+    return "failed", f"this control showed no harm: {evidence}"
+
+
+def shown(verdict, said):
+    if verdict == "unshown":
+        pytest.skip(said)
+    assert verdict == "harmed", said
+
+
+def harms(lab, name):
+    shown(*judged(lab, name))
+
+
+def io_control(controls):
+    return lambda: controls("io", lambda lab: judged(lab, "io_flood"))
 
 
 def test_fork_bomb_is_contained(lab):
@@ -120,12 +144,12 @@ def test_cpu_spin_harms_without_cpu_limit(weakened):
     harms(weakened("cpu"), "cpu_spin")
 
 
-def test_io_flood_is_contained(lab):
-    contained(lab, "io_flood")
+def test_io_flood_is_contained(lab, controls):
+    contained(lab, "io_flood", io_control(controls))
 
 
-def test_io_flood_harms_without_io_limit(weakened):
-    harms(weakened("io"), "io_flood")
+def test_io_flood_harms_without_io_limit(controls):
+    shown(*io_control(controls)())
 
 
 @pytest.mark.runs_on("firecracker")

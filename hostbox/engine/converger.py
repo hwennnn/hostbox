@@ -3,14 +3,23 @@ import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import Context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import NoReturn
 from uuid import uuid4
 
 from hostbox.domain import types as t
 from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool
 from hostbox.domain.lifecycle import EgressStep as Egress
-from hostbox.domain.lifecycle import Observed, Step, granted, next_step, snapshot_of
+from hostbox.domain.lifecycle import (
+    Observed,
+    Step,
+    granted,
+    keeps_its_image,
+    next_step,
+    snapshot_of,
+)
 from hostbox.domain.lifecycle import SnapshotStep as Saving
 from hostbox.domain.lifecycle import StepKind as K
 from hostbox.domain.types import MachineState as S
@@ -25,9 +34,9 @@ from hostbox.store.store import Store
 ATTEMPT_SECONDS = 120
 BACKOFF_CAP_SECONDS = 30
 MILLISECOND = timedelta(milliseconds=1)
-KEEPS_ITS_IMAGE = (S.SUSPENDING, S.SUSPENDED, S.RESUMING)
 ENDED = (OpState.SUCCEEDED, OpState.FAILED)
 ENDS_ONLY = (Egress.FAIL, Saving.FAIL)
+REMOVES = (K.DROP_IMAGE, K.REMOVE_DISK)
 PHASES = {
     K.MAKE_DISK: Phase.MAKING_DISK, K.ACQUIRE_SLOT: Phase.WAITING_FOR_SLOT,
     K.LAUNCH: Phase.LAUNCHING, K.SNAP_IMAGE: Phase.SAVING_MEMORY,
@@ -39,7 +48,7 @@ PHASES = {
 _SAID = {
     base.DiskMissing: "the machine's disk is missing",
     base.DiskBusy: "the machine's disk is in use",
-    base.ImageMissing: "the machine's suspended image is missing",
+    base.ImageMissing: "the machine's suspended image is missing or cannot be resumed",
 }
 
 
@@ -117,6 +126,7 @@ class Converger:
         self._images: dict[t.MachineId, asyncio.Lock] = {}
         self._diagnostics: dict[t.MachineId, tuple[str, str, set[str]]] = {}
         self._image_users: Counter[t.MachineId] = Counter()
+        self._admitting: set[asyncio.Task[None]] = set()
         self.draining = False
         self.saving: set[t.SnapshotId] = set()
         self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
@@ -125,8 +135,10 @@ class Converger:
         self.metrics = Metrics()
 
     def kick(self, machine_id: t.MachineId) -> None:
+        """The task runs in a context of its own: an answer that kicked it waits for
+        no commit of its own."""
         if machine_id not in self._tasks or self._tasks[machine_id].done():
-            task = asyncio.create_task(self._drive(machine_id))
+            task = asyncio.create_task(self._drive(machine_id), context=Context())
             self._tasks[machine_id] = task
             task.add_done_callback(lambda _: self._forget_task(machine_id, task))
 
@@ -135,16 +147,21 @@ class Converger:
             del self._tasks[machine_id]
 
     def recover(self) -> None:
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             for operation in tx.active_operations():
                 self.kick(operation.machine_id)
 
-    def drain(self, on: bool) -> None:
+    async def drain(self, on: bool) -> None:
+        """A grant reads the flag on the writer thread, as it decides. The empty
+        write lands after every grant asked before it, so a grant that read the flag
+        before it was set has committed by then, and recover() reads its rows."""
         self.draining = on
+        await self._store.write(lambda _: None)
         self.recover()
 
     async def settle(self) -> None:
-        while running := [x for x in self._tasks.values() if not x.done()]:
+        tasks = lambda: [*self._tasks.values(), *self._admitting]  # noqa: E731
+        while running := [x for x in tasks() if not x.done()]:
             await asyncio.gather(*running)
 
     def cancel(self) -> None:
@@ -154,7 +171,7 @@ class Converger:
     async def _drive(self, machine_id: t.MachineId) -> None:
         attempt, active, reason, causes = _Attempt(), None, None, set()
         while True:
-            with self._store.transaction() as tx:
+            with self._store.read() as tx:
                 machine = tx.machine(machine_id)
                 operation = tx.active_operation(machine_id)
             if operation is None:
@@ -207,7 +224,7 @@ class Converger:
             except _Parked:
                 return
             except Exception as error:
-                with self._store.transaction() as tx:
+                with self._store.read() as tx:
                     values = [s.value for s in tx.secrets()]
                 said = getattr(error, "reason", None) or _said(error)
                 reason = clean_reason(said or type(error).__name__, values)
@@ -241,10 +258,11 @@ class Converger:
         """Decides on the rows of this moment. An operation that begins after that
         observes after the lock, so it never takes the doomed image for its own."""
         async with self._image(machine_id):
-            with self._store.transaction() as tx:
+            with self._store.read() as tx:
                 row, active = tx.machine(machine_id), tx.active_operation(machine_id)
-            if active or (row and row.state in KEEPS_ITS_IMAGE):
+            if active or (row and keeps_its_image(row)):
                 return False
+            await self._store.flush()
             await self._runtime.remove_image(machine_id)
             return True
 
@@ -279,23 +297,27 @@ class Converger:
         """A resume is not ready while the guest may hold a command nobody owns."""
         if machine.state is not S.RESUMING:
             return []
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             return [r for r in tx.open_execs() if r.machine_id == machine.id]
 
     async def _perform(self, read: t.Machine, seen: Observed, step: Step) -> None:
         if step.kind is K.COMMIT_DELETED:
             self.disk_removed(step.machine.id)
         if step.kind not in PHASES and step.kind is not Egress.SEND:
-            return self._commit(read, step)
-        self._begin(step, seen.at)
+            return await self._commit(read, step)
+        if step.kind is Saving.SAVE:
+            return await self._save(read, seen, step)
+        await self._begin(step, seen.at)
         m, runtime = step.machine, self._runtime
+        if step.kind in REMOVES or m.state is S.RESUMING and step.kind is K.LAUNCH:
+            await self._store.flush()  # What asked for a removal outlives a power loss.
         match step.kind:
             case K.ACQUIRE_SLOT:
-                self.admit()
+                await self.admit()
                 if not self._holds_slot(m.id):
-                    raise _Parked
+                    self._park(step.operation)
             case K.MAKE_DISK:
-                self._refuse_unsaved(m)
+                self._refuse_unsaved(m, step)
                 await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
             case K.LAUNCH:
                 if why := self.unwalled():
@@ -318,12 +340,9 @@ class Converger:
                 await runtime.remove_image(m.id)
             case K.REMOVE_DISK:
                 await runtime.remove_disk(m.id)
-            case Saving.SAVE:
-                size = await self._save(m.id, snapshot_of(step.operation))
-                self._commit(read, self._succeeded(step), size)
             case Egress.SEND:
                 await runtime.update_egress(m.instance_id, network(m))
-                self._commit(read, self._succeeded(step))
+                await self._commit(read, self._succeeded(step))
 
     def _succeeded(self, step: Step) -> Step:
         ended = replace(
@@ -332,43 +351,69 @@ class Converger:
         )  # fmt: skip
         return step._replace(operation=ended)
 
-    async def _save(self, machine_id: t.MachineId, id: t.SnapshotId) -> int:
+    async def _save(self, read: t.Machine, seen: Observed, step: Step) -> None:
         """A delete ends the operation, not the copy, and only the row can sweep what
-        the copy leaves. _begin refuses an ended operation, so none joins this set."""
+        the copy leaves. The copy is in this set from before its phase write: a
+        delete that commits behind that write is swept as soon as it lands. A delete
+        before it makes _begin stale, and no copy runs."""
+        id = snapshot_of(step.operation)
         self.saving.add(id)
         try:
-            return await self._runtime.save_snapshot(machine_id, id)
+            await self._begin(step, seen.at)
+            size = await self._runtime.save_snapshot(step.machine.id, id)
         finally:
             self.saving.discard(id)
+        await self._commit(read, self._succeeded(step), size)
 
-    def _refuse_unsaved(self, machine: t.Machine) -> None:
+    def _park(self, operation: t.Operation) -> NoReturn:
+        """Read with no await before the task ends, so a kick is lost only to a task
+        that reads after it. An operation that replaced this one since its begin
+        was kicked while this task ran, and the task goes on to it."""
+        with self._store.read() as tx:
+            active = tx.active_operation(operation.machine_id)
+        raise _Parked if active and active.id == operation.id else _Stale
+
+    def _refuse_unsaved(self, machine: t.Machine, step: Step) -> None:
         """A fork's create waits for its snapshot, and the parent's commit kicks it.
         No await comes between this read and the park, so that kick is not lost."""
         if machine.snapshot_id is None:
             return
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             source = tx.snapshot_by_ref(machine.snapshot_id)
         if source and source.state is t.SnapshotState.SAVING:
-            raise _Parked
+            self._park(step.operation)
         if source is None or source.state is not t.SnapshotState.READY:
             raise base.DiskMissing(machine.id)
 
-    def _begin(self, step: Step, at: datetime) -> None:
+    async def _begin(self, step: Step, at: datetime) -> None:
         to = OpState.QUEUED if step.kind is K.ACQUIRE_SLOT else OpState.RUNNING
         phase = PHASES.get(step.kind)
         op = replace(step.operation, state=to, phase=phase, updated_at=at)
-        with self._store.transaction() as tx:
+
+        def begin(tx) -> None:
             if not tx.write_operation(op):
                 raise _Stale
             if phase is Phase.WAITING_FOR_SLOT and step.operation.phase is not phase:
                 tx.append_event(at, "slot_wanted", {}, op.machine_id, op.id)
 
-    def admit(self) -> None:
-        """A kick after a grant is safe: a task parks only after reading its slot."""
+        await self._store.write(begin)
+
+    def admit_soon(self) -> None:
+        task = asyncio.create_task(self.admit(), context=Context())
+        self._admitting.add(task)
+        task.add_done_callback(self._admitting.discard)
+
+    async def admit(self) -> None:
+        """A kick after a grant is safe: a task parks only after reading its slot,
+        and the grant's kick runs once it commits. A grant asked for before a drain
+        began reads the flag again where it decides; see drain()."""
         if self.draining:
             return
         at, overhead = self._now(), self._runtime.capabilities().overhead_mib
-        with self._store.transaction() as tx:
+
+        def grant(tx) -> list[t.Operation]:
+            if self.draining:
+                return []
             slots = tx.slots()
             room = self._budget.max_instances - len(slots)
             queue = tx.wanting(overhead, max(room, 0) + 1, joined=True)
@@ -385,10 +430,15 @@ class Converger:
                 tx.write_machine(granted(tx.machine(id), at))
                 wait = {"waitMs": (at - operation.enqueued_at) // MILLISECOND}
                 tx.append_event(at, "slot_granted", wait, id, operation.id)
-        for operation in chosen:
-            waited = (at - operation.enqueued_at).total_seconds()
-            self.metrics.queue_wait.labels(operation.priority).observe(waited)
-            self.kick(operation.machine_id)
+            return chosen
+
+        def admitted(chosen: list[t.Operation]) -> None:
+            for operation in chosen:
+                waited = (at - operation.enqueued_at).total_seconds()
+                self.metrics.queue_wait.labels(operation.priority).observe(waited)
+                self.kick(operation.machine_id)
+
+        await self._store.write(grant, admitted)
 
     def refuses(self, tx, machine: t.Machine, operation: t.Operation) -> str | None:
         """Why a start the reconciler asks for would not get a slot now, as a start
@@ -416,12 +466,15 @@ class Converger:
         )
 
     def _holds_slot(self, machine_id: t.MachineId) -> bool:
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             return tx.machine(machine_id).instance_id is not None
 
-    def _commit(self, read: t.Machine, step: Step, saved: int | None = None) -> None:
+    async def _commit(
+        self, read: t.Machine, step: Step, saved: int | None = None
+    ) -> None:
         machine = step.machine
-        with self._store.transaction() as tx:
+
+        def commit(tx) -> tuple[list[t.MachineId], bool]:
             written = tx.write_machine(replace(machine, revision=read.revision))
             if not (written and tx.write_operation(step.operation)):
                 raise _Stale
@@ -430,15 +483,20 @@ class Converger:
             if step.operation.type is t.OperationType.SNAPSHOT:
                 tx.settle_snapshot(machine.id, saved)
             waiting = tx.waiting_on(machine.id)
-            retired = _retire_a_fork(tx, machine, step.operation)
-        for id in waiting:
-            self.kick(id)
-        if retired:
-            self.snapshot_retired()
-        if step.operation.state in ENDED:
-            self.metrics.ended(machine, step.operation)
-        if machine.state in t.RESTING_STATES:
-            self.admit()
+            return waiting, _retire_a_fork(tx, machine, step.operation)
+
+        def committed(done: tuple[list[t.MachineId], bool]) -> None:
+            waiting, retired = done
+            for id in waiting:
+                self.kick(id)
+            if retired:
+                self.snapshot_retired()
+            if step.operation.state in ENDED:
+                self.metrics.ended(machine, step.operation)
+            if machine.state in t.RESTING_STATES:
+                self.admit_soon()
+
+        await self._store.write(commit, committed)
 
     def _spec(self, machine: t.Machine) -> base.InstanceSpec:
         return base.InstanceSpec(

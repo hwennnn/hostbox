@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -24,11 +25,11 @@ def test_debian_packages_use_the_shared_signed_snapshot(file):
         assert "COPY snapshot.sh /etc/apt/" in source
         assert "RUN sh /etc/apt/snapshot.sh && apt-get update" in source
         snapshot = (ROOT / "base/snapshot.sh").read_text()
-        assert snapshot.count("20261113T000000Z") == 1
+        assert len(re.findall(r"\d{8}T000000Z", snapshot)) == 1
         assert "trusted=yes" not in snapshot and "allow-unauthenticated" not in snapshot
     elif "apt-get" in source:
         if "FROM hostbox-template-base\n" not in source:
-            assert "COPY --from=hostbox-template-base /etc/apt/snapshot.sh" in source
+            assert "COPY base/snapshot.sh /etc/apt/" in source
             assert "RUN sh /etc/apt/snapshot.sh && apt-get update" in source
         assert "sources.list" not in source and "snapshot.debian.org" not in source
 
@@ -46,9 +47,7 @@ def test_snapshot_refuses_older_signed_indexes(tmp_path, suite):
     script = script.replace("/etc/apt", str(tmp_path))
     script = script.replace("/var/lib/apt/lists", str(tmp_path))
     (tmp_path / "apt.conf.d").mkdir()
-    for name, date in [("trixie", "Sat, 12 Sep 2026 07:55:41 UTC"),
-                       ("trixie-updates", "Thu, 12 Nov 2026 20:09:40 UTC"),
-                       ("trixie-security", "Thu, 12 Nov 2026 23:08:29 UTC")]:
+    for name, date in re.findall(r"^ +([\w-]+)\) date='([^']+)';;$", script, re.M):
         index = tmp_path / f"snapshot.debian.org_test_dists_{name}_InRelease"
         index.write_text(f"Date: {date}\n")
     path = tmp_path / "snapshot.sh"
@@ -59,3 +58,10 @@ def test_snapshot_refuses_older_signed_indexes(tmp_path, suite):
     assert subprocess.run(["sh", str(path), "verify"]).returncode != 0
     index.unlink()
     assert subprocess.run(["sh", str(path), "verify"]).returncode != 0
+
+
+def test_no_template_needs_a_builder_that_sets_its_own_arguments():
+    """A Debian or Ubuntu engine's own builder sets no TARGETARCH, so a template
+    asks the image it builds in which architecture it is."""
+    for file in ROOT.glob("*/Dockerfile"):
+        assert "TARGETARCH" not in file.read_text(), file

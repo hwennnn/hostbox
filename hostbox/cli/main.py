@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         with reach(host, typed, agent) as client:
             acting.choose(client, args)
             code = args.run(client, args) or 0
-            acting.made(args)
+            acting.made(args, code)
             return code
     except HostboxError as error:
         if error.code == "host_unavailable" and not args.here and not saved():

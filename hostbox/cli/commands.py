@@ -69,9 +69,7 @@ def every_machine(client: Client, host: str | None) -> str:
     if client.sent == "env":
         return f"a token of scope all in HOSTBOX_TOKEN, or sudo hostbox ls there, {ALL}"
     if way := acting.as_owner(client, host):
-        return f"{way} {ALL}, after one sudo"
-    if client.lima:
-        return f"limactl shell {client.lima} sudo hostbox ls {ALL}"
+        return f"{way} {ALL}{acting.sudo(client)}"
     return f"sudo hostbox ls on the host {ALL}"
 
 

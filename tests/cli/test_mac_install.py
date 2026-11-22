@@ -17,6 +17,7 @@ from hostbox.cli.parser import build
 from hostbox.client.client import Client
 from hostbox.host.mac import Vm, template
 
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEzHJXQwN9RnNgZVWw/lUjFv6ugA0lXEIiVteelTb1b"
 LISTED = ("message", "mounts", "portForwards", "ssh")
 RUNNING = {
     "name": "hostbox",
@@ -56,8 +57,11 @@ class Lima:
                 return json.dumps(said | {"installId": owner.host()["installId"]})
             case (*_, "host", "status"):
                 return f"hostbox 0.1.0.\n{POOL}\nIsolation: shared kernel.\n"
-            case (*_, "sudo", "hostbox", "pair", "--host=."):
-                return owner.make_pair_code()["code"]
+            case (*_, "token", "create", "--host=.", "--json", "--owner", "--", name):
+                made = owner.create_token({"name": name, "scope": "owner"})
+                return json.dumps(made, indent=2)
+            case (*_, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"):
+                return f"{KEY} root@lima\n"
             case (*_, "mktemp", "-d", _):
                 return "/tmp/hostbox.AbC12345\n"
             case (*_, "sha256sum", path):
@@ -66,7 +70,9 @@ class Lima:
 
     def install(self, facts=None, **given):
         flags = dict(force=False, adopt=False, resize=False, expose=False,
-                     require_vm=False, runtime=None, pool_gib=None, source=self.tarball,
+                     require_vm=False, runtime=None, pool_gib=None, dirty_limits=None,
+                     pool_mem_mib=None, yes=False,
+                     source=self.tarball,
                      sha256=self.digest)  # fmt: skip
         return mac.install(
             None, Namespace(**flags | given), facts=facts or here(), run=self,
@@ -116,7 +122,7 @@ def test_a_rerun_keeps_the_saved_token_so_its_machines_stay_in_view(
     assert lima.install() == 0
     assert path.read_text() == first
     owner = Client(hostbox.url, (hostbox.home / ".hostbox/token").read_text())
-    owner.revoke_token(next(t["id"] for t in owner.tokens() if t["lastUsedAt"]))
+    owner.revoke_token(next(t["id"] for t in owner.tokens() if t["scope"] == "own"))
     assert lima.install() == 0
     assert tomllib.loads(path.read_text())["token"] != tomllib.loads(first)["token"]
 

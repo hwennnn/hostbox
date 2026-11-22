@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 import tomllib
 
@@ -226,3 +227,22 @@ def test_after_a_restart_hostboxd_answers_the_name_and_no_other(rig):
     finally:
         rig.stop()
     assert (allowed.status_code, other.status_code) == (200, 403)
+
+
+def test_the_edit_reaches_the_disk_before_its_name(tmp_path, monkeypatch, synced):
+    from hostbox.cli import expose as exposing
+
+    path = tmp_path / "hostbox/config.toml"
+    path.parent.mkdir()
+    path.write_text("[pool]\nmax_instances = 9\n")
+    (path.parent / ".config.toml.new").write_text("what a cut left")
+    said = {"status": json.dumps(STATUS), "serve": ""}
+    monkeypatch.setattr(exposing, "tailscale", lambda *argv: said[argv[0]])
+    renamed, real = [], os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: renamed.append(a) or real(a, b))
+    exposing.expose(path)
+    assert synced == ["fsync file", "rename", "fsync folder"]
+    # The one temporary name the installer knows as what a cut left of its own.
+    assert [os.path.basename(name) for name in renamed] == [".config.toml.new"]
+    assert host_from(tomllib.loads(path.read_text())).allowed_hosts == (NAME,)
+    assert [p.name for p in path.parent.iterdir()] == ["config.toml"]

@@ -47,7 +47,7 @@ class Sampler:
         return machine, stats
 
     async def tick(self) -> None:
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             rows = tx.live_machines()
         running = [m for m in rows if m.state is t.MachineState.RUNNING]
         read = await asyncio.gather(*map(self._read, running))

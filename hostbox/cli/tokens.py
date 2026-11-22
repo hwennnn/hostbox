@@ -104,7 +104,7 @@ def as_owner(host: str, client: Client | None) -> bool:
         return False
     if client.address != saved["address"]:
         return False
-    why = acting.credential(host, saved, client)
+    why = acting.credential(host, saved, client, renews=False)
     return instead(*why) if why else True
 
 

@@ -1,7 +1,7 @@
 import asyncio
 import struct
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from websockets.asyncio.client import connect
@@ -92,12 +92,35 @@ def test_a_control_ticket_sends_input_only_while_its_session_holds_control(scree
         return INPUT in heard(screen)
 
     assert not sent(viewOnly=False)
-    held = screen.server.app.state.controls[screen.machine["id"]]
-    held.controller, held.holder = "human", "owner"
+    screen.client.desktop("t", {"action": "takeover"})
     assert not sent()
     assert sent(viewOnly=False)
-    held.holder = "another session"
+    screen.client.desktop("t", {"action": "handback"})
     assert not sent(viewOnly=False)
+
+
+def test_an_open_viewer_keeps_control_and_a_closed_one_lapses(screen):
+    controls, at = screen.server.app.state.controls, [datetime.now(UTC)]
+    controls.clock = lambda: at[0]
+    asked, _ = ticket(screen), screen.client.desktop("t", {"action": "takeover"})
+
+    async def watched_for_a_minute():
+        address, dial = screen.client.socket(asked["url"])
+        offered = [VIEWER, f"hostbox-ticket.{asked['ticket']}"]
+        async with connect(address, subprotocols=offered, proxy=None, **dial) as ws:
+            await ws.recv()
+            at[0] += timedelta(seconds=60)
+            return screen.client.desktop("t", {})
+
+    seen = asyncio.run(watched_for_a_minute())
+    assert (seen["controller"], seen["viewers"]) == ("human", 1)
+    while screen.client.desktop("t", {})["viewers"]:
+        pass
+    at[0] += timedelta(seconds=29)
+    assert screen.client.desktop("t", {})["controller"] == "human"
+    at[0] += timedelta(seconds=2)
+    back = screen.client.desktop("t", {})
+    assert (back["controller"], back["viewers"]) == ("agent", 0)
 
 
 def test_a_viewer_needs_a_desktop_that_runs(screen):

@@ -53,6 +53,7 @@ class Clock:
 def store_without_fsync(path):
     store = Store(path)
     store._conn.execute("PRAGMA synchronous = OFF")
+    store._fsync_wal = lambda: None
     return store
 
 

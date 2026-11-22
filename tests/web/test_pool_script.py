@@ -109,7 +109,7 @@ def page(tmp_path, chrome):
         owner = httpx.Client(base_url=server.url, headers=AUTH)
         tab = Tab(ws)
         tab("Network.clearBrowserCookies")
-        tab.owner, tab.url = owner, server.url
+        tab.owner, tab.url, tab.runtime = owner, server.url, runtime
         yield tab
     httpx.get(f"{chrome}/json/close/{made['id']}")
     store.close()

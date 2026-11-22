@@ -10,7 +10,7 @@ fail() {
     exit 1
 }
 
-built=$(make --no-print-directory release) || fail "the release failed: $built"
+built=$(HOSTBOX_OLD_SNAPSHOT=1 make --no-print-directory release) || fail "the release failed: $built"
 tarball=$(echo "$built" | tail -n 1)
 installer=out/release/install.sh
 

@@ -1,5 +1,7 @@
 import asyncio
+import json
 import os
+import subprocess
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -8,6 +10,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from hostbox.cli import template
+from hostbox.host.plan import Refused
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base
 from hostbox.runtime import firecracker as fc
@@ -174,14 +178,39 @@ def test_every_template_version_on_the_host_is_listed_newest_last(tmp_path):
     assert listed == [("base", "b" * 12), ("base", "a" * 12)]
 
 
-def test_a_rootfs_says_its_desktop_and_memory_in_its_volume_name(tmp_path):
+def test_a_rootfs_says_its_desktop_memory_and_vcpus_in_its_volume_name(tmp_path):
     runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
     runtime.templates.mkdir()
-    for name, said in (("base", b""), ("desktop", b"hostbox:2048:d"),
-                       ("dev", b"hostbox:1024"), ("bad", b"hostbox:12:d")):  # fmt: skip
+    for name, said in (
+        ("base", b""), ("desktop", b"hostbox:2048:d:2"), ("old", b"hostbox:2048:d"),
+        ("dev", b"hostbox:1024"), ("big", b"hostbox:1024:4"), ("bad", b"hostbox:12:d"),
+        ("none", b"hostbox:1024:0"), ("odd", b"hostbox:256:2:2"),
+        ("late", b"hostbox:1024:2:d"),
+    ):  # fmt: skip
         with (runtime.templates / f"{name}-{'a' * 64}.ext4").open("wb") as file:
             file.write(bytes(1144) + said.ljust(16, b"\0") + bytes(64))
     listed = asyncio.run(runtime.list_templates())
-    assert {x.id: (x.desktop, x.min_mem_mib) for x in listed} == {
-        "base": (False, 256), "desktop": (True, 2048), "dev": (False, 1024),
+    assert {x.id: (x.desktop, x.min_mem_mib, x.vcpus) for x in listed} == {
+        "base": (False, 256, 1), "desktop": (True, 2048, 2), "old": (True, 2048, 1),
+        "dev": (False, 1024, 1), "big": (False, 1024, 4),
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(("labels", "name"), [
+    ({}, "hostbox:256"),
+    ({"hostbox.desktop": "true", "hostbox.min_mem_mib": "2048", "hostbox.vcpus": "2"},
+     "hostbox:2048:d:2"),
+    ({"hostbox.min_mem_mib": "1024", "hostbox.vcpus": "1"}, "hostbox:1024"),
+    ({"hostbox.desktop": "true", "hostbox.min_mem_mib": "99999", "hostbox.vcpus": "2"},
+     None),
+    ({"hostbox.vcpus": "0"}, None),
+    ({"hostbox.vcpus": "two"}, None),
+])  # fmt: skip
+def test_export_names_the_volume_for_the_labels_or_refuses(monkeypatch, labels, name):
+    said = subprocess.CompletedProcess([], 0, json.dumps(labels), "")
+    monkeypatch.setattr(template, "docker", lambda *argv: said)
+    if name is None:
+        with pytest.raises(Refused):
+            template.volume_name("t")
+        return
+    assert template.volume_name("t") == name

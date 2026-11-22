@@ -5,7 +5,7 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
-from install_fakes import FACTS, tree, vm_release_at
+from install_fakes import FACTS, release_at, tree, vm_release_at
 
 from hostbox.cli.host import noted
 from hostbox.host import boot
@@ -207,13 +207,20 @@ def test_a_rerun_of_a_firecracker_install_never_falls_back_to_docker(
     assert config(machine)["runtime"] == "docker"
 
 
+@pytest.mark.parametrize(
+    ("version", "why"),
+    [
+        ("0.1.0", "a different build of 0.1.0 is already unpacked"),
+        ("0.2.0", "runs Firecracker, and this release carries no"),
+    ],
+)
 def test_a_rerun_of_a_firecracker_install_needs_a_release_with_firecracker(
-    box, machine, vm_release, release, monkeypatch
+    box, machine, vm_release, tmp_path, monkeypatch, version, why
 ):
     monkeypatch.setattr(boot, "failure", lambda release: None)
     host.install(box, vm_release, BARE)
-    with pytest.raises(Refused, match="runs Firecracker, and this release carries no"):
-        host.install(box, release, FACTS)
+    with pytest.raises(Refused, match=why):
+        host.install(box, release_at(tmp_path / "bare", version), FACTS)
     assert config(machine)["runtime"] == "firecracker"
 
 

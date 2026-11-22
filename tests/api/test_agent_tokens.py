@@ -250,6 +250,12 @@ def test_a_stalled_body_cannot_reach_a_name_that_changed_hands(fake):
         assert said(sent.result()) == GONE
 
 
+def written(store) -> None:
+    """Returns once every write asked for so far has ended: noting a token's use
+    is one nothing waits for."""
+    store._writer.submit(int).result()
+
+
 def test_last_used_is_written_at_most_once_a_minute(fake):
     client = mint(fake, "a")
     value = client._http.headers["authorization"].removeprefix("Bearer ")
@@ -257,6 +263,7 @@ def test_last_used_is_written_at_most_once_a_minute(fake):
 
     def used():
         client._http.get("/v1/host")
+        written(fake.store)
         with fake.store.transaction() as tx:
             return tx.token_by_hash(digest).last_used
 

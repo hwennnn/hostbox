@@ -142,6 +142,14 @@ def marked(box: Box, path: Path) -> bool:
     return plain(box, path) and path.read_bytes().startswith(MARK.encode())
 
 
+def marked_or_torn(box: Box, path: Path) -> bool:
+    """The config alone: one a power loss left empty or all zero bytes holds
+    nothing to keep, so a rerun writes it again. No other file's emptiness
+    proves anything, least of all the unit the pool image is owned through."""
+    torn = plain(box, path) and not path.read_bytes().strip(b"\0")
+    return marked(box, path) or torn
+
+
 def pool_image(box: Box, path: Path) -> bool:
     return plain(box, path) and marked(box, box.at(POOL_UNIT))
 
@@ -246,7 +254,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (POOL_UNIT, marked),
     (POOL_IMAGE, pool_image),
     (CONFIG_DIR, config_folder),
-    (CONFIG, marked),
+    (CONFIG, marked_or_torn),
     (FIREWALL_PATH, marked),
     (TOKEN, shaped(TOKEN_FORM)),
     (INSTALL_ID, shaped(ID_FORM)),
@@ -329,6 +337,22 @@ def remove_temporaries(box: Box) -> None:
         for path in box.root.glob(str(temporary(PurePosixPath(row))).lstrip("/")):
             claim(box, f"/{path.relative_to(box.root)}")
             path.unlink()
+
+
+LEFTOVERS = (
+    (DATA, re.compile(r"\.hostbox\.sqlite3\.[a-z0-9_]{8}\.tmp")),
+    (BACKUPS, re.compile(r"\.[0-9]+(\.[0-9]+)*\.sqlite3\.[a-z0-9_]{8}(\.tmp)?")),
+)
+
+
+def remove_leftovers(box: Box) -> None:
+    """The copy a rollback and the backup an upgrade make under a temporary name,
+    which a cut leaves: each name is one mkstemp gives, beside its database."""
+    for place, name in LEFTOVERS:
+        found = box.at(place).iterdir() if folder(box, box.at(place)) else ()
+        for path in found:
+            if name.fullmatch(path.name) and plain(box, path):
+                path.unlink()
 
 
 def remove_tree(box: Box, path: str) -> None:

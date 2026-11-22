@@ -3,11 +3,10 @@ RUN rustup component add clippy rustfmt \
     && chmod -R go-w /usr/local/rustup /usr/local/cargo
 
 FROM hostbox-template-base
-ARG TARGETARCH
 LABEL hostbox.min_mem_mib="1024"
 COPY toolchains.sh /etc/profile.d/
 COPY launch /usr/local/lib/hostbox-toolchain
-RUN case "$TARGETARCH" in arm64|amd64) ;; *) exit 1;; esac \
+RUN case "$(dpkg --print-architecture)" in arm64|amd64) ;; *) exit 1;; esac \
     && rm /etc/passwd /etc/group \
     && cp /etc/hostbox/passwd /etc/hostbox/group /etc/ \
     && apt-get update \

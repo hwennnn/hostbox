@@ -176,10 +176,23 @@ def repaired(machine: Machine, to: S, code: MachineError, at: datetime,
     )  # fmt: skip
 
 
-def disk_found(machine: Machine, at: datetime) -> Machine:
-    """A machine in error whose disk is listed again. It rests, and does not start."""
+KEEPS_ITS_IMAGE = (S.SUSPENDING, S.SUSPENDED, S.RESUMING)
+
+
+def keeps_its_image(machine: Machine) -> bool:
+    """A disk not listed can come back, and the memory saved with it still fits it."""
+    lost = machine.last_error_code is MachineError.DISK_MISSING
+    return machine.state in KEEPS_ITS_IMAGE or machine.state is S.ERROR and lost
+
+
+def disk_found(machine: Machine, at: datetime, image: str | None) -> Machine:
+    """A machine in error whose disk is listed again. It rests, and does not start:
+    suspended if the memory image of its last run is there too, else stopped."""
+    run = machine.run_started_at
+    kept = run is not None and image == run.isoformat()
+    to, want = (S.SUSPENDED, Want.SUSPENDED) if kept else (S.STOPPED, Want.STOPPED)
     return replace(
-        machine, state=S.STOPPED, desired_state=Want.STOPPED, last_error_code=None,
+        machine, state=to, desired_state=want, last_error_code=None,
         last_error_message=None, last_error_at=None, updated_at=at,
     )  # fmt: skip
 

@@ -46,6 +46,12 @@ for file in /etc/subuid /etc/subgid; do
   rm "$file.hostbox"
 done
 """
+# Lima gives each boot a new cloud-init instance-id, for which cloud-init would
+# make new host keys, and a Mac's owner credential is pinned to the ed25519 one.
+KEEP_KEYS = (
+    "printf 'ssh_deletekeys: false\\n' > "
+    "/etc/cloud/cloud.cfg.d/99-hostbox-keep-host-keys.cfg"
+)
 
 LOOPBACK = {"guestIP": "127.0.0.1", "hostIP": "127.0.0.1", "proto": "tcp"}
 REST = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any"}
@@ -57,7 +63,7 @@ TOOK = re.compile(r"hostbox: (.+) took (\d+) s")
 LIMA_SAID = re.compile(r'level=\w+ msg="((?:[^"\\]|\\.)*)"')
 
 type Run = Callable[..., str]
-type Saver = Callable[[str, str], None]
+type Saver = Callable[[str, Run], None]
 
 
 @dataclass(frozen=True)
@@ -84,7 +90,10 @@ def template(vm: Vm, nested: bool) -> str:
         "containerd": {"system": False, "user": False},
         "ssh": {"loadDotSSHPubKeys": False},
         "portForwards": FORWARDS,
-        "provision": [{"mode": "system", "script": MOVE}],
+        "provision": [
+            {"mode": "system", "script": MOVE},
+            {"mode": "system", "script": f"#!/bin/sh\n{KEEP_KEYS}\n"},
+        ],
         "message": MADE,
     }  # fmt: skip
     return json.dumps(config, indent=2)
@@ -240,14 +249,15 @@ def make(
         raise Failed(f"Lima made no virtual machine {NAME}. {NOTHING}")
     if ours(there)["status"] != "Running":
         step(starting, run, (*START, NAME), streamed=True)
+    keep = (*SHELL, "sudo", "sh", "-c", KEEP_KEYS)
+    step("keeping the SSH host key across boots", run, keep)
     bootstrap(run, tarball, digest, flags)
     ready()
     status = json.loads(step("reading the install", run, (*SHELL, *STATUS, "--json")))
     lines = step("reading the pool", run, (*SHELL, *STATUS)).splitlines()
     status["pool"] = next((x for x in lines if x.startswith("Pool: ")), "")
-    code = step("pairing", run, (*SHELL, "sudo", "hostbox", "pair", "--host=.")).strip()
     try:
-        save(code, status["installId"])
+        save(status["installId"], run)
     except (Failed, OSError, ValueError) as why:
         raise Failed(f"saving the host local failed: {why}. {LEFT}") from why
     return status

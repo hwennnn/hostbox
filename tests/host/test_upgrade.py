@@ -521,6 +521,26 @@ def test_install_of_a_newer_release_is_an_upgrade(box, machine, installed, newer
     assert (machine.root / "var/lib/hostbox/backup/0.1.0.sqlite3").is_file()
 
 
+def test_an_upgrade_records_the_runtime_the_old_hostboxd_ran(
+    box, machine, installed, newer
+):
+    config = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
+    assert config["runtime"] and rows(installed, "SELECT runtime FROM meta") == [
+        (None,)
+    ]
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert rows(installed, "SELECT runtime FROM meta") == [(config["runtime"],)]
+    host.rollback(box)
+    assert rows(installed, "SELECT runtime FROM meta") == [(None,)]
+
+
+def test_an_upgrade_keeps_a_runtime_already_recorded(box, machine, installed, newer):
+    with closing(sqlite3.connect(installed)) as database, database:
+        database.execute("UPDATE meta SET runtime = 'fake'")
+    host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
+    assert rows(installed, "SELECT runtime FROM meta") == [("fake",)]
+
+
 def test_rollback_restores_the_backup(box, machine, installed, newer):
     host.upgrade(box, newer, FACTS, NEW_SCHEMA, GOOD)
     assert host.rollback(box) == "0.1.0"

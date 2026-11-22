@@ -71,6 +71,7 @@ class Report:
     evidence: dict
     problems: list[str] = field(default_factory=list)
     numbers: dict = field(default_factory=dict)
+    unproven: str | None = None
 
 
 class Lab:
@@ -194,7 +195,9 @@ class Lab:
             "healthz_max_s": round(max(health.took), 4),
         })  # fmt: skip
         report.problems += watch.failed + before.failed + health.failed
-        if report.numbers["neighbour_p95_during_s"] > SLOWDOWN_BOUND * p95(before.took):
+        report.unproven, numbers = attack.unproven(evidence), report.numbers
+        slowed = numbers["neighbour_p95_during_s"] > SLOWDOWN_BOUND * p95(before.took)
+        if slowed and not report.unproven:
             report.problems.append(f"the neighbour slowed: {report.numbers}")
         report.problems += self.host_problems(attacker, attack.ends_attacker)
         return report

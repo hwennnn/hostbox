@@ -1,6 +1,6 @@
 from hostbox.host.box import Box
 from hostbox.host.checks import pool_made, workload_summary
-from hostbox.host.plan import Pool
+from hostbox.host.plan import Pool, mem_budget
 from hostbox.host.probe import HostFacts
 from hostbox.host.uids import reserved, span
 from hostbox.host.units import DIRTY_BACKGROUND_BYTES, DIRTY_BYTES
@@ -35,6 +35,37 @@ def before(f: HostFacts, which: int) -> str:
     return f"{f.dirty[which] // 2**20} MiB" if f.dirty[which] else share
 
 
+def _figure(f: HostFacts, pool: Pool) -> str:
+    """How the memory figure was chosen: by the owner, or by the rule in hosts.md."""
+    if pool.mem_chosen:
+        given = f", as --pool-mem-mib gave, of the {f.mem_available_mib} MiB available."
+        return f"{given} {taken_from_others(f, pool)}".rstrip()
+    swap = f" less {f.swap_used_mib} MiB of swap in use" * bool(f.swap_used_mib)
+    return (
+        f": the {f.mem_available_mib} MiB available now{swap} less a headroom of "
+        f"{pool.headroom_mib} MiB, the larger of 1024 MiB and a fifth of the "
+        f"{f.mem_total_mib} MiB here, rounded down to 256; --pool-mem-mib sets it."
+    )
+
+
+def taken_from_others(f: HostFacts, pool: Pool) -> str:
+    """What a chosen figure takes from the headroom the rule keeps for other work."""
+    if not pool.mem_chosen or f.dedicated:
+        return ""
+    available = f.mem_available_mib + (f.guests_mib or 0)
+    headroom, rule = mem_budget(f.mem_total_mib, available, f.swap_used_mib)
+    said = (
+        f"The figure is held to a headroom of 1024 MiB, not the {headroom} MiB the "
+        "rule keeps for other work here"
+    )
+    if (over := pool.mem_budget_mib - rule) > 0:
+        said += (
+            f"; {pool.mem_budget_mib} MiB is {over} MiB above the rule's {rule} MiB, "
+            f"so the host's other work has {over} MiB less than the rule leaves it"
+        )
+    return f"{said}."
+
+
 def listed(
     box: Box, f: HostFacts, pool: Pool, vm: bool, wanted: list[str], block: UidBlock
 ) -> list[str]:
@@ -55,22 +86,30 @@ def listed(
     )
     lines.append(
         f"Lets machines use up to {pool.mem_budget_mib} MiB of memory, "
-        f"{pool.slice_memory_max_mib} MiB with what runs them, of the "
-        f"{f.mem_available_mib} MiB available now, and {pool.slice_cpus} of the "
-        f"{f.cpus} CPUs, shared with what runs here."
+        f"{pool.slice_memory_max_mib} MiB with what runs them{_figure(f, pool)}"
     )
+    lines.append(f"Lets them use {pool.slice_cpus} of the {f.cpus} CPUs, shared.")
     if f.swap_used_mib:
         lines.append(
             f"{f.swap_used_mib} of {f.swap_total_mib} MiB of swap is in use, and the "
             "memory above counts it as taken, since what is swapped out is read back. "
             "Machines never use swap."
         )
-    if f.dirty[:2] != (DIRTY_BYTES, DIRTY_BACKGROUND_BYTES):
+    if f.dirty_limits and f.dirty[:2] != (DIRTY_BYTES, DIRTY_BACKGROUND_BYTES):
         lines.append(
             "Sets how much written data every program here may keep in memory "
             f"before it goes to disk: vm.dirty_bytes from {before(f, 0)} to 64 MiB, "
-            f"and vm.dirty_background_bytes from {before(f, 1)} to 16 MiB. What that "
-            "costs a database here was not measured."
+            f"and vm.dirty_background_bytes from {before(f, 1)} to 16 MiB. A database "
+            "measured under write load beside hostbox ran 14 to 19 percent fewer "
+            "transactions with them, at 1.5 to 1.6 times the p99 latency; "
+            "--no-dirty-limits leaves them as they are."
+        )
+    if not f.dirty_limits and f.dirty[:2] != (DIRTY_BYTES, DIRTY_BACKGROUND_BYTES):
+        lines.append(
+            "Leaves vm.dirty_bytes and vm.dirty_background_bytes as they are, since "
+            "setting them low slows a database here. On some kernels a machine's "
+            "buffered write larger than its memory then gets its writer killed; "
+            "--dirty-limits sets them."
         )
     if not (reserved(block, f.subuid) and reserved(block, f.subgid)):
         lines.append(

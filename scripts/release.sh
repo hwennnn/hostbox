@@ -5,7 +5,16 @@
 # Firecracker: the pinned firecracker and jailer, the kernel, and base.ext4.
 # --clients adds the Mac client tarballs: Python and the wheels, which install.sh puts in
 # a venv with Python's own pip.
+# It refuses a Debian snapshot pin older than scripts/snapshot-pin.sh allows.
 set -eu
+
+if ! sh "$(dirname "$0")/snapshot-pin.sh" check >/dev/null; then
+    if [ -z "${HOSTBOX_OLD_SNAPSHOT:-}" ]; then
+        echo "release: refused; HOSTBOX_OLD_SNAPSHOT=1 rebuilds an old release on its own pin" >&2
+        exit 1
+    fi
+    echo "release: building on it anyway, since HOSTBOX_OLD_SNAPSHOT is set" >&2
+fi
 
 uv_version=0.11.33
 case "$(uname -m)" in

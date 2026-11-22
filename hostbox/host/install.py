@@ -12,9 +12,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host import boot, checks, self_test
+from hostbox.host import boot, checks, self_test, undo
 from hostbox.host.box import Box, Failed, fits, read
-from hostbox.host.changes import listed, others
+from hostbox.host.changes import listed, others, taken_from_others
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
 from hostbox.host.disk import (
     make_pool,
@@ -54,6 +54,7 @@ from hostbox.host.own import (
     installed_version,
     remove,
     remove_homes,
+    remove_leftovers,
     remove_temporaries,
     remove_tree,
     spare,
@@ -74,12 +75,13 @@ from hostbox.host.plan import (
     pool_image_gib,
     saved_pool,
 )
-from hostbox.host.probe import PORT, HostFacts
+from hostbox.host.probe import PORT, HostFacts, chosen_mem
+from hostbox.host.recall import recalled, whole
 from hostbox.host.release import (
     Release,
     add_template,
     add_vm,
-    check_unfinished,
+    check_unpacked,
     found_before,
     keep_tags,
     kept_before,
@@ -122,6 +124,8 @@ class Options:
     runtime: str | None = None
     dedicated: bool = False
     pool_gib: int | None = None
+    dirty_limits: bool | None = None
+    mem_mib: int | None = None
 
 
 @dataclass(frozen=True)
@@ -278,7 +282,7 @@ def owner_token(box: Box) -> None:
 def rendered(
     pool: Pool, wall: Wall, facts: HostFacts, names: Sequence[str]
 ) -> dict[str, str]:
-    files = render_units(pool, wall, facts.quota_mount)
+    files = render_units(pool, wall, facts.quota_mount, facts.dirty_limits)
     table = said(wall, facts)
     extra = [
         "\n[isolation]",
@@ -310,12 +314,23 @@ def allowed_hosts(config: dict) -> list[str]:
 
 
 def kept_rule(box: Box, facts: HostFacts, options: Options) -> HostFacts:
-    """What an install is, dedicated and its guests' uids, every later run keeps."""
+    """What an install is, dedicated, its guests' uids, and the dirty limits, every
+    later run keeps."""
     config = saved_config(box)
     kept = config.get("pool", {}).get("dedicated") is True
-    uids = configured(config) if config.get("runtime") else facts.guest_uids
+    uids = facts.guest_uids
+    if config.get("runtime") or "guests" in config:
+        uids = configured(config)
     dedicated = facts.dedicated or options.dedicated or kept
-    return replace(facts, dedicated=dedicated, guest_uids=uids)
+    dirty = options.dirty_limits
+    if dirty is None and config.get("runtime"):
+        dirty = config.get("pool", {}).get("dirty_limits", True) is not False
+    if dirty is None:
+        dirty = dedicated or not others(facts)
+    mem = options.mem_mib or chosen_mem(config)
+    return replace(
+        facts, dedicated=dedicated, guest_uids=uids, dirty_limits=dirty, mem_choice=mem
+    )
 
 
 def guests(facts: HostFacts) -> UidBlock:
@@ -331,7 +346,12 @@ def pool_for(config: dict, found: Report, resize: bool) -> Pool:
     if "pool" in config and "limits" in config and not resize:
         return saved_pool(config["pool"], config["limits"])
     if found.pool is None:
-        raise Refused("the pool cannot be sized; run hostbox doctor")
+        stops = [
+            f"{row.check}: {row.said}" for row in found.findings
+            if row.verdict is Verdict.STOP and row.check in WAVED_WHEN_INSTALLED
+        ]  # fmt: skip
+        why = "the pool cannot be sized; run hostbox doctor"
+        raise Refused("; ".join(stops) or why)
     return found.pool
 
 
@@ -426,28 +446,41 @@ def pool_size(facts: HostFacts, gib: int | None) -> int:
 def install(
     box: Box, release: Release, facts: HostFacts, options: Options | None = None,
     confirm: Callable[[list[str]], bool] | None = None,
+    resized: Callable[[Pool, Pool], bool] | None = None,
 ) -> Done:  # fmt: skip
     """`confirm` hears what a first install on a host with other work changes for the
-    whole host, before anything changes, and says whether to go on."""
+    whole host, before anything changes, and says whether to go on. `resized` is
+    asked as `hostbox host resize` asks, when a rerun sizes the pool again."""
     options = options or Options()
     check_host(box, options.adopt)
+    remove_leftovers(box)
+    if installed_version(box) and not whole(saved_config(box)):
+        text, line = recalled(box, serving)
+        write(box, CONFIG, text)
+        box.steps.say(line)
     facts = kept_rule(box, facts, options)
     size = pool_size(pool_room(box, facts), options.pool_gib)
     facts = replace(facts, pool_choice=size)
     found, old = report(pool_room(box, facts)), installed_version(box)
     existing = installed_here(box) or owned_pool(box)
     preflight(found, existing, options.force)
-    check_unfinished(box, release)
+    check_unpacked(box, release)
     if old and numbers(old) > numbers(release.version):
         raise Refused(
             f"{old} is installed, newer than {release.version}. "
             "A downgrade is a rollback: hostbox host upgrade --rollback"
         )
     if old and (unfinished(box) or numbers(old) < numbers(release.version)):
+        if options.mem_mib:
+            raise Refused(
+                "an upgrade keeps the pool: upgrade without --pool-mem-mib, then run "
+                "the installer again with it"
+            )
         return upgrade(box, release, facts, options=options)
     wall = rerun_wall(box, facts, options, release)
     config = saved_config(box)
-    pool = replace(pool_for(config, found, options.resize), dedicated=facts.dedicated)
+    sized = options.resize or bool(options.mem_mib)
+    pool = replace(pool_for(config, found, sized), dedicated=facts.dedicated)
     if options.pool_gib:
         limited = facts.quota_mount or bool(pool_made(facts))
         print(f"Pool: {pool_description(pool, limited, found.pool)}.", flush=True)
@@ -456,6 +489,9 @@ def install(
         room = pool_room(box, facts)  # what an unfinished pool gives back is free
         lines = listed(box, room, pool, vm, needed(box, facts, wall), block)
         if not confirm(lines):
+            raise Refused("nothing is changed")
+    if resized and sized and "pool" in config and "limits" in config:
+        if not resized(saved_pool(config["pool"], config["limits"]), pool):
             raise Refused("nothing is changed")
     packages(box, facts, wall)
     facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
@@ -523,6 +559,19 @@ def unfinished(box: Box) -> dict[str, str] | None:
     return json.loads(text) if text else None
 
 
+def left_unfinished(box: Box) -> dict[str, str] | None:
+    """The upgrade a cut or a failure left half done, where this user may read it."""
+    try:
+        return unfinished(box)
+    except (OSError, ValueError):
+        return None
+
+
+def unfinished_line(moving: dict[str, str] | None) -> str:
+    done = moving and f"the upgrade from {moving['from']} to {moving['to']}"
+    return f"{done} did not finish. {FINISH}" if done else ""
+
+
 def upgrade_source(box: Box, release: Release) -> str:
     old, moving = installed_version(box), unfinished(box)
     if old is None:
@@ -540,8 +589,15 @@ def check_upgrade(
     box: Box, release: Release, facts: HostFacts, options: Options
 ) -> tuple[str, Wall]:
     check_host(box, options.adopt)
-    check_unfinished(box, release)
+    remove_leftovers(box)
+    check_unpacked(box, release)
     old = upgrade_source(box, release)
+    if box.at(CONFIG).exists() and not whole(saved_config(box)):
+        raise Refused(
+            f"{CONFIG} is torn: hostbox host install --from the "
+            f"{release.version if unfinished(box) else old} release writes it again "
+            "from what the host holds, then upgrade"
+        )
     for name in [] if unfinished(box) else SETTINGS:
         if not box.at(name).exists():
             raise Refused(
@@ -668,7 +724,8 @@ def upgrade(
         if not resuming:
             back_up(box, database, box.at(BACKUPS) / f"{old}.sqlite3")
             write(box, UPGRADING, json.dumps({"from": old, "to": release.version}))
-        migrate(database, target, steps)
+        ran = saved_config(box).get("runtime", "docker")
+        migrate(database, target, steps, ran)
     except (sqlite3.Error, KeyError, OSError, Failed) as why:
         if resuming:
             raise Failed(f"{why}. {FINISH}") from why
@@ -709,8 +766,9 @@ def earlier_version(box: Box) -> str:
     return max(older, key=numbers)
 
 
-def rollback(box: Box) -> str:
+def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> str:
     check_places(box)
+    remove_leftovers(box)
     moving = unfinished(box)
     previous = moving["from"] if moving else earlier_version(box)
     if box.at(OPT) / previous not in homes(box):
@@ -721,11 +779,25 @@ def rollback(box: Box) -> str:
         raise Refused(f"no backup at {backup}")
     current = installed_version(box)
     files = json.loads(read(box, f"{BACKUPS}/.{previous}.json") or "{}")
+    lines = undo.notice(previous, undo.read(database, backup))
+    if confirm and lines and not confirm(lines):
+        raise Refused("nothing is changed")
+    # Between a crash and its next start systemd says activating, not active, and
+    # the stop below cancels that start, so a refusal must bring it back.
+    state = box.run(("systemctl", "show", "-p", "ActiveState", "--value", "hostboxd"))
+    running = state.strip() in ("active", "activating", "reloading")
     stop_hostboxd(box)
+    found = undo.read(database, backup)
+    if confirm and (more := undo.since(lines, found, previous)) and not confirm(more):
+        if running:  # as it was, which a half-done upgrade leaves stopped
+            box.run(("systemctl", "start", "hostboxd"))
+        kept = "runs again" if running else "stays stopped"
+        raise Refused(f"nothing is changed, and hostboxd {kept} as it was")
     if saved_config(box).get("runtime") == "docker":
         unhold(box)  # a release that knows no holders cannot remove a held version
     if not moving:
         write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
+    undo.carry(backup, found.revoked)
     restore(box, backup, database)
     changed = lay_down(box, files) if files else unapplied(box)
     config = saved_config(box)
@@ -741,6 +813,8 @@ def rollback(box: Box) -> str:
         raise Failed(f"{why}. {FINISH}") from why
     remove(box, UPGRADING)
     on_disk(box)
+    for line in undo.left(found):
+        print(line)
     return previous
 
 
@@ -893,6 +967,7 @@ def status(box: Box) -> dict | None:
         "hostboxd": running,
         "why": "" if running else why_down(box.run, os.geteuid() == 0),
         "isolation": config.get("isolation", {}).get("statement", ""),
+        "upgrading": left_unfinished(box),
     }
 
 
@@ -948,7 +1023,8 @@ def resize_notes(facts: HostFacts, fresh: Pool, reserved: int | None) -> list[st
             f"until they reserve less; past {fresh.slice_memory_max_mib} MiB between "
             "them, the kernel ends processes in them."
         )
-    return notes
+    said = taken_from_others(facts, fresh)
+    return [*notes, said] if said else notes
 
 
 def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) -> bool:

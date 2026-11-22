@@ -54,7 +54,7 @@ build() {
     vm=()
     [ "$runtime" = docker ] || vm=(HOSTBOX_KERNEL="$HOSTBOX_KERNEL" HOSTBOX_AGENT="$HOSTBOX_AGENT")
     # shellcheck disable=SC2024
-    (cd "$1" && sudo env PATH="$PATH" HOME=/root "${vm[@]}" scripts/release.sh >out/release.log 2>&1) ||
+    (cd "$1" && sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1) ||
         fail "the release in $1 failed: $(tail -n 5 "$1/out/release.log")"
 }
 unit() {
@@ -239,10 +239,12 @@ deletes() {
 rolled() {
     hb create --name later >/dev/null 2>&1 || check "later starts on the upgrade" "no"
     later=$(field later "['id']")
-    sudo hostbox host upgrade --rollback >"$state/rollback.log" 2>&1
+    sudo hostbox host upgrade --rollback --yes >"$state/rollback.log" 2>&1
     done=$?
     cat "$state/rollback.log"
     check "the rollback exits 0" "$([ "$done" = 0 ] && echo ok || echo "exit $done")"
+    check "the rollback named later and its disk" "$(grep -c "later ($later)" \
+        "$state/rollback.log" | grep -qx 2 && echo ok || echo silent)"
     unit rolled
     was=$(version_of "$old")
     check "host status names $was" "$(hb host status | grep -q "$was" && echo ok ||
@@ -283,7 +285,7 @@ rolled() {
         "$([ "$got" = "$(base_of .)" ] && echo ok || echo "$got $(cat "$state/said")")"
     deletes again
     # Back once more, so the purge that follows is the old release's own.
-    sudo hostbox host upgrade --rollback >"$state/rollback2.log" 2>&1 && again=ok ||
+    sudo hostbox host upgrade --rollback --yes >"$state/rollback2.log" 2>&1 && again=ok ||
         again=$(tail -n 3 "$state/rollback2.log")
     check "a second rollback exits 0" "$again"
     check "host status names $was" "$(hb host status | grep -q "$was" && echo ok ||

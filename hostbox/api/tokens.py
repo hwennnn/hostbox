@@ -7,7 +7,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from hostbox.api import wire
-from hostbox.api.auth import CALLER, acting, by_the_owner_token
+from hostbox.api.auth import CALLER, acted, by_the_owner_token
 from hostbox.api.errors import ApiError
 from hostbox.api.lookup import find, ulid
 from hostbox.domain import types as t
@@ -51,9 +51,12 @@ async def create_token(request: Request) -> Response:
         raise ApiError(Http.PERMISSION_DENIED, said)
     caller = CALLER.get()
     made_by = caller.id if caller and caller.scope is OWNER else None
-    with acting(request.app.state.store.transaction()) as tx:
+
+    def step(tx) -> dict[str, object]:
         token, value = mint(tx, body, now, made_by)
-        return JSONResponse(shown(tx, token) | {"token": value}, 201)
+        return shown(tx, token) | {"token": value}
+
+    return JSONResponse(await acted(request.app.state.store, step), 201)
 
 
 def listed(tx, now: datetime) -> list[dict[str, object]]:
@@ -75,7 +78,7 @@ def maker(tx, ref: str) -> t.Token:
 
 async def list_tokens(request: Request) -> Response:
     ref, now = wire.query(request, wire.MadeBy).madeBy, datetime.now(UTC)
-    with request.app.state.store.transaction() as tx:
+    with request.app.state.store.read() as tx:
         if ref is None:
             return JSONResponse({"tokens": listed(tx, now)})
         by = maker(tx, ref)
@@ -86,8 +89,9 @@ async def list_tokens(request: Request) -> Response:
 
 async def revoke_token(request: Request, id: str) -> Response:
     stop = wire.Revoke.parse(await request.body()).stopMachines
-    state, now, withdrawn = request.app.state, datetime.now(UTC), []
-    with acting(state.store.transaction()) as tx:
+    state, now = request.app.state, datetime.now(UTC)
+
+    def step(tx) -> tuple[list[t.MachineId], list[Plan], dict[str, object]]:
         token = tx.token_by_ref(id)
         if token is None:
             raise ApiError(Http.NOT_FOUND, f"no token {id}")
@@ -98,16 +102,24 @@ async def revoke_token(request: Request, id: str) -> Response:
         tx.revoke_token(token.id, now)
         token = tx.token_by_ref(token.id)
         made = [m for m in tx.live_machines() if m.token_id == token.id] if stop else []
+        moved, stopped = [], []
         for machine in made:
             op_id = t.OperationId(f"op_{ulid()}")
+            plan = Plan(machine, t.OperationType.STOP, t.OperationTrigger.API)
             if rest := withdraw(machine, operation_id=op_id, now=now):
                 tx.submit(machine, *rest, replaces=True)
-                withdrawn.append(machine.id)
+                moved.append(machine.id)
             elif machine.state in ON_THE_WAY_UP:
                 tx.write_machine(replace(machine, desired_state=t.DesiredState.STOPPED))
-        answer = shown(tx, token)
-    for machine_id in withdrawn:
-        state.converger.kick(machine_id)
-    stops = [Plan(m, t.OperationType.STOP, t.OperationTrigger.API) for m in made]
-    state.reaper.act(stops)
+            elif (asked := state.reaper.asked(plan)) and tx.submit(machine, *asked):
+                stopped.append(plan)
+        return moved, stopped, shown(tx, token)
+
+    def ended(done: tuple[list[t.MachineId], list[Plan], dict[str, object]]) -> None:
+        for machine_id in done[0]:
+            state.converger.kick(machine_id)
+        for plan in done[1]:
+            state.reaper.acted(plan, True)
+
+    *_, answer = await acted(state.store, step, ended)
     return JSONResponse(answer)

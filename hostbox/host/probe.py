@@ -63,6 +63,7 @@ class HostFacts:
     apple_vm: bool = False
     runtime: str = ""
     dedicated: bool = False
+    dirty_limits: bool = True
     data_empty: bool = False
     guest_uids: UidBlock | None = None
     swap_total_mib: int = 0
@@ -72,6 +73,7 @@ class HostFacts:
     ip_forward: bool = True
     nftables_flushes: bool = False
     pool_choice: int = 0
+    mem_choice: int = 0
     hostboxd: str = ""
     firewall: str = ""
     firewall_wanted: str = ""
@@ -142,6 +144,7 @@ def probe(
         runtime=str(config.get("runtime", "")),
         dedicated=isinstance(pool := config.get("pool"), dict)
         and pool.get("dedicated") is True,
+        mem_choice=chosen_mem(config),
         data_empty=_empty(root / DATA.lstrip("/")),
         guest_uids=configured(config) if config.get("runtime") else None,
         swap_total_mib=(swap := _mib(meminfo, "SwapTotal") or 0),
@@ -216,6 +219,13 @@ def _config(text: str) -> dict:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return {}
+
+
+def chosen_mem(config: dict) -> int:
+    """The figure `--pool-mem-mib` gave, which the installer records as `mem_mib`."""
+    pool = config.get("pool")
+    mib = pool.get("mem_mib") if isinstance(pool, dict) else 0
+    return mib if isinstance(mib, int) and not isinstance(mib, bool) else 0
 
 
 def in_apple_vm(root: Path = Path("/")) -> bool:

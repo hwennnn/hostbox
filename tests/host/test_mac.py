@@ -78,6 +78,17 @@ def test_the_first_provision_moves_limas_subordinate_row_above_the_guest_uids():
     assert "user='{{.User}}'" in first["script"]
 
 
+def test_the_vm_keeps_its_ssh_host_key_across_boots():
+    # Lima gives each boot a new cloud-init instance-id, for which cloud-init
+    # would otherwise make new host keys, and the owner credential pins the key.
+    keep = json.loads(template(Vm(4, 4), True))["provision"][1]
+    assert keep == {"mode": "system", "script": f"#!/bin/sh\n{mac.KEEP_KEYS}\n"}
+    assert mac.KEEP_KEYS == (
+        "printf 'ssh_deletekeys: false\\n' > "
+        "/etc/cloud/cloud.cfg.d/99-hostbox-keep-host-keys.cfg"
+    )
+
+
 class Lima:
     def __init__(self, tmp_path, *, vm=None, refuse_nested=False, broken=()):
         self.calls, self.templates, self.vm = [], [], vm
@@ -106,9 +117,6 @@ class Lima:
                     raise Failed("nested virtualization is not supported")
                 config = {key: made[key] for key in LISTED}
                 self.vm = {"name": "hostbox", "status": "Stopped", "config": config}
-            case ("limactl", "shell", "--workdir", "/", "hostbox", "sudo", "hostbox",
-                  "pair", "--host=."):  # fmt: skip
-                return "K7QX-29PD\n"
             case (*_, "hostbox", "host", "status", "--json"):
                 return json.dumps({"installId": "i-1", "runtime": self.runtime})
             case (*_, "hostbox", "host", "status"):
@@ -174,6 +182,7 @@ def test_the_host_is_made_step_by_step(tmp_path, capsys, monkeypatch):
         create,
         ("limactl", "list", "--format", "json"),
         ("limactl", "start", "--tty=false", "hostbox"),
+        (*SHELL, "sudo", "sh", "-c", mac.KEEP_KEYS),
         ("limactl", "copy", str(lima.tarball), "hostbox:/tmp/"),
         (*SHELL, "sudo", "mktemp", "-d", "/tmp/hostbox.XXXXXXXX"),
         (*SHELL, "sudo", "cp", f"/tmp/{lima.tarball.name}", kept),
@@ -183,17 +192,16 @@ def test_the_host_is_made_step_by_step(tmp_path, capsys, monkeypatch):
         ("ready",),
         (*SHELL, "sudo", "hostbox", "host", "status", "--json"),
         (*SHELL, "sudo", "hostbox", "host", "status"),
-        (*SHELL, "sudo", "hostbox", "pair", "--host=."),
     ]  # fmt: skip
     assert [made["nestedVirtualization"] for made in lima.templates] == [True]
-    assert lima.saved == [("K7QX-29PD", "i-1")]
+    assert lima.saved == [("i-1", lima)]
 
 
 def test_a_refused_nested_vm_is_asked_for_once_more_without(tmp_path):
     lima = Lima(tmp_path, refuse_nested=True)
     lima.make()
     assert [made["nestedVirtualization"] for made in lima.templates] == [True, False]
-    assert lima.saved == [("K7QX-29PD", "i-1")]
+    assert lima.saved == [("i-1", lima)]
 
 
 def test_no_limactl_or_an_old_one_fetches_the_pinned_lima_first(tmp_path, monkeypatch):
@@ -253,7 +261,7 @@ def test_a_listing_that_fills_in_each_rule_is_still_ours(tmp_path):
     vm = {"name": "hostbox", "status": "Running", "config": config}
     lima = Lima(tmp_path, vm=vm)
     lima.make()
-    assert lima.saved == [("K7QX-29PD", "i-1")]
+    assert lima.saved == [("i-1", lima)]
 
 
 def test_a_run_after_a_failed_step_finishes_the_vm_it_made(tmp_path):
@@ -263,7 +271,7 @@ def test_a_run_after_a_failed_step_finishes_the_vm_it_made(tmp_path):
     lima.broken, lima.vm["status"], lima.calls = (), "Running", []
     lima.make()
     assert not any(call[1:2] in (("create",), ("start",)) for call in lima.calls)
-    assert lima.saved == [("K7QX-29PD", "i-1")]
+    assert lima.saved == [("i-1", lima)]
 
 
 def test_each_step_says_which_step_failed(tmp_path):
@@ -278,7 +286,6 @@ def test_each_step_says_which_step_failed(tmp_path):
         (*SHELL, "sudo", f"{WORK}/uv", "venv"): "making the venv",
         (*SHELL, "sudo", f"{WORK}/uv", "pip"): "installing the wheels",
         (*SHELL, "sudo", "hostbox", "host"): "reading the install",
-        (*SHELL, "sudo", "hostbox", "pair", "--host=."): "pairing",
     }
     for argv, name in steps.items():
         with pytest.raises(Failed, match=name):
@@ -299,6 +306,8 @@ def test_a_running_vm_holds_the_port_itself_and_takes_the_owners_flags(tmp_path)
     lima.listener = "limactl (pid 99)"
     lima.make(flags=("--require-vm", "--runtime", "firecracker"))
     assert ("taken",) not in lima.calls
+    # One made before the template kept its host key keeps it from now on.
+    assert lima.calls[2] == (*SHELL, "sudo", "sh", "-c", mac.KEEP_KEYS)
     install = next(call for call in lima.calls if "--sha256" in call)
     assert install[-3:] == ("--require-vm", "--runtime", "firecracker")
 

@@ -10,7 +10,14 @@
 #   doctor: hostbox doctor --isolation, as the owner runs it, against the install.
 #   booted: hostboxd is running, and the pool is mounted as the installer mounts it.
 #   restart: an allowlist machine keeps its egress across a restart of hostboxd, the
-#     host sees the proxy, and the machine is deleted within a minute.
+#     host sees the proxy namespace on Firecracker, and on Docker the guest, asked
+#     from outside hostbox throughout, never misses an answer. The machine is deleted
+#     within a minute, and on a failure too.
+#   proxy-restart [BOUND]: on Docker, the engine restarts the proxy three times under an
+#     allowlist machine, which asks an allowed and a refused host from outside hostbox
+#     throughout. Each time an answer from the allowed host completes within BOUND
+#     seconds of the proxy's start, 3 by default, and the refused host is never tunnelled
+#     to or answered.
 #   purge: removes hostbox with --purge, and checks that nothing is left.
 set -eu
 runtime=${HOSTBOX_ISOLATION_RUNTIME:-firecracker}
@@ -32,7 +39,7 @@ install)
     vm=()
     [ "$runtime" = docker ] || vm=(HOSTBOX_KERNEL="$HOSTBOX_KERNEL" HOSTBOX_AGENT="$HOSTBOX_AGENT")
     # shellcheck disable=SC2024
-    sudo env PATH="$PATH" HOME=/root "${vm[@]}" scripts/release.sh >out/release.log 2>&1 ||
+    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1 ||
         fail "the release failed: $(tail -n 5 out/release.log)"
     # A Lima VM on a Mac is a guest of Apple's hypervisor, where the installer picks Docker.
     sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz --runtime "$runtime" --yes
@@ -102,30 +109,125 @@ booted)
     ;;
 restart)
     name=restart-$$
-    reach='curl -sS -o /dev/null -w %{http_code} https://pypi.org/simple/'
+    reach='curl -sS --max-time 10 -o /dev/null -w %{http_code} https://pypi.org/simple/'
+    made=$name probes=$(mktemp -d)
+    left() {
+        [ ! -e "$probes/pid" ] || kill "$(cat "$probes/pid")" 2>/dev/null || true
+        rm -rf "$probes"
+        [ -z "$made" ] || sudo hostbox rm --yes "$made" >/dev/null 2>&1 ||
+            echo "installed-isolation: $made may be left: sudo hostbox rm --yes $made" >&2
+    }
+    trap left EXIT
     sudo hostbox create --name "$name" --egress allowlist --allow pypi.org >/dev/null
     [ "$(sudo hostbox exec "$name" "$reach")" = 200 ] || fail "$name reached nothing"
+    if [ "$runtime" = docker ]; then
+        # The engine runs the guest and the proxy whether or not hostboxd is up, so the
+        # guest is asked from outside hostbox, every moment from before the restart to
+        # 20 s after it, and any answer but 200 is a gap.
+        id=$(sudo hostbox get "$name" --json | sed -n 's/^  "id": "\(.*\)",$/\1/p')
+        guest=$(sudo docker ps -q --filter "label=hostbox.machine=$id")
+        [ -n "$guest" ] || fail "the engine runs no container for $name ($id)"
+        proxy=$(sudo docker ps -q --filter name=hostbox-egress-)
+        [ "$(printf '%s\n' "$proxy" | grep -c .)" = 1 ] || fail "not one proxy runs: $proxy"
+        was=$(sudo docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$proxy")
+        while :; do
+            sudo docker exec "$guest" sh -c "$reach" || true
+            echo
+            sleep 0.2
+        done >"$probes/said" 2>&1 &
+        echo $! >"$probes/pid"
+        for _ in $(seq 60); do [ "$(grep -cx 200 "$probes/said")" -lt 3 ] || break; sleep 1; done
+        [ "$(grep -cx 200 "$probes/said")" -ge 3 ] || fail "$name reached nothing from outside hostbox"
+    fi
     since=$(date '+%Y-%m-%d %H:%M:%S')
     sudo systemctl restart hostboxd
     for _ in $(seq 60); do sudo hostbox ls >/dev/null 2>&1 && break; sleep 1; done
     [ "$(sudo hostbox exec "$name" "$reach")" = 200 ] || fail "$name lost its egress"
-    if [ "$runtime" = docker ]; then
-        sudo docker ps --filter name=hostbox-egress- | grep -q hostbox-egress- ||
-            fail "the proxy container is not running"
-    else
+    [ "$runtime" = docker ] ||
         sudo ip netns list | grep -q '^hostbox-egress-' || fail "the host sees no proxy namespace"
-    fi
     sleep 20
     ! sudo journalctl -u hostboxd --since "$since" | grep -i 'namespace\|cannot list' ||
         fail "hostboxd logged the lines above after the restart"
+    kept="kept its egress"
+    if [ "$runtime" = docker ]; then
+        kill "$(cat "$probes/pid")" && rm "$probes/pid"
+        asked=$(grep -c . "$probes/said")
+        ! grep -vx 200 "$probes/said" ||
+            fail "$name lost its egress while hostboxd restarted: the lines above, of $asked asks"
+        now=$(sudo docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$proxy" 2>/dev/null) || true
+        if [ "$now" = "$was" ]; then
+            kept="$kept through the same proxy"
+        else
+            kept="$kept through a proxy replaced from $was to ${now:-none}"
+        fi
+        kept="$kept, 200 to all $asked asks from outside hostbox"
+    fi
     begun=$(date +%s)
     sudo timeout 60 hostbox rm --yes "$name" >/dev/null || fail "$name did not go within 60 s"
-    while sudo hostbox ls | grep -q "$name" || sudo ip netns list | grep -q '^hostbox-'; do
+    held() {
+        # A listing that fails proves nothing went, so it counts as still held.
+        local found
+        if [ "$runtime" = docker ]; then
+            found=$(sudo docker ps -aq --filter "label=hostbox.machine=$id" &&
+                sudo docker network ls -q --filter "label=hostbox.machine=$id") || return 0
+            [ -n "$found" ]
+        else
+            found=$(sudo ip netns list) || return 0
+            printf '%s\n' "$found" | grep -q '^hostbox-'
+        fi
+    }
+    while sudo hostbox ls | grep -q "$name" || held; do
         [ $(($(date +%s) - begun)) -lt 60 ] || fail "$name is still there after 60 s"
         sleep 1
     done
     [ $(($(date +%s) - begun)) -le 60 ] || fail "$name took more than 60 s to go"
-    echo "restarted: $name kept its egress, and it and its namespaces went in $(($(date +%s) - begun)) s"
+    made=
+    echo "restarted: $name $kept, and it and what the engine held for it went in $(($(date +%s) - begun)) s"
+    ;;
+proxy-restart)
+    [ "$runtime" = docker ] || fail "proxy-restart is a step on Docker"
+    bound=${2:-3} name=proxy-$$ probes=$(mktemp -d)
+    made=$name
+    gone() {
+        [ ! -e "$probes/pid" ] || kill "$(cat "$probes/pid")" 2>/dev/null || true
+        rm -rf "$probes"
+        [ -z "$made" ] || sudo hostbox rm --yes "$made" >/dev/null 2>&1 ||
+            echo "installed-isolation: $made may be left: sudo hostbox rm --yes $made" >&2
+    }
+    trap gone EXIT
+    sudo hostbox create --name "$name" --egress allowlist --allow pypi.org >/dev/null
+    id=$(sudo hostbox get "$name" --json | sed -n 's/^  "id": "\(.*\)",$/\1/p')
+    guest=$(sudo docker ps -q --filter "label=hostbox.machine=$id")
+    proxy=$(sudo docker ps -q --filter name=hostbox-egress-)
+    [ -n "$guest" ] && [ "$(printf '%s\n' "$proxy" | grep -c .)" = 1 ] ||
+        fail "not one guest ($guest) and one proxy ($proxy) run"
+    # shellcheck disable=SC2016
+    asks='ask() { curl -s --max-time 5 -o /dev/null -w "%{http_code}/%{http_connect}" "https://$1/"; }
+while :; do a=$(ask pypi.org/simple); t=$(date +%s.%N); echo "$t $a $(ask example.com)"; done'
+    # shellcheck disable=SC2024
+    sudo docker exec "$guest" sh -c "$asks" >"$probes/said" 2>&1 &
+    echo $! >"$probes/pid"
+    for _ in $(seq 60); do grep -q ' 200/' "$probes/said" && break; sleep 1; done
+    grep -q ' 200/' "$probes/said" || fail "$name reached nothing: $(tail -n 3 "$probes/said")"
+    for run in 1 2 3; do
+        sudo docker restart -t 0 "$proxy" >/dev/null
+        started=$(date -d "$(sudo docker inspect -f '{{.State.StartedAt}}' "$proxy")" +%s.%N)
+        for _ in $(seq 60); do
+            awk -v t="$started" '$1 > t && $2 ~ /^200/' "$probes/said" | grep -q . && break
+            sleep 1
+        done
+        awk -v t="$started" -v run="$run" -v bound="$bound" '
+            $1 > t && $2 ~ /^200/ { took = $1 - t; exit }
+            END { if (took == "") { print "run " run ": nothing answered in 60 s"; exit 1 }
+                  printf "run %s: allowed again %.2f s after the proxy started\n", run, took
+                  exit took > bound }' "$probes/said" || status=1
+        sleep 3
+    done
+    kill "$(cat "$probes/pid")" && rm "$probes/pid"
+    echo "asked: $(grep -c . "$probes/said") times; answers: $(cut -d' ' -f2- "$probes/said" |
+        sort | uniq -c | tr -s ' \n' ' ')"
+    ! awk '$3 ~ /^200|\/200$/' "$probes/said" | grep . || fail "a refused host answered, above"
+    [ -z "${status:-}" ] || fail "an allowed host stayed refused past $bound s"
     ;;
 purge)
     sudo hostbox host uninstall --purge --confirm "$(hostname)"
@@ -139,6 +241,6 @@ purge)
     echo "purged: no hostbox path, loop device, or Firecracker process is left"
     ;;
 *)
-    fail "say a step: install, suite, doctor, booted, restart, or purge"
+    fail "say a step: install, suite, doctor, booted, restart, proxy-restart, or purge"
     ;;
 esac

@@ -4,6 +4,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from argparse import Namespace
 from collections import namedtuple
 from contextlib import suppress
 from functools import partial
@@ -14,8 +15,9 @@ from time import monotonic
 from hostbox.cli import connect, keep, service
 from hostbox.cli.commands import show
 from hostbox.cli.host import STOPPED, URL, asked, wait_for_hostboxd
+from hostbox.client import keychain
 from hostbox.client.client import HostboxError
-from hostbox.client.hosts import choosing, client_at, default, load, mark, save, saved
+from hostbox.client.hosts import choosing, client_at, default, load, mark, saved
 from hostbox.dirs import dirs
 from hostbox.host import mac, opt
 from hostbox.host.box import Failed, strict
@@ -37,7 +39,7 @@ LOOK = (
     f"look at limactl shell {mac.NAME} sudo journalctl -u hostboxd, and at "
     f"~/.lima/{mac.NAME}/ha.stderr.log for the port forward"
 )
-PASSED = ("force", "adopt", "resize", "require_vm")
+PASSED = ("force", "adopt", "resize", "require_vm", "yes")
 KEPT = (
     f"The virtual machine {mac.NAME} is stopped and keeps every machine: hostbox up "
     f"starts it, and hostbox host uninstall --purge deletes it."
@@ -88,19 +90,25 @@ def still_paired(install_id: str, url: str) -> bool:
 
 
 def saver(url: str = URL) -> mac.Saver:
-    def saved(code: str, install_id: str) -> None:
-        if still_paired(install_id, url):
+    """The person who ran the install owns this Mac and root in its virtual
+    machine, so the install pairs them as the owner, as connect local does."""
+
+    def saved(install_id: str, run: mac.Run) -> None:
+        local = connect.saved_or_none("local") or {}
+        mine = (local.get("install_id"), local.get("lima")) == (install_id, mac.NAME)
+        agent = local["token"] if still_paired(install_id, url) else None
+        if agent and connect.live_owner(local):
             return
+        args = Namespace(target="local", name="local", machine=None, quiet=True)
+        found = (local if mine else {}) | {"address": url, "lima": mac.NAME}
+
+        def root(*words: str) -> tuple[int, str, str]:
+            return 0, mac.step("pairing", run, (*mac.SHELL, *words)), ""
+
         try:
-            with client_at(url) as there:
-                answer = connect.paired(there, code, None)
+            connect.paired_mac(args, found, root, agent)
         except HostboxError as why:
             raise Failed(f"{why}; is another hostboxd at {url}?") from why
-        if answer["installId"] != install_id:
-            raise Failed(f"another hostboxd answers at {url}; stop it")
-        with choosing():
-            save("local", url, answer["token"], install_id, lima=mac.NAME)
-            mark("local")
 
     return saved
 
@@ -112,7 +120,10 @@ def flags(args) -> tuple[str, ...]:
         # Refused here, before a virtual machine exists to refuse it in.
         said = f"a pool of {args.pool_gib} GiB is under the {least} GiB one default"
         raise Refused(f"{said} machine needs: give --pool-gib a larger size")
-    return (*named, *(("--runtime", args.runtime) if args.runtime else ()), *sized)
+    dirty = {True: ("--dirty-limits",), False: ("--no-dirty-limits",)}
+    runtime = ("--runtime", args.runtime) if args.runtime else ()
+    mem = ("--pool-mem-mib", str(args.pool_mem_mib)) if args.pool_mem_mib else ()
+    return (*named, *runtime, *sized, *dirty.get(args.dirty_limits, ()), *mem)
 
 
 def release(source: Path, private: Path, given: str | None) -> tuple[Path, str]:
@@ -152,7 +163,8 @@ def install(
         print(line)
     for line in mac.STEPS.table():
         print(line)
-    print(f"Saved this host as local, at {URL}, in {monotonic() - started:.0f} s.")
+    took = f"{monotonic() - started:.0f} s"
+    print(f"Saved this host as local, at {URL}, with its owner credential, in {took}.")
     print(THEN)
     keep.plist().exists() or print(AT_LOGIN)
     return 0
@@ -266,7 +278,9 @@ def uninstall(_: None, args, *, run=strict) -> int:
 def forget() -> None:
     with choosing():
         for name in saved():
-            if load(name).get("lima") == mac.NAME:
+            if (found := load(name)).get("lima") == mac.NAME:
+                for place in connect.credentials(found):
+                    keychain.forget(place)
                 (Path.home() / ".hostbox/hosts" / f"{name}.toml").unlink()
         if default() is None:
             (Path.home() / ".hostbox/hosts/.default").unlink(missing_ok=True)

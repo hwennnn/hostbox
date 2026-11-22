@@ -51,6 +51,8 @@ def at_work(state, tx, m, ends, now) -> dict[str, object]:
     kept = [
         s for s in state.sampler.samples.get(m.id, ()) if s.run == m.run_started_at
     ][-2:] if running else []  # fmt: skip
+    control = state.controls.get(m.id)
+    asks = control and control.instance_id == m.instance_id and control.asked
     cpu = None
     if len(kept) == 2:
         spent = kept[1].stats.cpu_seconds - kept[0].stats.cpu_seconds
@@ -63,6 +65,7 @@ def at_work(state, tx, m, ends, now) -> dict[str, object]:
         "memMiB": kept[-1].stats.mem_bytes // 2**20 if kept else None, "cpu": cpu,
         "idleSince": quiet if quiet and quiet <= now else None,
         "stopsAt": run_ends_at(m, now, signals), "by": maker.name if maker else "owner",
+        "asks": asks or None,
     }  # fmt: skip
 
 
@@ -73,7 +76,7 @@ async def dashboard(request: Request) -> Response:
         host["mcp"] = {"url": f"http://{state.loopback[0]}/mcp", "reach": "local"}
     if not request.state.signed_in:
         return HTMLResponse(page.signin(host["hostname"]), headers=KEPT_IN)
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         tokens = listed(tx, now)
         listing = tx.live_machines()
         ends = tx.lease_ends()
@@ -88,7 +91,7 @@ async def screen_page(request: Request, id: str) -> Response:
     state = request.app.state
     if not request.state.signed_in:
         return HTMLResponse(page.signin(wire.host(state)["hostname"]), headers=KEPT_IN)
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         machine = tx.machine_by_ref(id)
     if machine is None:
         raise ApiError(Http.NOT_FOUND, f"no machine {id!r}")

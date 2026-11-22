@@ -17,12 +17,22 @@ with open(os.environ["FAKE_SSH_LOG"], "a") as log:
     stdin = os.fstat(0).st_rdev == os.stat(os.devnull).st_rdev
     drained = stat.S_ISREG(os.fstat(2).st_mode)
     said = {"argv": argv, "pid": os.getpid(), "quiet": stdin, "drained": drained}
+    known = [x.partition("=")[2] for x in argv if x.startswith("UserKnownHostsFile=")]
+    if known:
+        with open(known[0]) as pinned:
+            said["known"] = pinned.read()
     print(json.dumps(said), file=log)
 if "FAKE_SSH_LEAVES" in os.environ:
     sys.exit(0)
 gone = os.environ.get("FAKE_SSH_GONE")
 if gone and gone in argv:
     os.environ["FAKE_SSH_REFUSES"] = f"ssh: connect to host {gone}: No route to host"
+# Like ssh given a known_hosts and StrictHostKeyChecking=yes: the key that answers
+# a Mac's virtual machine, its own unless another holds the port, must be the pin.
+if "known" in said and "StrictHostKeyChecking=yes" in argv:
+    shown = os.environ.get("FAKE_SSH_HOST_KEY") or os.environ["FAKE_LIMA_KEY"]
+    if said["known"].split(" ", 1)[1].strip() != shown:
+        os.environ["FAKE_SSH_REFUSES"] = "Host key verification failed."
 if refusal := os.environ.get("FAKE_SSH_REFUSES"):
     sys.exit(print(refusal, file=sys.stderr) or 255)
 if "-N" not in argv:

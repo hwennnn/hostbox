@@ -8,7 +8,7 @@ import secrets
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 
 from fastapi import Request
@@ -156,12 +156,22 @@ def require_json(request: Request) -> None:
 def resolve(request: Request, value: str) -> t.Token:
     digest = hashlib.sha256(value.encode()).hexdigest()
     now = datetime.now(UTC)
-    with request.app.state.store.transaction() as tx:
+    with request.app.state.store.read() as tx:
         token = tx.token_by_hash(digest)
         if token is None or not tx.token_live(token.id, now):
             raise ApiError(Http.INVALID_KEY, ENDED)
-        tx.token_used(token.id, now)
+    if token.last_used is None or token.last_used <= now - timedelta(minutes=1):
+        request.state.used = token.id, now
     return token
+
+
+def note_use(request: Request) -> None:
+    """When an agent token was last used, noted at most once a minute. No answer
+    reports it, so no answer waits for its commit or its sync."""
+    if used := getattr(request.state, "used", None):
+        store = request.app.state.store
+        with store.unpromised():
+            store.later(lambda tx: tx.token_used(*used))
 
 
 def refuse_by_route(request: Request, token: t.Token) -> None:
@@ -193,22 +203,33 @@ def refuse_an_ended_caller(tx) -> None:
 def refuse_an_ended_answer(request: Request) -> None:
     """What a request learned goes nowhere once its token has ended."""
     if caller_id():
-        with request.app.state.store.transaction() as tx:
+        with request.app.state.store.read() as tx:
             refuse_an_ended_caller(tx)
 
 
 @contextmanager
 def acting(opened):
-    """Every write a request makes opens here, on store.transaction() or
-    store.records(). A token that ended since it was admitted commits nothing."""
+    """Every exec record a request writes, and every read before a write outside
+    the store, opens here. A token that ended since it was admitted acts on nothing."""
     with opened as tx:
         refuse_an_ended_caller(tx)
         yield tx
 
 
+async def acted(store, step, then=None, *, records: bool = False):
+    """Every durable write a request makes runs here, off the event loop. A token
+    that ended since it was admitted commits nothing."""
+
+    def checked(tx):
+        refuse_an_ended_caller(tx)
+        return step(tx)
+
+    return await store.write(checked, then, records=records)
+
+
 def refuse_to_act(store) -> None:
     """For a write outside the store. Do not await before making it."""
-    with acting(store.transaction()):
+    with acting(store.read()):
         pass
 
 
@@ -217,7 +238,7 @@ async def token_ended(store, id: t.TokenId | None) -> None:
     if id is None:
         await asyncio.Event().wait()
     while True:
-        with store.transaction() as tx:
+        with store.read() as tx:
             if not tx.token_live(id, datetime.now(UTC)):
                 return
         await asyncio.sleep(TOKEN_POLL_SECONDS)

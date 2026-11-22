@@ -40,7 +40,7 @@ per-file-ignores = { "sdk/python/src/hostbox_sdk/errors.py" = ["E701"] }
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
 testpaths = ["tests", "sdk/python/tests", "sdk/typescript/tests"]
-pythonpath = ["tests/api", "tests/cli", "tests/conformance", "tests/crash", "tests/isolation", "tests/journey", "tests/mcp", "tests/store"]
+pythonpath = ["tests/api", "tests/cli", "tests/conformance", "tests/crash", "tests/isolation", "tests/journey", "tests/mcp", "tests/store", "tests/web"]
 markers = [
     "docker: needs a Docker engine; runs in the CI job docker and in make test-docker",
     "isolation: needs a Linux host with root and an engine; runs in the CI job isolation",

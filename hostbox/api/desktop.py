@@ -1,44 +1,125 @@
+import asyncio
 import logging
 import re
-from datetime import UTC, datetime
+from typing import Annotated, Literal
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import Field
 
 from hostbox.api import wire
-from hostbox.api.auth import RULES, WIDE, refuse_to_act
+from hostbox.api.auth import CALLER, RULES, SESSION_KEY, WIDE, refuse_to_act
 from hostbox.api.errors import ApiError
 from hostbox.api.files import running, seated
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
-from hostbox.runtime.base import ExecSpec, RuntimeUnavailable
+from hostbox.runtime.base import END_INPUT, INPUT, SHELL, ExecSpec, RuntimeUnavailable
 
 SECONDS = 30
 OUTPUT_CAP = 64 * 2**20
 PNG = b"\x89PNG\r\n\x1a\n"
 LOST = "the runtime stopped answering; call again to see the desktop as it is"
 TAKEN = "display :0 or a desktop folder is another user's; stop and start the machine"
+OFF = "the desktop is not running; start it first"
+UNSURE = ("the agent's input may still be running in the machine, so it stays blind "
+          "and yours waits: take over again, or hand back")
+DISPLAY = {"DISPLAY": ":0", "XAUTHORITY": "/data/desktop/Xauthority"}
+BUTTONS = {"left": "1", "middle": "2", "right": "3"}
+WHEEL = {"up": "4", "down": "5", "left": "6", "right": "7"}
 RULES.update(dict.fromkeys((
     "POST /v1/machines/{id}/desktop", "GET /v1/machines/{id}/desktop/screenshot",
+    "POST /v1/machines/{id}/desktop/actions",
 ), WIDE))
 
 
-async def script(state, machine: t.Machine, *args: str) -> tuple[int | None, bytes]:
+class Action(wire.Body):
+    type: Literal["click", "move", "drag", "scroll", "type", "key", "open"]
+    x: int | None = Field(None, ge=0, le=3839)
+    y: int | None = Field(None, ge=0, le=2159)
+    button: Literal["left", "middle", "right"] = "left"
+    double: bool = False
+    direction: Literal["up", "down", "left", "right"] | None = None
+    amount: int = Field(1, ge=1, le=50)
+    text: str | None = Field(None, min_length=1, max_length=2000)
+    keys: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{1,32}$")]] | None = Field(
+        None, min_length=1, max_length=8)
+    path: list[list[int]] | None = None
+    url: str | None = None
+
+
+def xdotool(body: Action) -> list[str]:
+    """The agent's action as xdotool's arguments, run with no shell."""
+    for name in {"click": "xy", "move": "xy", "scroll": ["direction"], "type": ["text"],
+                 "key": ["keys"]}.get(body.type, ()):  # fmt: skip
+        if getattr(body, name) is None:
+            raise ApiError(Http.BAD_REQUEST, f"{name}: a {body.type} action needs it")
+    at = ["mousemove", str(body.x), str(body.y)]
+    match body.type:
+        case "move":
+            return ["xdotool", *at]
+        case "click":
+            times = "2" if body.double else "1"
+            return ["xdotool", *at, "click", "--repeat", times, BUTTONS[body.button]]
+        case "scroll":
+            wheel = WHEEL[body.direction]
+            return ["xdotool", "click", "--repeat", str(body.amount), wheel]
+        case "type":
+            return ["xdotool", "type", "--delay", "12", "--", body.text]
+        case "key":
+            return ["xdotool", "key", "--", "+".join(body.keys)]
+    said = f"type: {body.type} is not served yet; use click, move, scroll, type, or key"
+    raise ApiError(Http.FEATURE_DISABLED, said)
+
+
+def held(control) -> ApiError:
+    since, asked = wire.stamp(control.since), control.asked
+    why = f" after your request_human ({asked['reason']})" if asked else ""
+    said = (f"a person took the controls{why} at {since}; the screen is theirs until "
+            "they hand back or close their viewer for 30 seconds")  # fmt: skip
+    return ApiError(Http.CONTROL_HELD, said, True, retry_after=5,
+                    controller=control.controller, since=since)  # fmt: skip
+
+
+def unheld(state, machine: t.Machine):
+    control = state.controls.of(machine.id, machine.instance_id)
+    if control.controller != "agent":
+        raise held(control)
+    return control
+
+
+async def script(state, machine, *args: str, control=None) -> tuple[int | None, bytes]:
     """The template's hostbox-desktop, run as desktop. No API caller can ask the
     runtime for that user, so these few commands are the only way to the screen."""
-    spec = ExecSpec(["hostbox-desktop", *args], "/", {}, None, "desktop", SECONDS)
-    out = bytearray()
+    argv = args if args[0] == "xdotool" else ("hostbox-desktop", *args)
+    env = DISPLAY if args[0] == "xdotool" else {}
+    spec = ExecSpec([*argv], "/", env, None, "desktop", SECONDS)
+    if control:  # A takeover handed back early still ends input: none starts under it.
+        await control.ended.wait()
+    out, epoch = bytearray(), control and control.epoch
+    control and control.idle.clear()
     try:
         refuse_to_act(state.store)
+        if control and control.epoch != epoch:
+            raise held(control)
         handle = await state.runtime.exec(machine.instance_id, spec)
+        if control:
+            control.acting = handle
+            if control.epoch != epoch:
+                await handle.kill()
         async for stream, data in handle.output():
             if stream == "stderr":
-                logging.warning("hostbox-desktop %s: %r", args[0], data[:512])
+                logging.warning("%s %s: %r", *argv[:2], data[:512])
             out += data[: OUTPUT_CAP - len(out)] if stream == "stdout" else b""
         status = await handle.wait()
     except RuntimeUnavailable as error:
         logging.warning("desktop: %s", error.reason)
         raise ApiError(Http.HOST_UNAVAILABLE, LOST, True) from error
+    finally:
+        if control:
+            control.acting = None
+            control.idle.set()
+    if control and control.epoch != epoch:
+        raise held(control)
     return status.exit_code, bytes(out)
 
 
@@ -69,10 +150,20 @@ def with_desktop(state, id: str) -> t.Machine:
 
 async def desktop(request: Request, id: str) -> Response:
     body, state = wire.Desktop.parse(await request.body()), request.app.state
-    if body.action not in ("status", "start", "stop"):
-        said = f"action: {body.action} is not served yet; use status, start, or stop"
-        raise ApiError(Http.FEATURE_DISABLED, said)
+    if body.action == "request_human" and body.reason is None:
+        raise ApiError(Http.BAD_REQUEST, "reason: say what the person should do")
+    person = request.scope.get(SESSION_KEY, "owner") if CALLER.get() is None else None
+    if body.action in ("takeover", "handback") and person is None:
+        said = f"{body.action} is a person's, from the dashboard's viewer, not a token"
+        raise ApiError(Http.PERMISSION_DENIED, said)
     machine = with_desktop(state, id)
+    if body.action not in ("status", "start", "stop"):
+        async with seated(state, machine):
+            if (size := await screen(state, machine)) is None:
+                raise ApiError(Http.DESKTOP_NOT_RUNNING, OFF)
+            control = state.controls.of(machine.id, machine.instance_id)
+            await changed(state, control, body, person, machine)
+            return JSONResponse(shown(control, size, person))
     async with seated(state, machine), state.controls.lock(machine.id):
         size = None if body.action == "stop" else await screen(state, machine)
         if body.action == "start" and size is None:
@@ -88,31 +179,83 @@ async def desktop(request: Request, id: str) -> Response:
         if size is None:
             state.controls.pop(machine.id, None)
             return JSONResponse(shown(None, (None, None)))
-        control = state.controls.of(machine.id, machine.instance_id, datetime.now(UTC))
-        return JSONResponse(shown(control, size))
+        control = state.controls.of(machine.id, machine.instance_id)
+        return JSONResponse(shown(control, size, person))
 
 
-def shown(control, size: tuple) -> dict[str, object]:
+async def ended(state, machine) -> bool:
+    """Ends every agent input still running in the guest, one no call of this
+    process knows of included, and says whether the guest confirms none is left."""
+    spec = ExecSpec([*SHELL, END_INPUT, INPUT], "/", DISPLAY, None, "desktop", 10)
+    try:
+        status = await (await state.runtime.exec(machine.instance_id, spec)).wait()
+    except RuntimeUnavailable as error:
+        logging.warning("desktop: %s", error.reason)
+        return False
+    return status.exit_code == 0 and not status.timed_out
+
+
+async def changed(state, control, body: wire.Desktop, person, machine) -> None:
+    """A takeover ends the agent's input in the guest before the person's passes."""
+    now = state.controls.clock()
+    if body.action == "takeover":
+        epoch = control.take(person, now)
+        control.ending += 1
+        control.ended.clear()
+        try:
+            if control.acting:
+                await control.acting.kill()
+            await asyncio.wait_for(control.idle.wait(), SECONDS)
+            if not await ended(state, machine):
+                raise ApiError(Http.HOST_UNAVAILABLE, UNSURE, True)
+        except (TimeoutError, RuntimeUnavailable):
+            raise ApiError(Http.HOST_UNAVAILABLE, UNSURE, True) from None
+        finally:
+            control.ending -= 1
+            if not control.ending:
+                control.ended.set()
+        control.ready(epoch)
+    elif body.action == "handback":
+        control.give(person, now)
+    else:
+        asked = body.action == "request_human"
+        control.asked = asked and {"reason": body.reason, "at": wire.stamp(now)} or None
+
+
+def shown(control, size: tuple, person: str | None = None) -> dict[str, object]:
     return {
         "running": control is not None, "width": size[0], "height": size[1],
         "controller": control.controller if control else "agent",
-        "controllerSince": wire.stamp(control and control.since), "yours": False,
-        "viewers": 0, "humanRequested": None,
+        "controllerSince": wire.stamp(control and control.since),
+        "yours": bool(control and person and control.holder == person),
+        "viewers": sum(control.viewers.values()) if control else 0,
+        "humanRequested": control.asked if control else None,
     }  # fmt: skip
 
 
 async def screenshot(request: Request, id: str) -> Response:
     state = request.app.state
     machine = with_desktop(state, id)
-    held = state.controls.get(machine.id)
-    if held and held.controller != "agent" and held.instance_id == machine.instance_id:
-        said = f"a person holds the controls since {wire.stamp(held.since)}"
-        raise ApiError(Http.CONTROL_HELD, said, True, retry_after=5,
-                       controller=held.controller, since=wire.stamp(held.since))
     async with seated(state, machine), state.controls.lock(machine.id):
-        code, png = await script(state, machine, "screenshot")
+        control = unheld(state, machine)
+        code, png = await script(state, machine, "screenshot", control=control)
         if code == 0 and png.startswith(PNG):
             return Response(png, media_type="image/png")
         if await screen(state, machine) is None:
-            raise ApiError(Http.DESKTOP_NOT_RUNNING, "the desktop is not running")
+            raise ApiError(Http.DESKTOP_NOT_RUNNING, OFF)
     raise did_not("screenshot", code)
+
+
+async def desktop_action(request: Request, id: str) -> Response:
+    """One agent input action, one at a time per desktop, refused while a person
+    holds control."""
+    state = request.app.state
+    argv = xdotool(Action.parse(await request.body()))
+    machine = with_desktop(state, id)
+    async with seated(state, machine), state.controls.lock(machine.id):
+        code, _ = await script(state, machine, *argv, control=unheld(state, machine))
+        if code != 0 and await screen(state, machine) is None:
+            raise ApiError(Http.DESKTOP_NOT_RUNNING, OFF)
+    if code != 0:
+        raise did_not(argv[1], code)
+    return JSONResponse({"ok": True})

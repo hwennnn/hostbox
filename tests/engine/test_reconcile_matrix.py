@@ -173,7 +173,7 @@ async def test_missing_disk_ends_in_error(rig, state):
 
 
 @bounded
-@pytest.mark.parametrize("state", [S.RUNNING, S.STOPPED, S.SUSPENDED])
+@pytest.mark.parametrize("state", [S.RUNNING, S.STOPPED])
 async def test_a_disk_listed_again_returns_its_machine_to_stopped(rig, state):
     await in_state(rig, state)
     disk = rig.host.disks.pop("m_1")
@@ -195,6 +195,41 @@ async def test_a_disk_listed_again_returns_its_machine_to_stopped(rig, state):
     await rig.play(T.START)
     assert rig.machine().state is S.RUNNING
     assert rig.host.disks["m_1"].files["/data/kept"] == b"mine"
+
+
+@bounded
+async def test_a_suspended_machine_whose_disk_comes_back_keeps_its_memory(rig):
+    await in_state(rig, S.SUSPENDED)
+    image = rig.host.images["m_1"]
+    disk = rig.host.disks.pop("m_1")
+    await rig.tick()
+    assert rig.machine().last_error_code is Why.DISK_MISSING
+    await rig.tick()
+    assert rig.host.images["m_1"] == image
+    rig.host.disks["m_1"] = disk
+    assert (await rig.tick())["repairs"] == [
+        {"machineId": "m_1", "repair": "disk_found"}
+    ]
+    machine = rig.machine()
+    assert (machine.state, machine.desired_state) == (S.SUSPENDED, Want.SUSPENDED)
+    assert machine.last_error_code is None
+    await rig.check_rules()
+    await rig.play(T.RESUME)
+    assert rig.machine().state is S.RUNNING
+    assert calls(rig, "remove_image") == []
+
+
+@bounded
+async def test_a_suspended_machine_back_without_its_image_is_stopped(rig):
+    await in_state(rig, S.SUSPENDED)
+    disk = rig.host.disks.pop("m_1")
+    await rig.tick()
+    del rig.host.images["m_1"]
+    rig.host.disks["m_1"] = disk
+    await rig.tick()
+    machine = rig.machine()
+    assert (machine.state, machine.last_error_code) == (S.STOPPED, None)
+    await rig.check_rules()
 
 
 @bounded

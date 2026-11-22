@@ -20,8 +20,9 @@ import (
 
 const (
 	frameExec, frameStdin, frameKill, frameOpenStream, frameStats = 1, 2, 3, 4, 5
-	frameClock, frameStdout, frameStderr, frameExit               = 6, 16, 17, 18
-	frameStreamOpen, frameStatsResult, frameClockSet              = 19, 20, 21
+	frameClock, frameReseed, frameStdout, frameStderr, frameExit  = 6, 7, 16, 17, 18
+	frameStreamOpen, frameStatsResult, frameClockSet, frameSeeded = 19, 20, 21, 22
+	seedBytes                                                     = 64
 	maxPayload, stdinFrames                                       = 1 << 20, 4096
 	hostCID, localCID, loopbackFlag                               = 2, 1, "--test-accept-vsock-loopback"
 	msNosuid, msNodev, msNoexec                                   = 2, 4, 8
@@ -329,6 +330,36 @@ func setClock(now syscall.Timeval) []byte {
 	return binary.BigEndian.AppendUint64(nil, uint64(time.Now().UnixNano()))
 }
 
+// kernelRandom is the guest kernel's random pool, given a struct rand_pool_info.
+type kernelRandom interface {
+	addEntropy(info []byte) error
+	reseed() error
+}
+
+// poolInfo is struct rand_pool_info: the bits credited, the size in bytes, the bytes.
+func poolInfo(seed []byte) []byte {
+	info := binary.NativeEndian.AppendUint32(nil, uint32(len(seed)*8))
+	info = binary.NativeEndian.AppendUint32(info, uint32(len(seed)))
+	return append(info, seed...)
+}
+
+// reseedWith answers nothing once the kernel has the seed and has reseeded, and the
+// errno of the first step it refused.
+func reseedWith(pool kernelRandom, seed []byte) []byte {
+	err := pool.addEntropy(poolInfo(seed))
+	if err == nil {
+		err = pool.reseed()
+	}
+	if err == nil {
+		return nil
+	}
+	errno := syscall.ENOSYS
+	if errors.As(err, &errno) && (errno == 0 || errno > 255) {
+		errno = syscall.ENOSYS
+	}
+	return []byte{byte(errno)}
+}
+
 func serve(conn io.ReadWriteCloser) {
 	defer conn.Close()
 	kind, payload, err := readFrame(conn)
@@ -340,6 +371,10 @@ func serve(conn io.ReadWriteCloser) {
 	case kind == frameClock:
 		if now, ok := clockValue(payload); ok {
 			stream{&sync.Mutex{}, conn, frameClockSet}.Write(setClock(now))
+		}
+	case kind == frameReseed:
+		if len(payload) == seedBytes {
+			stream{&sync.Mutex{}, conn, frameSeeded}.Write(reseedWith(guestRandom{}, payload))
 		}
 	case json.Unmarshal(payload, &req) != nil:
 	case kind == frameExec:

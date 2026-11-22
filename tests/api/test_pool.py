@@ -135,7 +135,7 @@ def test_event_stream_resumes_from_last_id(hostbox):
 
 
 def test_event_stream_without_an_id_starts_at_now(hostbox):
-    made(hostbox, "a")
+    hostbox.settle(hostbox.create({"name": "a"} | STOPPED))  # Its events are all in.
     with stream(hostbox) as response:
         lines = response.iter_lines()
         head = int(next(lines).removeprefix("id: "))

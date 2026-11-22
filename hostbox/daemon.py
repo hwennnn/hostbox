@@ -44,7 +44,9 @@ HOSTBOX_UP_WALL = SharedKernel(
 FAKE_TEMPLATE = t.Template(
     id="base", version="fake", digest="sha256:fake", desktop=False, min_mem_mib=256
 )
-FAKE_DESKTOP = replace(FAKE_TEMPLATE, id="desktop", desktop=True, min_mem_mib=2048)
+FAKE_DESKTOP = replace(
+    FAKE_TEMPLATE, id="desktop", desktop=True, min_mem_mib=2048, vcpus=2
+)
 NOT_YET = 1
 
 
@@ -113,17 +115,22 @@ def machines(count: int) -> str:
 
 def made_by(kind: str, data: Path, how: str) -> None:
     """Refuses a runtime that cannot have made the stored machines, before its
-    reconciler reads every disk as gone. Firecracker's disk folder is the record."""
+    reconciler reads every disk as gone: the database's record, then Firecracker's
+    disk folder, which a database made before the record also has."""
     with closing(Store(data / "hostbox.sqlite3")) as store, store.transaction() as tx:
         rows = tx.machines_at_work()
         live = {m.id for m in rows if m.state is not t.MachineState.DELETED}
-        disks = disks_of(data, store.meta.install_id)
+        disks, made = disks_of(data, store.meta.install_id), store.meta.runtime
     kept = live & {path.stem for path in disks.glob("*.ext4")}
-    if kind == "firecracker" and live and not disks.is_dir():
+    if live and made not in (None, kind):
+        said, other = f"{made} made the {machines(len(live))} in this database;", made
+    elif kind == "firecracker" and live and made is None and not disks.is_dir():
+        # Once the database names Firecracker, a lost folder is disks to mark missing.
         said, other = (
-            f"the database has {machines(len(live))}, and {disks}, where Firecracker "
-            "keeps their disks, does not exist; put that folder back, or if Docker "
-            "made them", "docker",
+            f"the database has {machines(len(live))}, names no runtime, and {disks}, "
+            "where Firecracker keeps their disks, does not exist; put that folder "
+            "back, or if their disks are gone run hostbox host made-by firecracker, or "
+            "if Docker made them", "docker",
         )  # fmt: skip
     elif kind != "firecracker" and kept:
         said, other = (
@@ -135,11 +142,39 @@ def made_by(kind: str, data: Path, how: str) -> None:
     raise CannotStart(f"cannot start the {kind} runtime: {said} {how.format(other)}")
 
 
+def listed_disks(runtime: Runtime, kind: str) -> set[str]:
+    try:
+        return {disk.machine_id for disk in asyncio.run(runtime.list_disks())}
+    except RuntimeUnavailable as why:
+        raise NotYet(f"cannot list the {kind} runtime: {why.reason}") from why
+
+
+def adopted(store: Store, runtime: Runtime, kind: str, how: str) -> None:
+    """Records this runtime, once made_by let it through. A database that names none
+    takes it only if it lists the disk of a live machine: an empty listing proves
+    nothing, so the owner says which runtime made them."""
+    with store.transaction() as tx:
+        live = {m.id for m in tx.live_machines()}
+    made = store.meta.runtime
+    if made == kind:
+        return
+    if made is None and live and not live & listed_disks(runtime, kind):
+        other = "firecracker" if kind == "docker" else "docker"
+        said = (
+            f"cannot start the {kind} runtime: the database has {machines(len(live))}"
+            f", names no runtime, and {kind} lists none of their disks; if {kind} made"
+            f" them and their disks are gone, run hostbox host made-by {kind}; if "
+            f"{other} made them,"
+        )
+        raise CannotStart(f"{said} {how.format(other)}")
+    store.record_runtime(kind)
+
+
 def granting(store: Store):
     """Reads a secret as the proxy takes it: hosts, header, and the header's value."""
 
     def grant(name: str) -> dict | None:
-        with store.transaction() as tx:
+        with store.read() as tx:
             found = tx.secret(name)
         if found is None:
             return None
@@ -155,7 +190,7 @@ def allowing(store: Store):
     older list. A machine with no allowlist is left out."""
 
     def allowed() -> dict[str, list[str]]:
-        with store.transaction() as tx:
+        with store.read() as tx:
             machines = tx.live_machines()
         chosen = {m.id: network(m) for m in machines}
         return {i: list(n.hosts) for i, n in chosen.items() if isinstance(n, ProxyOnly)}
@@ -278,6 +313,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         kind, config, store.meta.install_id, granting(store), allowing(store),
         installed=where.config == INSTALL.config,
     )  # fmt: skip
+    adopted(store, runtime, kind, how)
     host = host_from(config, **facts)
     try:
         app = create_app(

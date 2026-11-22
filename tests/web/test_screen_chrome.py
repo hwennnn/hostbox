@@ -3,14 +3,19 @@
 HOSTBOX_SHOTS=DIR saves what the page looked like in each state, in the dark
 and the light theme."""
 
+import asyncio
 import base64
 import json
 import os
+import socket
+from datetime import timedelta
 from pathlib import Path
 
-from test_pool_script import chrome, page, pytestmark, until  # noqa: F401
+from test_pool_script import chrome, page, pytestmark, signed_in, until  # noqa: F401
 
-from hostbox.runtime.fake import PAINTED
+from hostbox.desktop import control
+from hostbox.runtime.base import INPUT
+from hostbox.runtime.fake import HEARD, PAINTED, _finished
 
 SAID = "document.getElementById('said').textContent"
 WHY = "document.getElementById('why')"
@@ -22,6 +27,21 @@ PIXEL = f"[...{CANVAS}.getContext('2d').getImageData(9, 9, 1, 1).data]"
 STALE = "document.querySelector('.view').classList.contains('stale')"
 SEEN = f"getComputedStyle({CANVAS}).opacity"
 AGAIN = "This page connects when it starts."
+LINE = "document.getElementById('holds')"
+HOLDS = f"{LINE}.textContent"
+ROW = f"{LINE}.parentElement"
+PANEL = "getComputedStyle(document.querySelector('.line')).backgroundColor"
+TAKE = "document.getElementById('take')"
+BACK = "document.getElementById('back')"
+ASKED = "document.getElementById('asked')"
+MODE = "document.getElementById('mode').textContent"
+HELD = "document.querySelector('.view').classList.contains('held')"
+OUTLINE = (f"(s => `${{s.outlineWidth}} ${{s.outlineStyle}} ${{s.outlineColor}}`)"
+           f"(getComputedStyle({CANVAS}))")
+RECT = f"JSON.stringify({CANVAS}.getBoundingClientRect())"
+WATCHING = "You are watching; nothing you type is sent."
+NOTHING = "Nothing you type is sent."
+UNSURE = "hostbox could not confirm the agent stopped. Press Take control to try again."
 
 
 def made(tab, name: str, template: str = "big") -> str:
@@ -32,10 +52,10 @@ def made(tab, name: str, template: str = "big") -> str:
     return made["machineId"]
 
 
-def opened(tab, name: str) -> None:
+def opened(tab, name: str, key: str = "p") -> None:
     tab("Emulation.setDeviceMetricsOverride", width=1280, height=832,
         deviceScaleFactor=1, mobile=False)  # fmt: skip
-    code = tab.owner.post("/v1/admin/pair", headers={"Idempotency-Key": "p"}).json()
+    code = tab.owner.post("/v1/admin/pair", headers={"Idempotency-Key": key}).json()
     tab("Page.navigate", url=f"{tab.url}/m/{name}/screen#{code['code']}")
 
 
@@ -138,3 +158,156 @@ def test_a_machine_with_no_desktop_says_so_and_every_state_has_words(page):  # n
     assert told(page, "reconnecting", "hostboxd did not answer.")[1] == (
         "hostboxd did not answer."
     )
+
+
+def test_the_pool_shows_who_asks_for_a_person_and_links_its_screen(page):  # noqa: F811
+    made(page, "base-box", "base")
+    desk = f"/v1/machines/{made(page, 'desk')}/desktop"
+    page.owner.post(desk, json={"action": "start"})
+    reason = "Sign in to the bank with your passkey, then hand back"
+    page.owner.post(desk, json={"action": "request_human", "reason": reason})
+    page("Emulation.setDeviceMetricsOverride", width=1280, height=832,
+         deviceScaleFactor=1, mobile=False)  # fmt: skip
+    signed_in(page)
+    first = "document.querySelector('#pool tbody tr')"
+    assert page.js(f"{first}.dataset.machine") == desk.split("/")[3]
+    assert reason in page.js("document.querySelector('tr.asking').textContent")
+    shot(page, "pool-asks")
+    page.click("tr.asking a")
+    page.until("location.pathname.endsWith('/screen')")
+    assert page.js("location.pathname") == f"/m/{desk.split('/')[3]}/screen"
+
+
+def since(tab) -> str:
+    return tab.js("new Date().toTimeString().slice(0, 5)")
+
+
+def typed(tab, text: str) -> bytes:
+    """Keys as Chrome sends a focused page them, and what the guest heard since."""
+    memory = next(iter(tab.runtime._host.instances.values())).memory
+    memory.tmp.pop(HEARD, None)
+    for letter in text:
+        for kind in ("keyDown", "keyUp"):
+            tab("Input.dispatchKeyEvent", type=kind, key=letter, text=letter,
+                code=f"Key{letter.upper()}")  # fmt: skip
+    tab.js("new Promise((done) => setTimeout(done, 300))")
+    return memory.tmp.get(HEARD, b"")
+
+
+def offline(tab, cut: bool) -> None:
+    """No request leaves the page, and the screen's connections end at the guest."""
+    tab("Network.enable")
+    tab("Network.emulateNetworkConditions", offline=cut, latency=0,
+        downloadThroughput=-1, uploadThroughput=-1)  # fmt: skip
+    memory = next(iter(tab.runtime._host.instances.values())).memory
+    for viewer in list(memory.viewers) if cut else ():
+        viewer.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
+
+
+def narrow(tab, name: str) -> None:
+    for width in (390, 1280):
+        tab("Emulation.setDeviceMetricsOverride", width=width, height=832,
+            deviceScaleFactor=1, mobile=False)  # fmt: skip
+        if width == 390:
+            assert tab.js(f"{SIZE}.offsetWidth") == 0
+            shot(tab, f"{name}-390")
+
+
+def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa: F811
+    desk = f"/v1/machines/{made(page, 'desk')}/desktop"
+    page.owner.post(desk, json={"action": "start", "width": 1024, "height": 768})
+    reason = "Sign in with the passkey, then hand back"
+    page.owner.post(desk, json={"action": "request_human", "reason": reason})
+    opened(page, "desk")
+    page.until(f"{SAID} === 'connected' && {ASKED}.textContent !== ''")
+    assert page.js(HOLDS) == f"The agent has control since {since(page)}. {WATCHING}"
+    assert page.js(f"{ASKED}.textContent") == f"Asks for a person: {reason}"
+    assert page.js(f"{TAKE}.textContent") == "Take control" and not page.js(HELD)
+    box = page.js(RECT)
+    shot(page, "control-agent")
+    runtime, original = page.runtime, page.runtime.exec
+
+    async def survives(instance, spec):
+        if spec.argv[-1] == INPUT:
+            await asyncio.sleep(1.5)
+            return _finished(1)
+        return await original(instance, spec)
+
+    runtime.exec = survives
+    page.click("#take")
+    page.until(f"{HOLDS}.startsWith('Taking control.')")
+    assert page.js(HOLDS) == "Taking control. Nothing you type is sent yet."
+    assert page.js(f"{TAKE}.disabled")
+    shot(page, "control-taking")
+    page.until(f"{HOLDS}.startsWith('Not in control.')")
+    assert page.js(HOLDS) == f"Not in control. Nothing you type is sent. {UNSURE}"
+    assert "may still be running" in page.js(f"{LINE}.title") and not page.js(HELD)
+    assert page.js(f"{TAKE}.textContent") == "Take control"
+    assert not page.js(f"{TAKE}.disabled") and not page.js(f"{BACK}.hidden")
+    assert typed(page, "no") == b"" and page.js(RECT) == box
+    shot(page, "control-unsure")
+    narrow(page, "control-unsure")
+    runtime.exec = original
+    page.click("#take")
+    page.until(f"{HELD} && {HOLDS}.startsWith('You have control.')")
+    assert page.js(HOLDS) == "You have control. What you type goes to this screen."
+    assert page.js(f"document.activeElement === {CANVAS}")
+    assert page.js(f"{TAKE}.textContent") == "Hand back" and page.js(f"{BACK}.hidden")
+    assert page.js(f"{TAKE}.title").startswith("The agent gets control back.")
+    assert page.js(OUTLINE) == "3px solid rgb(251, 191, 36)", "the dark theme's --amber"
+    assert page.js(f"getComputedStyle({ROW}).backgroundColor") != page.js(PANEL)
+    assert page.js(f"getComputedStyle({LINE}.firstChild).color") == "rgb(251, 191, 36)"
+    assert page.js(MODE) == "you control" and page.js(RECT) == box
+    assert page.js("document.title") == "you control · desk screen · hostbox"
+    heard = typed(page, "hi")
+    assert bytes([4, 1, 0, 0, 0, 0, 0, ord("h")]) in heard
+    assert bytes([4, 0, 0, 0, 0, 0, 0, ord("i")]) in heard
+    shot(page, "control-yours-focused")
+    narrow(page, "control-yours")
+    page.click(".line b")
+    page.until(f"{HOLDS}.startsWith('You have control, but the screen is not')")
+    assert page.js(HOLDS).endswith("not selected. Click the screen to type.")
+    assert page.js(OUTLINE) == "3px dashed rgb(251, 191, 36)"
+    assert page.js(f"getComputedStyle({ROW}).backgroundColor") == page.js(PANEL)
+    assert typed(page, "x") == b""
+    shot(page, "control-yours-not-focused")
+    page.click("#screen")
+    page.until(f"{HOLDS}.startsWith('You have control.')")
+    offline(page, True)
+    page.until(f"{HOLDS}.startsWith('You have control, but the screen is disc')")
+    assert page.js(HOLDS).endswith("Nothing you type is sent until it is back.")
+    assert page.js(MODE) == "view only" and not page.js(HELD)
+    assert page.js(f"{LINE}.getAttribute('role')") == "alert"
+    shot(page, "control-yours-disconnected")
+    offline(page, False)
+    page.until(f"{HOLDS}.startsWith('You have control.')")
+    page.owner.post(desk, json={"action": "takeover"})
+    page.until(f"{HOLDS}.startsWith('Another window took control at')")
+    assert page.js(HOLDS).endswith(". Nothing you type is sent from here. "
+                                   "Take control takes it back.")  # fmt: skip
+    assert typed(page, "x") == b"" and not page.js(HELD)
+    shot(page, "control-other")
+    page.click("#take")
+    page.until(f"{HOLDS}.startsWith('You have control.')")
+    monkeypatch.setattr(control, "LAPSE", timedelta(seconds=1))
+    offline(page, True)
+    page.until(f"{HOLDS}.startsWith('You have control, but')")
+    page.js("new Promise((done) => setTimeout(done, 1500))")
+    offline(page, False)
+    page.until(f"{HOLDS}.startsWith('This page lost the screen at')")
+    assert page.js(HOLDS).endswith(", so the agent has control again. " + NOTHING)
+    shot(page, "control-lapsed")
+    page.click("#take")
+    page.until(HELD)
+    page.click("#take")
+    page.until(f"{HOLDS}.startsWith('The agent has control since')")
+    assert page.js(f"{TAKE}.textContent") == "Take control" and not page.js(HELD)
+    assert typed(page, "z") == b""
+    status = page.owner.post(desk, json={"action": "status"}).json()
+    assert status["controller"] == "agent" and status["humanRequested"] is None
+    page.owner.post(desk, json={"action": "request_human", "reason": reason})
+    page.owner.post(desk, json={"action": "stop"})
+    page.until(f"{SAID} === 'not started' && {TAKE}.disabled")
+    assert page.js(HOLDS) == "No one has control: the screen is not running."
+    assert page.js(f"{ASKED}.hidden")
+    shot(page, "control-stopped")

@@ -13,6 +13,7 @@ from hostbox.api.auth import (
     PUBLIC,
     admit,
     admitted,
+    note_use,
     owner_token,
     refuse_an_ended_answer,
 )
@@ -33,7 +34,7 @@ from hostbox.engine.orphans import kill_orphans
 from hostbox.engine.reaper import Reaper
 from hostbox.engine.reconciler import Reconciler
 from hostbox.engine.sampler import Sampler
-from hostbox.store.store import Refused
+from hostbox.store.store import WROTE, Refused
 
 SAID = {
     Http.IDEMPOTENCY_CONFLICT: "this Idempotency-Key was used for a different request",
@@ -49,6 +50,32 @@ async def after_the_first_look(reconciler: Reconciler) -> None:
         why = reconciler.unlisted or "its first listing has not finished"
         said = f"hostboxd cannot list the runtime yet: {why}"
         raise ApiError(Http.HOST_UNAVAILABLE, said, True, retry_after=1)
+
+
+class Durable:
+    """An answer goes out only once what its request committed is on the disk. A
+    request that wrote nothing, a read or /healthz, never waits for a sync."""
+
+    def __init__(self, app, store) -> None:
+        self.app, self.store = app, store
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        mark = [0]
+
+        async def sending(message) -> None:
+            if message["type"] == "http.response.start" or not message.get(
+                "more_body"
+            ):
+                await self.store.flush(mark[0])
+            await send(message)
+
+        reset = WROTE.set(mark)
+        try:
+            await self.app(scope, receive, sending)
+        finally:
+            WROTE.reset(reset)
 
 
 def create_app(
@@ -67,7 +94,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        with store.transaction() as tx:
+        with store.read() as tx:
             orphans = tx.open_execs()
         converger.recover()
         await refresh_templates(app.state)
@@ -77,7 +104,7 @@ def create_app(
         )  # fmt: skip
         if hasattr(runtime, "hold_volumes"):  # Docker's alone
             holds = runtime.hold_templates, runtime.hold_volumes
-            tasks += tuple(keep_held(hold) for hold in holds)
+            tasks += (*(keep_held(hold) for hold in holds), runtime.keep_policy())
         if app.state.firewall:
             tasks += (app.state.firewall.run(),)
         ticking = [asyncio.create_task(task) for task in tasks]
@@ -131,9 +158,14 @@ def create_app(
                 if error.code not in FAILED:
                     raise
                 raise limits.failed(request, error) from None
+            finally:
+                note_use(request)
             if (request.method, request.url.path) not in PUBLIC:
                 await after_the_first_look(reconciler)
             response = await call_next(request)
+            # The wait for the disk comes first, so a token that ended during it
+            # still ends this answer.
+            await store.flush((WROTE.get() or [0])[0])
             refuse_an_ended_answer(request)
         except ApiError as error:
             response = error.render(id)
@@ -152,5 +184,6 @@ def create_app(
         return response
 
     app.add_middleware(Lapsing, store=store)
+    app.add_middleware(Durable, store=store)
     app.add_middleware(Release)
     return app

@@ -487,6 +487,7 @@ MICROVM = ATTACKS | {
         ATTACKS["io_flood"], title="Flood disk operations", strike=operations,
         held=lambda f: f["ops_per_second"] <= OPS_PER_SECOND * 1.1,
         harmed=lambda f: f["ops_per_second"] > OPS_PER_SECOND * 1.1,
+        unproven=lambda _: None, unshown=lambda _: None, unchecked="",
     ),
     "proc_sys": replace(ATTACKS["proc_sys"], held=proc_sys_held),
     "syscalls": replace(

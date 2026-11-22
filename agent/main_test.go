@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
+	"os"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -103,5 +106,46 @@ func TestARenewalAfterTheClockJumpsEitherWayKeepsTheLease(t *testing.T) {
 	}
 	if !watch.expired(renewed) {
 		t.Fatal("the lease outlived its checks")
+	}
+}
+
+type pool struct {
+	calls           []string
+	added           []byte
+	addErr, seedErr error
+}
+
+func (p *pool) addEntropy(info []byte) error {
+	p.calls, p.added = append(p.calls, "add"), info
+	return p.addErr
+}
+
+func (p *pool) reseed() error {
+	p.calls = append(p.calls, "reseed")
+	return p.seedErr
+}
+
+func TestTheSeedIsCreditedInFullAndThenTheKernelReseeds(t *testing.T) {
+	seed := make([]byte, seedBytes)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	kernel := &pool{}
+	if got := reseedWith(kernel, seed); got != nil || !reflect.DeepEqual(kernel.calls, []string{"add", "reseed"}) {
+		t.Fatalf("reseedWith = %v after %v", got, kernel.calls)
+	}
+	bits, size := binary.NativeEndian.Uint32(kernel.added), binary.NativeEndian.Uint32(kernel.added[4:])
+	if bits != 512 || size != 64 || !reflect.DeepEqual(kernel.added[8:], seed) {
+		t.Fatalf("rand_pool_info = %d bits, %d bytes, %x", bits, size, kernel.added[8:])
+	}
+}
+
+func TestARefusalAnswersItsErrnoAndStopsThere(t *testing.T) {
+	for want, kernel := range map[syscall.Errno]*pool{syscall.EPERM: {addErr: &os.PathError{Err: syscall.EPERM}},
+		syscall.EINVAL: {seedErr: syscall.EINVAL}, syscall.ENOSYS: {seedErr: errors.ErrUnsupported}} {
+		got, calls := reseedWith(kernel, make([]byte, seedBytes)), map[bool]int{true: 1, false: 2}[want == syscall.EPERM]
+		if !reflect.DeepEqual(got, []byte{byte(want)}) || len(kernel.calls) != calls {
+			t.Errorf("answered %v after %v, want %v", got, kernel.calls, want)
+		}
 	}
 }

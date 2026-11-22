@@ -135,7 +135,7 @@ class Patch(Settings):
 class Create(Settings):
     templateId: str = "base"
     snapshotId: str | None = None
-    vcpus: int = Field(1, ge=1)
+    vcpus: int | None = Field(None, ge=1)
     memMiB: int | None = Field(None, ge=256)
     persistentDiskGiB: int = Field(5, ge=1, le=100)
     desiredState: Literal["running", "stopped"] = "running"
@@ -302,7 +302,8 @@ def capabilities(caps: Capabilities) -> dict[str, bool]:
 def template(x: t.Template) -> dict[str, object]:
     return {
         "id": x.id, "version": x.version, "digest": x.digest, "desktop": x.desktop,
-        "minMemMiB": x.min_mem_mib, "egressHosts": list(x.egress_hosts),
+        "minMemMiB": x.min_mem_mib, "vcpus": x.vcpus,
+        "egressHosts": list(x.egress_hosts),
         "built": True,
     }  # fmt: skip
 

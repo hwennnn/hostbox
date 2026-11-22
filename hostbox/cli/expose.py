@@ -7,8 +7,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+from hostbox import durable
 from hostbox.cli.commands import show
 from hostbox.dirs import dirs
+from hostbox.host.box import temporary
 from hostbox.host.probe import PORT
 
 TAILSCALE_SECONDS = 30
@@ -78,26 +80,32 @@ def allowing(text: str, name: str) -> str:
 
 
 def prepared(path: Path, edited: str) -> Path:
+    """On disk before its name, under the temporary name the installer knows."""
     path.parent.mkdir(mode=0o700, exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-    temporary = path.with_name(f".{path.name}.{os.getpid()}")
-    made = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    fresh = temporary(path)
+    if fresh.is_file() and not fresh.is_symlink():
+        fresh.unlink()
+    made = os.open(fresh, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, mode)
     with os.fdopen(made, "wb") as file:
+        os.fchmod(file.fileno(), mode)
         file.write(edited.encode())
-    temporary.chmod(mode)
-    return temporary
+        file.flush()
+        os.fsync(file.fileno())
+    return fresh
 
 
 def expose(path: Path) -> dict:
     name = tailnet_name(tailscale("status", "--json"))
     text = path.read_bytes().decode() if path.exists() else ""
     edited = allowing(text, name)
-    temporary = prepared(path, edited)
+    fresh = prepared(path, edited)
     try:
         tailscale("serve", "--bg", str(PORT))
-        temporary.replace(path)
+        fresh.replace(path)
+        durable.sync(path.parent)
     finally:
-        temporary.unlink(missing_ok=True)
+        fresh.unlink(missing_ok=True)
     return {"url": f"https://{name}", "restartNeeded": edited != text}
 
 

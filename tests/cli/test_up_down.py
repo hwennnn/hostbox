@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import stat
@@ -5,6 +6,7 @@ import subprocess
 import sys
 from argparse import Namespace
 from contextlib import closing
+from dataclasses import replace
 from time import monotonic, sleep
 
 import pytest
@@ -13,10 +15,13 @@ from test_store import machine
 
 from hostbox.cli.main import main
 from hostbox.cli.service import status
-from hostbox.daemon import NOT_YET, CannotStart, owner_token, up
+from hostbox.daemon import FAKE_TEMPLATE, NOT_YET, CannotStart, made_by, owner_token, up
 from hostbox.dirs import NAMES, Dirs
+from hostbox.domain import types as t
+from hostbox.domain.capabilities import Capabilities
 from hostbox.host.units import REFUSED
 from hostbox.lock import hold, holder
+from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store
 
 
@@ -121,11 +126,153 @@ def test_firecracker_refuses_machines_it_never_kept_a_disk_for(install, monkeypa
     with pytest.raises(CannotStart) as refused:
         up()
     assert str(refused.value) == (
-        "cannot start the firecracker runtime: the database has 1 machine, and "
-        f"{disks}, where Firecracker keeps their disks, does not exist; put that "
-        f'folder back, or if Docker made them set runtime = "docker" in {config}'
+        "cannot start the firecracker runtime: the database has 1 machine, names no "
+        f"runtime, and {disks}, where Firecracker keeps their disks, does not exist; "
+        "put that folder back, or if their disks are gone run hostbox host made-by "
+        f'firecracker, or if Docker made them set runtime = "docker" in {config}'
     )  # fmt: skip
     assert not disks.exists()
+    # The owner's word is the way out: the same start then passes this check.
+    assert main(["host", "made-by", "firecracker"]) == 0
+    made_by("firecracker", install.data, "{}")
+
+
+def record(data, kind):
+    with closing(Store(data / "hostbox.sqlite3")) as store:
+        store.record_runtime(kind)
+
+
+def recorded(data):
+    with closing(Store(data / "hostbox.sqlite3")) as store:
+        return store.meta.runtime
+
+
+def standing_in(monkeypatch, *disks):
+    """The configured runtime, as a fake that lists these disks."""
+
+    def started(kind, config, install_id, *_, **__):
+        runtime = FakeRuntime(
+            Capabilities(True, False, False, False, 0), install_id, None,
+            (FAKE_TEMPLATE,), recording=False,
+        )  # fmt: skip
+        for id in disks:
+            asyncio.run(runtime.ensure_disk(id, 1, None))
+        return runtime, {}
+
+    monkeypatch.setattr("hostbox.daemon.started_runtime", started)
+    served = []
+    monkeypatch.setattr(
+        "hostbox.daemon.uvicorn.Server.run", lambda *_, **__: served.append(True)
+    )
+    return served
+
+
+def configured(install, runtime):
+    (install.config / "token").write_text(f"hbo_{'a' * 43}")
+    config = install.config / "config.toml"
+    config.write_text(f'runtime = "{runtime}"\n')
+    return config
+
+
+def test_a_runtime_that_did_not_make_the_machines_marks_nothing(tmp_path):
+    data = tmp_path / ".hostbox"
+    stored(data, "m_1", "m_2")
+    record(data, "docker")
+    before, rig = rows(data), Rig(tmp_path)
+    said = subprocess.run(
+        rig.launch("up", "--runtime", "fake"), env=rig.env(), capture_output=True,
+        text=True, timeout=15,
+    )  # fmt: skip
+    assert said.returncode == REFUSED
+    assert said.stderr.splitlines() == [
+        "hostbox: cannot start the fake runtime: docker made the 2 machines in "
+        "this database; run hostbox up --runtime docker"
+    ]
+    assert rows(data) == before and recorded(data) == "docker"
+
+
+def test_an_old_database_takes_the_runtime_that_lists_its_disks(install, monkeypatch):
+    configured(install, "docker")
+    stored(install.data, "m_1", "m_2")
+    assert recorded(install.data) is None
+    served = standing_in(monkeypatch, "m_2")
+    up()
+    assert served == [True] and recorded(install.data) == "docker"
+
+
+def test_an_old_database_refuses_a_runtime_that_finds_none_of_its_disks(
+    install, monkeypatch
+):
+    config = configured(install, "firecracker")
+    stored(install.data, "m_1").mkdir(parents=True)
+    before, served = rows(install.data), standing_in(monkeypatch)
+    with pytest.raises(CannotStart) as refused:
+        up()
+    assert str(refused.value) == (
+        "cannot start the firecracker runtime: the database has 1 machine, names no "
+        "runtime, and firecracker lists none of their disks; if firecracker made "
+        "them and their disks are gone, run hostbox host made-by firecracker; if "
+        f'docker made them, set runtime = "docker" in {config}'
+    )
+    assert served == [] and recorded(install.data) is None
+    assert rows(install.data) == before
+
+
+def test_no_firecracker_folder_is_no_evidence_for_docker(install, monkeypatch):
+    config = configured(install, "docker")
+    disks = stored(install.data, "m_1")
+    before, served = rows(install.data), standing_in(monkeypatch)
+    with pytest.raises(CannotStart) as refused:
+        up()
+    assert str(refused.value) == (
+        "cannot start the docker runtime: the database has 1 machine, names no "
+        "runtime, and docker lists none of their disks; if docker made them and "
+        "their disks are gone, run hostbox host made-by docker; if firecracker made "
+        f'them, set runtime = "firecracker" in {config}'
+    )
+    assert served == [] and recorded(install.data) is None
+    assert rows(install.data) == before and not disks.exists()
+
+
+def test_the_owner_says_which_runtime_made_the_machines(install, monkeypatch, capsys):
+    configured(install, "docker")
+    stored(install.data, "m_1")
+    served = standing_in(monkeypatch)
+    assert main(["host", "made-by", "docker"]) == 0
+    assert recorded(install.data) == "docker"
+    assert "docker made the machines" in capsys.readouterr().out
+    up()
+    assert served == [True] and recorded(install.data) == "docker"
+
+
+def test_the_owner_cannot_say_another_runtime_than_the_record(install, capsys):
+    stored(install.data, "m_1")
+    record(install.data, "firecracker")
+    assert main(["host", "made-by", "docker"]) == REFUSED
+    assert capsys.readouterr().err == (
+        "hostbox: the database already records that firecracker made its machines\n"
+    )
+    assert recorded(install.data) == "firecracker"
+
+
+def test_made_by_needs_a_database(install, capsys):
+    assert main(["host", "made-by", "docker"]) == 1
+    database = install.data / "hostbox.sqlite3"
+    assert capsys.readouterr().err == f"hostbox: there is no database at {database}\n"
+    assert not database.exists()
+
+
+def test_the_runtime_changes_once_no_machine_is_left(install, monkeypatch):
+    configured(install, "firecracker")
+    disks = stored(install.data)
+    with closing(Store(install.data / "hostbox.sqlite3")) as store:
+        with store.transaction() as tx:
+            tx.insert_machine(replace(machine("m_1"), state=t.MachineState.DELETED))
+    record(install.data, "docker")
+    disks.mkdir(parents=True)
+    served = standing_in(monkeypatch)
+    up()
+    assert served == [True] and recorded(install.data) == "firecracker"
 
 
 def test_the_database_is_owner_only(tmp_path):

@@ -172,12 +172,21 @@ def add_host(add, plain: ArgumentParser) -> None:
     setup.add_argument(
         "--pool-gib", type=positive, metavar="N", help="make the disk pool N GiB"
     )
+    setup.add_argument(
+        "--pool-mem-mib", type=positive, metavar="N",
+        help="let machines use N MiB of memory in all",
+    )  # fmt: skip
+    setup.add_argument(
+        "--dirty-limits", action=BooleanOptionalAction,
+        help="set vm.dirty_bytes low for the whole host, or leave it as it is",
+    )  # fmt: skip
     setup.add_argument("--yes", action="store_true", help="make the changes it lists")
     newer = action("upgrade", host.upgrade, "move to a newer release, or back")
     released(newer, required=False)
     newer.add_argument(
         "--rollback", action="store_true", help="go back to the previous version"
     )
+    newer.add_argument("--yes", action="store_true", help="roll back without asking")
     leaves = mac.uninstall if MAC else host.uninstall
     leave = action("uninstall", leaves, "remove hostbox and keep the data")
     leave.add_argument("--purge", action="store_true", help="delete the data too")
@@ -189,6 +198,16 @@ def add_host(add, plain: ArgumentParser) -> None:
     )
     shows = mac.inside(("host", "status"), host.status) if MAC else host.status
     action("status", shows, "show the version, the pool, and the wall")
+    said = "say which runtime made the machines of a database that names none"
+    def made_by(client, args) -> int:
+        verb = ("host", "made-by", args.runtime)
+        return mac.inside(verb, host.made_by)(client, args) if MAC else host.made_by(
+            client, args
+        )
+
+    action("made-by", made_by, said).add_argument(
+        "runtime", choices=["docker", "fake", "firecracker"]
+    )
     said = "publish hostboxd inside your tailnet with tailscale serve"
     action("expose", expose.run, said)
 
@@ -319,12 +338,16 @@ def add_desktop(verbs, common: ArgumentParser) -> None:
     for name, said in (
         ("start", "start the screen"), ("stop", "end the screen and its programs"),
         ("status", "say whether the screen runs"),
+        ("handback", "give the controls back to the agent from this session"),
         ("open", "watch the screen in a browser, view only"),
         ("screenshot", "save the screen as a PNG"),
     ):  # fmt: skip
         runs = {"screenshot": desktop.screenshot, "open": desktop.open_screen}
         parser = verb(name, runs.get(name) or desktop.action(name), said)
         parser.add_argument("machine", help="id or name")
+        if name == "open":
+            said = "and take control from the page at once"
+            parser.add_argument("--control", action="store_true", help=said)
     parser.add_argument("-o", dest="output", metavar="FILE", help="default MACHINE.png")
 
 
@@ -392,6 +415,7 @@ def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
 
 def add_bench(add) -> None:
     parser = add("bench", bench.run, "measure this host; see docs/perf")
+    parser.set_defaults(maker=True)
     parser.add_argument("scenario", choices=bench.CHOICES)
     parser.add_argument(
         "--runs", type=positive, default=5, metavar="N", help="at least 5"
@@ -472,8 +496,8 @@ def build() -> ArgumentParser:
     )
     joining.add_argument(
         "--owner", action="store_true",
-        help="ssh:// only: one sudo now, then every command but hostbox mcp "
-        "acts as the owner",
+        help="one sudo now on an ssh:// host, and always on a Mac's local: then "
+        "every command but hostbox mcp acts as the owner",
     )
     add_host(add, plain)
     saved = group(verbs, plain, "hosts", "the hosts connect saved; * is the default")

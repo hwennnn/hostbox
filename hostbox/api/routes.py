@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import secrets
@@ -17,7 +16,7 @@ from fastapi.responses import JSONResponse
 from hostbox.api import wire
 from hostbox.api.auth import (
     CALLER,
-    acting,
+    acted,
     caller_id,
     owned_by,
     refuse_an_ended_caller,
@@ -29,7 +28,7 @@ from hostbox.api.auth import (
     sees,
 )
 from hostbox.api.dashboard import dashboard, open_session, screen_page, script
-from hostbox.api.desktop import desktop, screenshot
+from hostbox.api.desktop import desktop, desktop_action, screenshot
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
 from hostbox.api.files import get_files, put_file, read_content
@@ -74,7 +73,7 @@ def stored(row: t.Idempotency) -> Response:
     return Response(row.response, row.status, media_type="application/json")
 
 
-def keyed(request: Request, raw: bytes, answer) -> Response:
+async def keyed(request: Request, raw: bytes, answer) -> Response:
     key = request.headers.get("idempotency-key", "")
     if not (1 <= len(key) <= 128 and key.isascii() and key.isprintable()):
         message = "send an Idempotency-Key of 1 to 128 printable ASCII characters"
@@ -82,16 +81,28 @@ def keyed(request: Request, raw: bytes, answer) -> Response:
     mark = fingerprint(request.method, request.url.path, raw)
     state, now = request.app.state, datetime.now(UTC)
     key = f"{caller_id() or 'owner'}/{key}"
-    with acting(state.store.transaction()) as tx:
+
+    def step(tx) -> tuple[t.MachineId | None, t.Idempotency]:
         if first := tx.replay(key, mark):
-            return stored(first)
+            state.store.reported()
+            return None, first
         machine_id, status, payload = answer(tx, now)
         row = t.Idempotency(
             key=key, fingerprint=mark, status=status,
             response=json.dumps(payload), created_at=now,
         )  # fmt: skip
         tx.remember(row)
-    state.converger.kick(machine_id)
+        return machine_id, row
+
+    def kick(done: tuple[t.MachineId | None, t.Idempotency]) -> None:
+        """A replay kicks every active operation, as a restart does: a kick finds
+        nothing to do for one already driven."""
+        if done[0]:
+            state.converger.kick(done[0])
+        else:
+            state.converger.recover()
+
+    _, row = await acted(state.store, step, kick)
     return stored(row)
 
 
@@ -130,7 +141,7 @@ def refuse_no_room(
         raise ApiError(Http.QUOTA_EXCEEDED, said, True)
 
 
-def act(
+async def act(
     request: Request, raw: bytes, kind: Kind, read, grace=None, fail_fast=False,
     accepted=lambda *_: None,
 ) -> Response:  # fmt: skip
@@ -167,7 +178,7 @@ def act(
         accepted(tx, row, operation)
         return machine.id, 202, wire.operation(state, tx, operation)
 
-    return keyed(request, raw, answer)
+    return await keyed(request, raw, answer)
 
 
 async def refresh_templates(state) -> tuple[t.Template, ...]:
@@ -214,11 +225,15 @@ def egress_update(tx, machine: t.Machine, changed: t.Machine, now: datetime, cap
     return replace(operation, token_id=caller_id())
 
 
+def most_vcpus(host: Host) -> int:
+    return min(host.max_machine_vcpus, host.budget.vcpu_budget)
+
+
 def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
     budget = host.budget
     memory = min(host.max_machine_mem_mib, budget.mem_budget_mib - overhead_mib)
     for name, size, most in (
-        ("vcpus", machine.vcpus, min(host.max_machine_vcpus, budget.vcpu_budget)),
+        ("vcpus", machine.vcpus, most_vcpus(host)),
         ("memMiB", machine.mem_mib, memory),
         ("persistentDiskGiB", machine.disk_gib, host.disk_budget_gib),
     ):
@@ -312,13 +327,16 @@ def egress_hosts(template: t.Template, egress: wire.Egress) -> tuple[str, ...]:
     return hosts
 
 
-def draft(template: t.Template, body: wire.Create, now: datetime) -> t.Machine:
+def draft(
+    template: t.Template, body: wire.Create, now: datetime, most_vcpus: int
+) -> t.Machine:
     egress = body.egress or wire.Egress()
     return applied(t.Machine(**dict.fromkeys(f.name for f in fields(t.Machine)) | dict(
         id=f"m_{ulid()}", name=f"m-{secrets.token_hex(4)}",
         state=t.MachineState.CREATING, desired_state=t.DesiredState(body.desiredState),
         revision=0, template_id=template.id, template_version=template.version,
-        template_digest=template.digest, vcpus=body.vcpus,
+        template_digest=template.digest,
+        vcpus=body.vcpus or min(template.vcpus, most_vcpus),
         mem_mib=body.memMiB or max(512, template.min_mem_mib),
         disk_gib=body.persistentDiskGiB, priority=t.Priority.BATCH,
         idle_action=t.IdleAction.STOP, idle_after_seconds=1800, max_run_minutes=480,
@@ -348,7 +366,7 @@ async def create_machine(request: Request) -> Response:
             said = f"memMiB: {template.id} needs at least {template.min_mem_mib}"
             raise ApiError(Http.BAD_REQUEST, said)
         machine = replace(
-            draft(template, body, now),
+            draft(template, body, now, most_vcpus(state.host)),
             disk_gib=disk_size(source, body),
             snapshot_id=source and source.id,
             token_id=caller_id(),
@@ -357,7 +375,7 @@ async def create_machine(request: Request) -> Response:
         refuse_full_disk(state, tx, machine.disk_gib)
         return machine
 
-    return act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
+    return await act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
 
 
 Listed = Literal["machines", "operations"]
@@ -411,7 +429,7 @@ async def list_templates(request: Request) -> Response:
 async def list_machines(request: Request) -> Response:
     asked, state = wire.query(request, wire.MachinePage), request.app.state
     wanted, mine = labels(request), owned_by()
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         before = after(tx, "machines", asked.cursor)
         rows = tx.machine_page(asked.state, wanted, before, asked.limit + 1, mine)
         show, token = partial(wire.machine, state, tx), CALLER.get()
@@ -421,7 +439,7 @@ async def list_machines(request: Request) -> Response:
 
 async def get_machine(request: Request, id: str) -> Response:
     state = request.app.state
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         return JSONResponse(wire.machine(state, tx, find(tx, id)))
 
 
@@ -459,7 +477,7 @@ async def patch_machine(request: Request, id: str) -> Response:
         tx.submit(machine, changed, operation)
         return machine.id, 200, wire.machine(state, tx, tx.machine(machine.id))
 
-    return keyed(request, raw, answer)
+    return await keyed(request, raw, answer)
 
 
 def lifecycle_route(kind: Kind, shape: type[wire.Body] = wire.Body):
@@ -475,7 +493,7 @@ def lifecycle_route(kind: Kind, shape: type[wire.Body] = wire.Body):
                 raise ApiError(Http.DELETE_CONFIRMATION_REQUIRED, message)
             return machine
 
-        return act(request, raw, kind, read, grace)
+        return await act(request, raw, kind, read, grace)
 
     return handler
 
@@ -493,7 +511,7 @@ async def save_snapshot(request: Request, id: str) -> Response:
     def accepted(tx, row: t.Machine, operation: t.Operation) -> None:
         tx.insert_snapshot(saving_row(row, operation, name))
 
-    return act(request, raw, Kind.SNAPSHOT, read, accepted=accepted)
+    return await act(request, raw, Kind.SNAPSHOT, read, accepted=accepted)
 
 
 def saving_row(row: t.Machine, operation: t.Operation, name: str) -> t.Snapshot:
@@ -553,18 +571,18 @@ async def fork_machine(request: Request, id: str) -> Response:
         said = {"operations": creates, "copyOnWrite": caps.copy_on_write}
         return parent.id, 202, said
 
-    return keyed(request, raw, answer)
+    return await keyed(request, raw, answer)
 
 
 async def list_snapshots(request: Request) -> Response:
-    with request.app.state.store.transaction() as tx:
+    with request.app.state.store.read() as tx:
         gone = request.app.state.reconciler.gone
         rows = [wire.snapshot(s, gone) for s in tx.snapshots() if sees(s)]
     return JSONResponse({"snapshots": rows})
 
 
 async def get_snapshot(request: Request, id: str) -> Response:
-    with request.app.state.store.transaction() as tx:
+    with request.app.state.store.read() as tx:
         gone = request.app.state.reconciler.gone
         return JSONResponse(wire.snapshot(find_snapshot(tx, id), gone))
 
@@ -583,7 +601,7 @@ async def delete_snapshot(request: Request, id: str) -> Response:
         tx.retire_snapshot(snapshot.id)
         return snapshot.machine_id, 200, {"deleted": True}
 
-    response = keyed(request, raw, answer)
+    response = await keyed(request, raw, answer)
     await request.app.state.reconciler.sweep_snapshots()
     return response
 
@@ -597,7 +615,8 @@ async def hold_lease(request: Request, id: str) -> Response:
     ttl = wire.Lease.parse(await request.body()).ttlSeconds
     now = request.app.state.now()  # the reaper's clock judges when a lease ends
     ends = now + timedelta(seconds=ttl)
-    with acting(request.app.state.store.transaction()) as tx:
+
+    def step(tx) -> None:
         machine = find(tx, id)
         if machine.state not in LEASABLE:
             hint = HINTS.get(machine.state, HINTS[Http.MACHINE_NOT_RUNNING])
@@ -608,22 +627,29 @@ async def hold_lease(request: Request, id: str) -> Response:
             said = f"a machine has at most {MOST_LEASES} leases"
             raise ApiError(Http.QUOTA_EXCEEDED, said)
         tx.write_machine(touched(machine, datetime.now(UTC)))
+
+    await acted(request.app.state.store, step)
     return JSONResponse({"leaseId": lease_id, "expiresAt": wire.stamp(ends)})
 
 
 async def release_lease(request: Request, id: str) -> Response:
-    lease_id = request.path_params["leaseId"]
-    with acting(request.app.state.store.transaction()) as tx:
+    lease_id, store = request.path_params["leaseId"], request.app.state.store
+
+    def step(tx) -> None:
         machine = find(tx, id)
         if tx.release_lease(machine.id, lease_id):
             tx.write_machine(touched(machine, datetime.now(UTC)))
+        else:
+            store.reported()
+
+    await acted(store, step)
     return Response(status_code=204)
 
 
 async def reap_now(request: Request) -> Response:
     state = request.app.state
     refuse_to_act(state.store)
-    reaper = state.reaper.reap()
+    reaper = await state.reaper.reap()
     reconciler = await listing(state.reconciler.tick(measure=True))
     return JSONResponse({"reaper": reaper, "reconciler": reconciler})
 
@@ -647,32 +673,33 @@ async def drain(request: Request) -> Response:
     resume = wire.Drain.parse(await request.body()).resume
     state = request.app.state
     refuse_to_act(state.store)
-    state.converger.drain(not resume)
+    await state.converger.drain(not resume)
     if not resume:
-        state.reaper.reap()
+        await state.reaper.reap()
     return JSONResponse(wire.host(state))
 
 
 async def get_operation(request: Request, id: str) -> Response:
     wait, state = wire.query(request, wire.Wait).wait, request.app.state
-    deadline, first = monotonic() + wait, None
+    deadline, first, moving = monotonic() + wait, None, False
     while True:
-        with state.store.transaction() as tx:
+        with state.store.read() as tx:
             refuse_an_ended_caller(tx)
             operation = tx.operation(id)
             if not (operation and sees(operation, tx.machine(operation.machine_id))):
                 raise ApiError(Http.NOT_FOUND, f"no operation {id}")
             seen = operation.state, operation.phase
             first = first or seen
-            ended = operation.state in ENDED or seen != first
+            # An end answers at once; a change, once it has been still for a poll.
+            ended = operation.state in ENDED or seen != first and not moving
             if ended or monotonic() >= deadline:
                 return JSONResponse(wire.operation(state, tx, operation))
-        await asyncio.sleep(WAIT_POLL_SECONDS)
+        moving = await state.store.moves(id, WAIT_POLL_SECONDS)
 
 
 async def list_operations(request: Request) -> Response:
     asked, state = wire.query(request, wire.OperationPage), request.app.state
-    with state.store.transaction() as tx:
+    with state.store.read() as tx:
         machine = asked.machineId and find(tx, asked.machineId).id
         before = after(tx, "operations", asked.cursor)
         rows = tx.operation_page(
@@ -723,6 +750,7 @@ ROUTES = (
     ("POST", "/v1/machines/{id}/access", ask_access),
     ("POST", "/v1/machines/{id}/desktop", desktop),
     ("GET", "/v1/machines/{id}/desktop/screenshot", screenshot),
+    ("POST", "/v1/machines/{id}/desktop/actions", desktop_action),
     ("POST", "/v1/machines/{id}/snapshots", save_snapshot),
     ("GET", "/v1/snapshots", list_snapshots),
     ("GET", "/v1/snapshots/{id}", get_snapshot),

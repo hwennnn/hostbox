@@ -48,7 +48,7 @@ POURING = set()
 
 
 def running(state, id: str) -> t.Machine:
-    with acting(state.store.transaction()) as tx:
+    with acting(state.store.read()) as tx:
         machine = find(tx, id)
     if machine.state is t.MachineState.RUNNING:
         return machine
@@ -58,8 +58,10 @@ def running(state, id: str) -> t.Machine:
 
 
 def touch(state, machine: t.Machine) -> None:
-    with state.store.records() as tx:
-        tx.touch(machine.id, datetime.now(UTC))
+    """Commits after every write asked for before it, so a stop the reaper decided
+    on an older read finds the row moved on."""
+    at = datetime.now(UTC)
+    state.store.later(lambda tx: tx.touch(machine.id, at), records=True)
 
 
 @asynccontextmanager

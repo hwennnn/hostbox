@@ -60,6 +60,7 @@ class Template:
     desktop: bool
     min_mem_mib: int
     egress_hosts: tuple[str, ...] = ()
+    vcpus: int = 1
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -212,3 +213,4 @@ class Secret:
 class Meta:
     install_id: InstallId
     schema_version: int
+    runtime: str | None

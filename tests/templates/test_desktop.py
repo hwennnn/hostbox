@@ -22,7 +22,9 @@ def test_the_desktop_is_base_with_its_users_and_files_and_starts_nothing():
     assert "\nLABEL hostbox.desktop=true hostbox.min_mem_mib=2048\n" in DOCKERFILE
     assert "mv /etc/passwd /etc/group /etc/hostbox/" in DOCKERFILE
     assert "ln -s ../run/passwd /etc/passwd" in DOCKERFILE
-    assert DOCKERFILE.endswith("\nCOPY --chmod=0755 hostbox-desktop /usr/local/bin/\n")
+    assert DOCKERFILE.endswith("\nCOPY hostbox-desktop /usr/local/bin/\n"
+                               "RUN chmod 0755 /usr/local/bin/hostbox-desktop\n"
+                               "LABEL hostbox.vcpus=2\n")
     assert not re.search(r"^(ENTRYPOINT|CMD|USER)|hostbox-(init|job)", DOCKERFILE, re.M)
 
 

@@ -84,7 +84,6 @@ judge_probe() {
 # Snapshot B may differ from A in these lines alone: a pattern for a diff line, ## its reason.
 allowed() {
     cat <<'LIST'
-^[<>] vm\.dirty_(background_)?(bytes|ratio) = [0-9]+$ ## the install sets the dirty limits, and purge says they stay until the next boot
 ^> hostbox:[0-9]+:[0-9]+$ ## purge keeps hostbox's guest uid row in /etc/subuid and /etc/subgid, as the spec says
 ^[<>] [0-9a-f]{64}  /etc/sub[ug]id-?$ ## the hashes of /etc/subuid, /etc/subgid, and their backups follow from that row
 LIST
@@ -159,7 +158,7 @@ sed -i "0,/^version = .*/s//version = \"$(echo "$v" | awk -F. '{ $NF = $NF + 1 }
 echo 'LABEL hostbox.upgrade=1' >>templates/base/Dockerfile
 for release in now next; do
     cd ~/"$1"/$release
-    sudo env PATH="$PATH" HOME=/root scripts/release.sh >release.log 2>&1 || { tail -n 20 release.log; exit 1; }
+    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 scripts/release.sh >release.log 2>&1 || { tail -n 20 release.log; exit 1; }
     echo "built $(ls out/release/hostbox-*-linux-*.tar.gz)"
     # The build left its base in this engine, where a real host has only what its tarball loads.
     base=$(tar -xzOf out/release/hostbox-*-linux-*.tar.gz --wildcards '*/manifest.json' |

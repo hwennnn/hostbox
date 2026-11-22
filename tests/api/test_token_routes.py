@@ -3,7 +3,7 @@ import threading
 from datetime import timedelta
 from types import SimpleNamespace
 
-from test_agent_tokens import NOW, mint, said
+from test_agent_tokens import NOW, mint, said, written
 
 from hostbox.api.auth import owner_token
 from hostbox.api.pair import Pairing
@@ -30,6 +30,7 @@ def test_a_made_token_works_and_its_value_is_never_read_back(fake):
     assert body["machineId"] == fake.machine["id"] and body["expiresAt"]
     agent = Client(fake.server.url, body.pop("token"))
     assert agent.machine(machine)["id"] == fake.machine["id"]
+    written(fake.store)
     (row,) = http.get(TOKENS).json()["tokens"]
     assert set(row) == set(OBJECT)
     assert row["lastUsedAt"] and row | {"lastUsedAt": None} == body

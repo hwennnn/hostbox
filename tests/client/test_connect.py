@@ -17,7 +17,7 @@ import httpx
 import pytest
 from cli_rig import CLOSED, FIRST_RUN, Rig
 
-from hostbox.cli.connect import default_name
+from hostbox.cli.connect import default_name, paired
 from hostbox.cli.main import main
 from hostbox.cli.parser import build
 from hostbox.client import tunnel
@@ -727,11 +727,16 @@ def test_the_last_host_connected_is_the_default_and_another_can_be_picked(bare, 
     assert bare("hosts", "use", "nowhere").returncode == 4
 
 
+def paired_in_lima(remote, install):
+    """local as a Mac's install saved it with no owner credential."""
+    code = remote("pair").stdout.strip()
+    token = paired(Client(remote.url, None), code, None)["token"]
+    save("local", remote.url, token, install, lima="hostbox")
+
+
 def test_the_macs_local_makes_tokens_in_its_virtual_machine(
     bare, remote, ssh, monkeypatch, tmp_path
 ):
-    from hostbox.cli.mac import saver
-
     fake = Path(__file__).with_name("fake_limactl.py")
     (ssh.parent / "limactl").write_text(
         f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n'
@@ -740,7 +745,7 @@ def test_the_macs_local_makes_tokens_in_its_virtual_machine(
     monkeypatch.setenv("HOME", str(bare.home))
     owner_token = (remote.home / ".hostbox/token").read_text()
     install = Client(remote.url, owner_token).host()["installId"]
-    saver(remote.url)(remote("pair").stdout.strip(), install)
+    paired_in_lima(remote, install)
     made = bare("token", "create", "laptop")
     (value,) = set(VALUE.findall(made.stdout))
     assert f"address  {remote.url}/mcp" in made.stdout and at_mcp(remote, value) == 200
@@ -831,12 +836,10 @@ def test_on_the_host_an_owner_command_is_the_same_after_connect_local(
 def test_the_owner_token_here_never_goes_through_a_tunnel(
     bare, remote, ssh, monkeypatch, channel
 ):
-    from hostbox.cli.mac import saver
-
     if channel == "lima":
         monkeypatch.setenv("HOME", str(bare.home))
         install = Client(remote.url, owner_token(remote)).host()["installId"]
-        saver(remote.url)(remote("pair").stdout.strip(), install)
+        paired_in_lima(remote, install)
     else:
         assert bare("connect", "ssh://user@host").returncode == 0
     stray = bare.home / ".hostbox/token"
@@ -980,8 +983,6 @@ def test_the_macs_local_stores_a_secret_in_its_virtual_machine(
 ):
     from test_secret_commands import stored
 
-    from hostbox.cli.mac import saver
-
     fake = Path(__file__).with_name("fake_limactl.py")
     (ssh.parent / "limactl").write_text(
         f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n'
@@ -989,7 +990,7 @@ def test_the_macs_local_stores_a_secret_in_its_virtual_machine(
     (ssh.parent / "limactl").chmod(0o755)
     monkeypatch.setenv("HOME", str(bare.home))
     install = Client(remote.url, owner_token(remote)).host()["installId"]
-    saver(remote.url)(remote("pair").stdout.strip(), install)
+    paired_in_lima(remote, install)
     assert put_secret(bare, "KEY", "--host", "api.example.com").returncode == 0
     assert stored(remote, "KEY").value == SECRET
     assert "KEY" in bare("secrets", "ls").stdout

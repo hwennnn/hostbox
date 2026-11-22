@@ -1,61 +1,282 @@
-// The viewer's script on a stand-in page: what it says before and after a frame.
+// The viewer's script on a stand-in page: what it says before and after a frame,
+// and when a person's keys and clicks may reach the guest.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
 const web = new URL("../../hostbox/web/", import.meta.url);
-const { Rfb, update } = await import(new URL("rfb.js", web));
+const rfb = await import(new URL("rfb.js", web));
 const GREETING = Buffer.concat([
   Buffer.from("RFB 003.008\n"),
   Buffer.from([1, 1, 0, 0, 0, 0]),
   Buffer.from([0, 4, 0, 2, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0]),
 ]);
 const FRAME = Buffer.concat([Buffer.from([0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0]), Buffer.alloc(32, 7)]);
+const SINCE = "2026-11-21T12:04:00Z";
+const UNSURE = "the agent's input may still be running in the machine, so it stays blind and yours waits";
+const AGENT = { running: true, controller: "agent", controllerSince: SINCE, yours: false, humanRequested: null };
 
-test("the viewer is connected only once a frame is drawn, and backs off until then", async () => {
+function load(search = "") {
   let painted = 0;
-  const element = () => ({ lastChild: {}, dataset: {}, classList: { toggle() {} }, append() {}, replaceChildren(...all) { this.children = all; } });
-  const page = Object.fromEntries(["screen", "size", "said", "why"].map((id) => [id, element()]));
+  const element = () => {
+    const on = {}, classes = new Set();
+    return {
+      on, classes, lastChild: {}, dataset: {}, append() {}, focus: () => on.focus?.(), setAttribute(name, value) { this[name] = value; },
+      classList: { toggle: (name, yes) => (yes ? classes.add(name) : classes.delete(name)) },
+      replaceChildren(...all) { [this.children, this.textContent] = [all, all.map((c) => c.textContent ?? c).join("")]; },
+      addEventListener: (type, fn) => { on[type] = fn; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 4, height: 2 }),
+    };
+  };
+  const page = Object.fromEntries(["screen", "size", "said", "why", "take", "back", "holds", "asked", "mode"].map((id) => [id, element()]));
   page.screen.parentElement = element();
+  page.holds.parentElement = element();
   page.screen.getContext = () => ({ putImageData: () => painted++, drawImage: () => painted++ });
-  const [timers, sockets] = [[], []];
+  const [timers, sockets, asked, doc] = [[], [], [], {}];
+  const reply = { status: AGENT, takeover: [200, { ...AGENT, controller: "human", yours: true }], handback: [200, AGENT] };
   class Socket {
     readyState = 1;
+    sent = [];
     constructor() { sockets.push(this); }
-    send() {}
-    close() {}
+    send(bytes) { this.sent.push([...bytes]); }
+    close() { this.closed = true; }
   }
+  const fetch = async (path, { body }) => {
+    const sent = JSON.parse(body);
+    asked.push([path, sent]);
+    const told = reply[sent.action];
+    const [code, json] = sent.purpose ? [200, { ticket: "t", url: "/vnc" }] : Array.isArray(told) ? told : [200, told];
+    return { ok: code === 200, json: async () => json };
+  };
   const source = fs.readFileSync(new URL("screen.js", web), "utf8")
-    .replace('import { Rfb, update } from "/web/rfb.js";', "").replace("export const told", "const told");
-  vm.runInContext(source, vm.createContext({
-    Rfb, update, Uint8Array, Date, AbortSignal, ImageData: class {}, WebSocket: Socket,
-    location: { hash: "", protocol: "http:", host: "localhost" },
-    document: { body: { dataset: { machine: "m_1", name: "desk" } }, getElementById: (id) => page[id], createElement: element, addEventListener() {} },
+    .replace(/^import .*$/m, "").replaceAll("export const", "const");
+  const context = vm.createContext({
+    ...rfb, Uint8Array, Date, AbortSignal, URLSearchParams, Map, ImageData: class {}, WebSocket: Socket, fetch,
+    location: { hash: "", search, protocol: "http:", host: "localhost" },
+    history: { replaceState() {} },
+    document: { title: "", body: { dataset: { machine: "m_1", name: "desk" } }, getElementById: (id) => page[id], createElement: element, addEventListener: (type, fn) => { doc[type] = fn; } },
     crypto: { randomUUID: () => "key" },
-    fetch: async () => ({ ok: true, json: async () => ({ ticket: "t", url: "/vnc" }) }),
     setTimeout: (fn, delay, ...args) => timers.push({ fn, delay, args }),
-  }));
+  });
+  vm.runInContext(source, context);
   const settle = () => new Promise(setImmediate);
-  const said = () => page.said.children?.[1];
-  const retry = async () => {
-    sockets.at(-1).onclose();
-    const timer = timers.splice(timers.findIndex(({ fn }) => fn.name === "watch"), 1)[0];
+  const run = async (name) => {
+    const timer = timers.splice(timers.findIndex(({ fn }) => fn.name === name), 1)[0];
     timer.fn(...timer.args);
     await settle();
     return timer.delay;
   };
-  await settle();
-  sockets[0].onmessage({ data: GREETING });
+  const framed = (socket) => [GREETING, FRAME].forEach((data) => socket.onmessage({ data }));
+  const typed = (socket) => socket.sent.filter(([kind]) => kind === 4 || kind === 5);
+  const press = (key = "a", code = "KeyA") => ["keydown", "keyup"].forEach((type) => page.screen.on[type]({ key, code, preventDefault() {} }));
+  const access = () => asked.filter(([path]) => path.endsWith("/access")).map(([, body]) => body.viewOnly);
+  const held = async () => (await settle(), framed(sockets[0]), await settle(), framed(sockets[1]));
+  return { document: context.document, page, doc, sockets, timers, reply, asked, settle, run, framed, typed, press, access, held, painted: () => painted };
+}
+
+test("the viewer is connected only once a frame is drawn, and backs off until then", async () => {
+  const t = load();
+  const said = () => t.page.said.children?.[1];
+  const retry = async () => (t.sockets.at(-1).onclose(), t.run("watch"));
+  await t.settle();
+  t.sockets[0].onmessage({ data: GREETING });
   assert.notEqual(said(), "connected");
-  assert.equal(painted, 0);
+  assert.equal(t.painted(), 0);
   const delays = [];
   for (let i = 0; i < 3; i++) {
     delays.push(await retry());
-    sockets.at(-1).onmessage({ data: GREETING });
+    t.sockets.at(-1).onmessage({ data: GREETING });
   }
   assert.deepEqual(delays, [1000, 2000, 4000]);
-  sockets.at(-1).onmessage({ data: FRAME });
-  assert.deepEqual([said(), painted, page.screen.hidden], ["connected", 1, false]);
+  t.sockets.at(-1).onmessage({ data: FRAME });
+  assert.deepEqual([said(), t.painted(), t.page.screen.hidden], ["connected", 1, false]);
   assert.equal(await retry(), 1000);
+});
+
+test("keys and clicks reach the guest only once this page holds control on its control connection", async () => {
+  const t = load();
+  const { take, holds, screen } = t.page;
+  await t.settle();
+  t.framed(t.sockets[0]);
+  assert.deepEqual([take.textContent, take.disabled, t.access()], ["Take control", false, [true]]);
+  assert.match(holds.textContent, /^The agent has control since \d\d:\d\d\. You are watching; nothing you type is sent\.$/);
+  t.press();
+  t.reply.takeover = [503, { error: { code: "host_unavailable", message: UNSURE } }];
+  take.on.click();
+  await t.settle();
+  assert.equal(holds.textContent, "Not in control. Nothing you type is sent. hostbox could not confirm the agent stopped. Press Take control to try again.");
+  assert.equal(holds.title.split("\n")[1], UNSURE);
+  assert.deepEqual([take.textContent, take.disabled, t.page.back.hidden, t.sockets.length], ["Take control", false, false, 1]);
+  t.press();
+  assert.deepEqual(t.typed(t.sockets[0]), []);
+  t.reply.takeover = [200, { ...AGENT, controller: "human", yours: true }];
+  take.on.click();
+  await t.settle();
+  assert.deepEqual([t.sockets.length, t.access()], [2, [true, false]]);
+  assert.equal(holds.textContent, "Taking control. Nothing you type is sent yet.");
+  t.press();
+  assert.deepEqual(t.typed(t.sockets[1]), []);
+  t.framed(t.sockets[1]);
+  assert.ok(t.sockets[0].closed && !t.sockets[1].closed);
+  assert.deepEqual([take.textContent, screen.parentElement.classes.has("held"), t.page.back.hidden], ["Hand back", true, true]);
+  assert.equal(holds.textContent, "You have control. What you type goes to this screen.");
+  assert.deepEqual([t.page.mode.textContent, t.document.title, holds.role], ["you control", "you control · desk screen · hostbox", "status"]);
+  screen.on.blur();
+  assert.equal(holds.textContent, "You have control, but the screen is not selected. Click the screen to type.");
+  assert.ok(!screen.parentElement.classes.has("typing") && !holds.parentElement.classes.has("on"));
+  screen.focus();
+  assert.ok(screen.parentElement.classes.has("typing") && holds.parentElement.classes.has("on"));
+  t.press();
+  screen.on.mousedown({ button: 2, clientX: 3, clientY: 1, preventDefault() {} });
+  assert.deepEqual(t.typed(t.sockets[1]), [[4, 1, 0, 0, 0, 0, 0, 0x61], [4, 0, 0, 0, 0, 0, 0, 0x61], [5, 4, 0, 3, 0, 1]]);
+  t.reply.status = { ...AGENT, controller: "human", yours: false };
+  await t.run("look");
+  assert.match(holds.textContent, /^Another window took control at \d\d:\d\d\. Nothing you type is sent from here\. Take control takes it back\.$/);
+  assert.deepEqual([holds.role, t.page.mode.textContent, t.document.title], ["alert", "view only", "desk screen · hostbox"]);
+  assert.deepEqual([take.textContent, screen.parentElement.classes.has("held")], ["Take control", false]);
+  t.press();
+  assert.deepEqual(t.typed(t.sockets[1]).slice(3), [[5, 0, 0, 3, 0, 1]], "the held button is let go, and nothing more");
+  assert.deepEqual(t.access(), [true, false, true]);
+});
+
+test("hand back swaps to a view-only connection first, and a lapse says why", async () => {
+  const t = load("?control");
+  const { take, holds } = t.page;
+  await t.settle();
+  t.framed(t.sockets[0]);
+  await t.settle();
+  t.framed(t.sockets[1]);
+  assert.equal(take.textContent, "Hand back");
+  t.page.screen.on.keydown({ key: "Shift", code: "ShiftLeft", preventDefault() {} });
+  take.on.click();
+  assert.deepEqual([holds.textContent, take.textContent, take.disabled], ["Handing back. Nothing you type is sent.", "Hand back", true]);
+  t.press();
+  await t.settle();
+  assert.deepEqual(t.typed(t.sockets[1]), [[4, 1, 0, 0, 0, 0, 0xff, 0xe1], [4, 0, 0, 0, 0, 0, 0xff, 0xe1]]);
+  assert.deepEqual([t.sockets.length, t.access(), t.sockets[1].closed], [3, [true, false, true], undefined]);
+  t.framed(t.sockets[2]);
+  assert.ok(t.sockets[1].closed);
+  assert.match(holds.textContent, /^The agent has control/);
+  t.reply.status = { ...AGENT, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
+  await t.run("look");
+  assert.deepEqual([t.page.asked.hidden, t.page.asked.textContent], [false, "Asks for a person: Pass the CAPTCHA"]);
+  take.on.click();
+  await t.settle();
+  t.framed(t.sockets[3]);
+  t.sockets[3].onclose();
+  assert.equal(holds.textContent, "You have control, but the screen is disconnected. Nothing you type is sent until it is back.");
+  assert.deepEqual([t.page.mode.textContent, holds.role, t.page.screen.parentElement.classes.has("held")], ["view only", "alert", false]);
+  assert.equal(take.textContent, "Hand back");
+  t.reply.status = AGENT;
+  await t.run("look");
+  assert.match(holds.textContent, /^This page lost the screen at \d\d:\d\d, so the agent has control again\. Nothing you type is sent\.$/);
+});
+
+test("a read that another session holds control ends a takeover still waiting for its frame", async () => {
+  const t = load("?control");
+  await t.settle();
+  t.framed(t.sockets[0]);
+  await t.settle();
+  t.reply.status = { ...AGENT, controller: "human", yours: false };
+  await t.run("look");
+  assert.match(t.page.holds.textContent, /^Another window took control/);
+  t.framed(t.sockets[1]);
+  t.press();
+  assert.equal(t.page.take.textContent, "Take control");
+  assert.match(t.page.holds.textContent, /^Another window took control/);
+  assert.equal(t.page.screen.parentElement.classes.has("held"), false);
+  assert.deepEqual(t.typed(t.sockets[1]), []);
+});
+
+test("a status read sent before the takeover answered does not end it", async () => {
+  const t = load();
+  await t.settle();
+  t.framed(t.sockets[0]);
+  const timer = t.timers.findIndex(({ fn }) => fn.name === "look");
+  const reading = t.timers.splice(timer, 1)[0].fn();
+  t.page.take.on.click();
+  await reading;
+  await t.settle();
+  t.framed(t.sockets[1]);
+  assert.equal(t.page.screen.parentElement.classes.has("held"), true);
+});
+
+test("a hand-back that fails says so and offers it again, and sends nothing", async () => {
+  const t = load("?control");
+  await t.held();
+  t.reply.handback = [503, { error: { code: "host_unavailable", message: "hostboxd is restarting." } }];
+  t.reply.status = { ...AGENT, controller: "human", yours: true };
+  t.page.take.on.click();
+  await t.settle();
+  assert.equal(t.page.holds.textContent, "Not handed back. Nothing you type is sent. hostbox could not confirm the hand-back. Press Hand back to try again.");
+  assert.equal(t.page.holds.title.split("\n")[1], "hostboxd is restarting");
+  assert.deepEqual([t.page.take.textContent, t.page.take.disabled, t.access()], ["Hand back", false, [true, false, true]]);
+  t.framed(t.sockets[2]);
+  await t.run("look");
+  assert.match(t.page.holds.textContent, /^Not handed back/);
+  t.press();
+  assert.deepEqual(t.typed(t.sockets[2]), []);
+  t.reply.handback = [200, AGENT];
+  t.page.take.on.click();
+  await t.settle();
+  assert.match(t.page.holds.textContent, /^The agent has control/);
+});
+
+test("a button let go outside the screen is let go in the guest", async () => {
+  const t = load("?control");
+  await t.held();
+  const at = { button: 0, clientX: 3, clientY: 1, preventDefault() {} };
+  t.page.screen.on.mousedown(at);
+  t.doc.mouseup({ ...at, clientX: 40 });
+  t.doc.mouseup({ ...at, clientX: 40 });
+  t.page.screen.on.mousedown(at);
+  t.page.screen.on.mousemove({ ...at, buttons: 0 });
+  assert.deepEqual(t.typed(t.sockets[1]).map(([, mask, , x]) => [mask, x]), [[1, 3], [0, 3], [1, 3], [0, 3]]);
+});
+
+test("a screen that is not running has no one in control, and unsure can hand back", async () => {
+  const t = load();
+  await t.settle();
+  t.framed(t.sockets[0]);
+  t.reply.takeover = [503, { error: { code: "host_unavailable", message: UNSURE } }];
+  t.page.take.on.click();
+  await t.settle();
+  t.page.back.on.click();
+  await t.settle();
+  assert.ok(t.asked.some(([, body]) => body.action === "handback"));
+  assert.match(t.page.holds.textContent, /^The agent has control/);
+  t.reply.status = { ...AGENT, running: false, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
+  t.sockets[0].onclose();
+  assert.match(t.page.holds.textContent, /^The agent has control/, "reconnecting is not stopped");
+  await t.run("watch");
+  t.sockets.at(-1).onclose();
+  await t.settle();
+  assert.equal(t.page.holds.textContent, "No one has control: the screen is not running.");
+  assert.deepEqual([t.page.asked.hidden, t.page.take.disabled], [true, true]);
+});
+
+test("a takeover answered as another session's sends nothing and says whose it is", async () => {
+  const t = load(); await t.settle(); t.framed(t.sockets[0]);
+  t.reply.takeover = [200, { ...AGENT, controller: "human", yours: false }];
+  t.page.take.on.click(); await t.settle();
+  t.sockets.forEach((socket) => t.framed(socket));
+  t.press();
+  assert.match(t.page.holds.textContent, /^Another window took control/);
+  assert.deepEqual(t.sockets.flatMap(t.typed), []);
+});
+
+test("a held key repeats and lets go as the key it pressed, and a wheel step is where it turned", async () => {
+  const t = load("?control"); await t.held();
+  const event = (key, code) => ({ key, code, preventDefault() {} });
+  t.page.screen.on.keydown(event("Shift", "ShiftLeft"));
+  t.page.screen.on.keydown(event("A", "KeyA"));
+  t.page.screen.on.keyup(event("Shift", "ShiftLeft"));
+  t.page.screen.on.keydown(event("a", "KeyA"));
+  t.page.screen.on.keyup(event("a", "KeyA"));
+  const keys = t.typed(t.sockets[1]).filter(([kind]) => kind === 4).map((k) => [k[1], k[7]]);
+  assert.deepEqual(keys.filter(([, sym]) => sym === 65 || sym === 97), [[1, 65], [1, 65], [0, 65]]);
+  t.page.screen.on.mousemove({ clientX: 1, clientY: 0, buttons: 0 });
+  t.page.screen.on.wheel({ clientX: 3, clientY: 1, deltaY: 120, deltaX: 0, preventDefault() {} });
+  assert.deepEqual(t.typed(t.sockets[1]).slice(-2), [[5, 16, 0, 3, 0, 1], [5, 0, 0, 3, 0, 1]]);
 });

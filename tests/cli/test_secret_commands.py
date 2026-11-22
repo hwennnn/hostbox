@@ -101,7 +101,7 @@ def test_a_refused_value_is_never_echoed(hostbox):
 def test_every_command_hostbox_tells_someone_to_run_exists():
     (verbs,) = [a for a in build()._actions if a.choices]
     told = re.compile(
-        r"\b(?:[Rr]uns?|with|[Tt]ry|[Uu]se) `?hostbox ([a-z]+)(?: ([a-z]+))?"
+        r"\b(?:[Rr]uns?|with|[Tt]ry|[Uu]se) `?hostbox ([a-z]+)(?: ([a-z][a-z-]*))?"
     )
     for path in (Path(__file__).parents[2] / "hostbox").rglob("*.py"):
         for first, second in told.findall(path.read_text()):

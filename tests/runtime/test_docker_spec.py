@@ -864,6 +864,10 @@ def test_templates_are_the_images_template_build_tagged():
         image("d" * 64, "agent", "hostbox-template-agent:latest", **hosts),
         image("e" * 64, "bad", "hostbox-template-bad:latest",
               **{"hostbox.egress_hosts": '"pypi.org"'}),
+        image("f" * 64, "desktop", "hostbox-template-desktop:latest",
+              **{"hostbox.vcpus": "2"}),
+        image("0" * 64, "nocpu", "hostbox-template-nocpu:latest",
+              **{"hostbox.vcpus": "0"}),
     ]))  # fmt: skip
     assert asyncio.run(DockerRuntime("ours", engine).list_templates()) == [
         Template(
@@ -873,6 +877,10 @@ def test_templates_are_the_images_template_build_tagged():
         Template(
             id="agent", version="d" * 12, digest=f"sha256:{'d' * 64}", desktop=False,
             min_mem_mib=256, egress_hosts=("pypi.org",),
+        ),
+        Template(
+            id="desktop", version="f" * 12, digest=f"sha256:{'f' * 64}", desktop=False,
+            min_mem_mib=256, vcpus=2,
         ),
     ]  # fmt: skip
 

@@ -185,6 +185,10 @@ def needs(host: dict, pool: dict, tokens: list, machines: list, now) -> str:
     """One item for each thing the owner should act on, and the command for it."""
     taken = {t["name"] for t in tokens if live(t, now)}
     items = [
+        ("a", f'{m["name"]} asks for a person', m["asks"]["reason"],
+         f'hostbox desktop open {m["name"]}')
+        for m in machines if m.get("asks")
+    ] + [
         ("r", f'{m["name"]} is in error', (m["lastError"] or {}).get("message", ""),
          f'hostbox rm {m["name"]}')
         for m in machines if m["state"] == "error"
@@ -242,7 +246,11 @@ def machine_row(m: dict, now: datetime) -> str:
         idle=when(idle and idle.isoformat(), now), by=escape(m["by"]),
         stops=when(stops and stops.isoformat(), now, ahead=True),
     )  # fmt: skip
-    return row + error_line(m, find, now)
+    asks = m.get("asks") and T["asks"].format(
+        find=find, id=escape(m["id"]), reason=escape(m["asks"]["reason"]),
+        ago=when(m["asks"]["at"], now),
+    )  # fmt: skip
+    return row + (asks or "") + error_line(m, find, now)
 
 
 def error_line(m: dict, find: str, now: datetime) -> str:
@@ -309,7 +317,8 @@ def pool(
     )  # fmt: skip
     if not banner and mcp.get("reach") == "public":
         banner = T["public"].format(url=escape(mcp["url"]))
-    place = lambda m: (ORDER.get(m["state"], 2), m["queued"] or 0, m["name"])  # noqa: E731
+    place = lambda m: (not m.get("asks"), ORDER.get(m["state"], 2), m["queued"] or 0,  # noqa: E731
+                       m["name"])  # fmt: skip
     order = sorted(machines, key=place)
     rows = "".join(machine_row(m, now) for m in order)
     called = {m["id"]: m["name"] for m in machines}

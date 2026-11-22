@@ -172,7 +172,7 @@ async def test_machine_touched_after_read_is_left_alone(rig):
 
     fresh = rig.machine()
     reaper = Reaper(rig.store, rig.runtime, rig.converger, now=rig.clock.now)
-    report = reaper.act(plans)
+    report = await reaper.act(plans)
     await rig.converger.settle()
     assert report == {"actions": [], "staleWrites": 1}
     assert rig.machine() == fresh
@@ -249,7 +249,8 @@ def test_a_moved_deadline_is_left_alone(store):
         plans = reaper.look()
         changed = client.patch("/v1/machines/a", json={"deleteAfterSeconds": 0})
         assert changed.status_code == 200
-        assert reaper.act(plans) == {"actions": [], "staleWrites": 1}
+        stale = {"actions": [], "staleWrites": 1}
+        assert client.portal.call(reaper.act, plans) == stale
         assert get(client, "a")["state"] == "running"
         assert "hostbox_reaper_stale_writes_total 1.0" in client.get("/metrics").text
 
@@ -306,7 +307,7 @@ def test_purge_removes_keys_and_tombstones_after_7_days(store):
             ran = "INSERT INTO execs VALUES ('ex_1', ?, 'true', 0, 0, 1, ?)"
             store._conn.execute(ran, (old, now.isoformat()))
 
-        client.app.state.reaper.purge()
+        client.portal.call(client.app.state.reaper.purge)
 
         assert client.get(f"/v1/machines/{young}").json()["state"] == "deleted"
         assert client.get(f"/v1/operations/{young_op}").status_code == 200
@@ -322,7 +323,7 @@ def test_purge_removes_keys_and_tombstones_after_7_days(store):
                     WHERE kind = 'machine.deleted' AND machine_id = ?"""
         assert len(rows(store, logged, old)) == 1
 
-        client.app.state.reaper.purge()
+        client.portal.call(client.app.state.reaper.purge)
         assert client.get(f"/v1/machines/{young}").status_code == 200
 
 
@@ -413,14 +414,17 @@ async def test_the_loop_purges_hourly_and_outlives_a_bad_tick(rig):
     )
     purges, ticks = [], []
 
-    def tick():
+    async def purge():
+        purges.append(1)
+
+    async def tick():
         ticks.append(1)
         if len(ticks) == 1:
             raise RuntimeError("one bad tick")
         if len(ticks) == 245:
             raise asyncio.CancelledError
 
-    reaper.purge, reaper.reap = lambda: purges.append(1), tick
+    reaper.purge, reaper.reap = purge, tick
     with pytest.raises(asyncio.CancelledError):
         await reaper.run()
     assert len(purges) == 2

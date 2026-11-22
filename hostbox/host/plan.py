@@ -123,6 +123,7 @@ class Pool:
     disk_budget_gib: int
     max_machine_mem_mib: int
     dedicated: bool = False
+    mem_chosen: bool = False
 
 
 def pick_runtime(
@@ -172,13 +173,30 @@ def size_pool(
     swap_used: int = 0,
     room_gib: int = 0,
     guests: int = 0,
+    mem_mib: int = 0,
 ) -> Pool:
     """Pages swapped out belong to programs that read them back, so swap in use is
     memory taken, which `MemAvailable` does not count. What guests use is out of
-    `MemAvailable` too, and is the pool's own."""
+    `MemAvailable` too, and is the pool's own. A figure the owner chose keeps the
+    1024 MiB a dedicated host keeps."""
     available = mem_available + guests
-    headroom, budget = mem_budget(mem_total, available, swap_used, dedicated)
+    headroom, budget = mem_budget(
+        mem_total, available, swap_used, dedicated or bool(mem_mib)
+    )
     reservation = DEFAULT_MACHINE_MEM_MIB + overhead_mib
+    if mem_mib and not reservation <= mem_mib <= budget:
+        fits = (
+            f"give --pool-mem-mib {reservation} to {budget}" if budget >= reservation
+            else f"free {reservation - budget} MiB for one default machine first"
+        )  # fmt: skip
+        raise Refused(
+            f"{mem_mib} MiB for machines, from --pool-mem-mib, is "
+            + (f"under one default machine's {reservation} MiB" if mem_mib < reservation
+               else f"more than the {max(budget, 0)} MiB that MemAvailable less swap "
+               f"in use less {headroom} MiB for the host leaves")
+            + f": {fits}"
+        )  # fmt: skip
+    budget = mem_mib or budget
     if budget < reservation:
         used = f" plus {guests} MiB that machines use" if guests else ""
         swap = f" minus {swap_used} MiB of swap in use and" if swap_used else " minus"
@@ -206,6 +224,7 @@ def size_pool(
         disk_budget_gib=disk_budget,
         max_machine_mem_mib=min(budget, 8192),
         dedicated=dedicated,
+        mem_chosen=bool(mem_mib),
     )
 
 
@@ -213,8 +232,9 @@ def pool_line(pool: Pool) -> str:
     machines = f"{pool.max_instances} machine{'s' * (pool.max_instances != 1)}"
     cpus = f"{pool.slice_cpus} CPU{'s' * (pool.slice_cpus != 1)}"
     shared = "" if pool.dedicated else " shared with the host"
+    chosen = ", set by --pool-mem-mib" * pool.mem_chosen
     return (
-        f"up to {machines} at once, {pool.mem_budget_mib} MiB of memory, "
+        f"up to {machines} at once, {pool.mem_budget_mib} MiB of memory{chosen}, "
         f"a cap of {pool.vcpu_budget} vCPUs on {cpus}{shared}, "
         f"{pool.disk_budget_gib} GiB for all disks and snapshots"
     )
@@ -261,6 +281,7 @@ def saved_pool(pool: dict, limits: dict) -> Pool:
         disk_budget_gib=limits["disk_budget_gib"],
         max_machine_mem_mib=limits["max_machine_mem_mib"],
         dedicated=pool.get("dedicated", False),
+        mem_chosen="mem_mib" in pool,
     )
 
 

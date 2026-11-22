@@ -364,8 +364,9 @@ def gone(side: Hostbox, machine: dict):
 
 
 def in_flight(client: Client) -> dict[str, int]:
-    """The run's active operations by type and phase: what a kill now cuts."""
-    ops = [o for s in ("queued", "running") for o in client.operations(state=s)]
+    """The run's active operations by type and phase: what a kill now cuts. One
+    read, as a create that leaves its disk for a slot goes from running to queued."""
+    ops = [o for o in client.operations() if o["state"] in ("queued", "running")]
     mine = [f"{o['type']} {o['phase']}" for o in ops if o["machineId"] in client.made]
     return dict(Counter(mine))
 
@@ -538,7 +539,8 @@ def lose(daemon, install_id: str, instances: list[str]) -> None:
     fake = FakeRuntime(None, install_id, state_dir=daemon.home / "fake")
     for instance in instances:
         fake.die(instance)
-    fake._save()
+    if saving := fake._save():
+        saving.result()
     daemon.start()
 
 

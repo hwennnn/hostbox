@@ -20,6 +20,7 @@ SHIPPED = {
     JOB: "94596db732053407f5e0f72a3265096a9c811f96d5c239a1a7fab26d6576f2e4",
 }
 ROLE = {PROCESS_1: "process 1", JOB: "the jobs helper"}
+TEMPLATES = Path(__file__).parents[2] / "templates"
 
 
 def docker(*argv: str, text: bool = True) -> subprocess.CompletedProcess:
@@ -29,10 +30,16 @@ def docker(*argv: str, text: bool = True) -> subprocess.CompletedProcess:
     )
 
 
-def image(folder: str, tag: str, label: str, dockerfile: Path | None = None) -> str:
-    file = dockerfile or Path(__file__).parents[2] / "templates" / folder / "Dockerfile"
+def image(
+    folder: str,
+    tag: str,
+    label: str,
+    dockerfile: Path | None = None,
+    context: Path | None = None,
+) -> str:
+    file = dockerfile or TEMPLATES / folder / "Dockerfile"
     argv = ["build", "-q", "-t", tag, "--label", label, "-f", str(file)]
-    docker(*argv, str(file.parent))
+    docker(*argv, str(context or file.parent))
     # Not what the build prints: with no attestation, buildx on the containerd image
     # store prints the digest of the image's config, which is not its id.
     return docker("image", "inspect", "--format", "{{.Id}}", tag).stdout.strip()
@@ -97,7 +104,9 @@ def build(
 
 
 def tools() -> str:
-    return image("export", "hostbox-export-tools", "hostbox.tools=export")
+    # From the whole folder, for base's snapshot.sh, so no local base is needed.
+    tag, label = "hostbox-export-tools", "hostbox.tools=export"
+    return image("export", tag, label, context=TEMPLATES)
 
 
 def volume_name(template_id: str) -> str:
@@ -108,8 +117,14 @@ def volume_name(template_id: str) -> str:
     mem = labels.get("hostbox.min_mem_mib", "256")
     if not (mem.isascii() and mem.isdecimal() and 256 <= int(mem) < 10**6):
         raise Refused(f"its label hostbox.min_mem_mib, {mem!r}, is not 256 to 999999")
+    vcpus = labels.get("hostbox.vcpus", "1")
+    if not (vcpus.isascii() and vcpus.isdecimal() and int(vcpus) >= 1):
+        raise Refused(f"its label hostbox.vcpus, {vcpus!r}, is not a whole number")
     desktop = ":d" if labels.get("hostbox.desktop") == "true" else ""
-    return f"hostbox:{int(mem)}{desktop}"
+    name = f"hostbox:{int(mem)}{desktop}" + (f":{int(vcpus)}" * (int(vcpus) > 1))
+    if len(name) > 16:
+        raise Refused(f"its labels make the volume name {name}, over 16 bytes")
+    return name
 
 
 def export(template_id: str, agent: Path, output: Path) -> None:

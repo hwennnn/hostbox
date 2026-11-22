@@ -209,8 +209,8 @@ class Stubbed(fc.FirecrackerRuntime):
             with self.wiring:
                 self._mend()
 
-    async def _wait_ready(self, vm):
-        return self._save(replace(vm, phase="ready"))
+    async def _wait_ready(self, vm, restored=False):
+        return await self._saved(replace(vm, phase="ready"))
 
 
 def host_link(install_id, alias):
@@ -460,6 +460,34 @@ def test_a_start_between_its_claim_and_its_record_is_no_leftover(runtime, monkey
     start(runtime, "i-a", "m-a", base.NoNetwork())
     sweeps[0].join()
     assert found == [[]]
+
+
+def test_a_start_a_restore_and_a_suspend_write_records_off_the_event_loop(
+    runtime, monkeypatch
+):
+    written, write = [], fc.durable.write
+
+    def noted(path, data, mode=0o600):
+        written.append((json.loads(data)["phase"], threading.get_ident()))
+        write(path, data, mode)
+
+    async def answered(*args):
+        return None
+
+    monkeypatch.setattr(fc.durable, "write", noted)
+    monkeypatch.setattr(runtime, "_api", answered)
+    monkeypatch.setattr(runtime, "_flush", answered)
+    monkeypatch.setattr(runtime, "_alive", lambda vm: True)
+    monkeypatch.setattr(runtime, "_keep_image", lambda vm: None)
+    start(runtime, "i-a", "m-a", base.NoNetwork())
+    (fc.SLICE / str(runtime._read("i-a").uid)).mkdir()
+    asyncio.run(runtime.suspend_instance("i-a"))
+    (runtime.images / "m-b").mkdir(parents=True)
+    restore = replace(SPEC, instance_id="i-b", machine_id="m-b", restore=True)
+    asyncio.run(runtime.ensure_instance(restore))
+    phases = [phase for phase, _ in written]
+    assert phases == ["booting", "ready", "suspended", "loading", "paused", "ready"]
+    assert threading.get_ident() not in {thread for _, thread in written}
 
 
 COLLIDING = (
@@ -785,3 +813,32 @@ def test_a_proxy_an_earlier_daemon_left_is_stopped_first(runtime):
     runtime.wires.left.append(left)
     start(runtime, "i-a", "m-a", PROXIED.network)
     assert left.wait(5) == -9 and len(runtime.wires.proxies) == 1
+
+
+def test_two_starts_at_once_never_share_a_network(runtime, monkeypatch):
+    """The network is chosen where it is claimed: a start that waits for its thread
+    cannot have picked the index another start takes meanwhile, which would put two
+    machines on one address pair and one machine's hosts in the other's policy."""
+    entered, release, claimed = threading.Event(), threading.Event(), runtime._claimed
+
+    def delayed(spec, *rest):
+        if spec.machine_id == PROXIED.machine_id:
+            entered.set()
+            assert release.wait(10)
+        return claimed(spec, *rest)
+
+    monkeypatch.setattr(runtime, "_claimed", delayed)
+    other = replace(PROXIED, machine_id="m-b", instance_id="i-b")
+
+    async def scenario():
+        first = asyncio.create_task(runtime.ensure_instance(PROXIED))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            await runtime.ensure_instance(other)
+        finally:
+            release.set()
+        await first
+        return [runtime._read(i).net for i in (PROXIED.instance_id, "i-b")]
+
+    one, two = asyncio.run(scenario())
+    assert one != two

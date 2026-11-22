@@ -509,6 +509,7 @@ def test_route_table_is_what_the_app_serves(client):
         "PUT /v1/secrets/{name}", "GET /v1/secrets", "DELETE /v1/secrets/{name}",
         "POST /v1/machines/{id}/access", "POST /v1/machines/{id}/desktop",
         "GET /v1/machines/{id}/desktop/screenshot",
+        "POST /v1/machines/{id}/desktop/actions",
     }  # fmt: skip
     for method, path, _ in ROUTES:
         ends_at_once = {"Last-Event-ID": "not a seq"}
@@ -573,7 +574,7 @@ def test_templates_are_listed(client):
     listed = client.get("/v1/templates").json()["templates"]
     assert listed[2] == {
         "id": "big", "version": "1", "digest": "sha256:d", "desktop": True,
-        "minMemMiB": 1024, "egressHosts": [], "built": True,
+        "minMemMiB": 1024, "vcpus": 1, "egressHosts": [], "built": True,
     }  # fmt: skip
     assert len(listed) == 3
 

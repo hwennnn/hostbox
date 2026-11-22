@@ -1,9 +1,12 @@
 # What each control costs, on the fake runtime. tests/perf/test_cost_counts.py checks this.
-# An fsync is a commit that wrote on a connection with synchronous=FULL.
+# writes: commits that changed a row on the durable connection, none of them synced
+# on the event loop. fsyncs: at most this many syncs of the WAL on the sync thread,
+# for an answer or a removal that waits for them.
 
 [create]
 transactions = 15
-fsyncs = 7
+writes = 7
+fsyncs = 1
 
 [create.runtime]
 ensure_disk = 1
@@ -15,6 +18,7 @@ list_templates = 1
 
 [exec]
 transactions = 3
+writes = 0
 fsyncs = 0
 
 [exec.runtime]
@@ -22,7 +26,8 @@ exec = 1
 
 [stop]
 transactions = 7
-fsyncs = 3
+writes = 3
+fsyncs = 1
 
 [stop.runtime]
 destroy_instance = 1
@@ -32,7 +37,8 @@ list_instances = 2
 
 [start]
 transactions = 11
-fsyncs = 5
+writes = 5
+fsyncs = 1
 
 [start.runtime]
 ensure_instance = 1
@@ -42,7 +48,8 @@ list_instances = 3
 
 [delete]
 transactions = 9
-fsyncs = 4
+writes = 4
+fsyncs = 2
 
 [delete.runtime]
 destroy_instance = 1

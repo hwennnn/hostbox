@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs scripts/installed-isolation.sh on a Lima VM with nested KVM: install from an
-# ext4 host, the suite, on Docker hostbox doctor --isolation, a restart of hostboxd, a
-# reboot, then booted and row 4 again, then purge. Apple's hypervisor stops the VM at
-# its 60th microVM since boot, so on Firecracker the suite runs in four parts of fewer
-# than 40 microVMs, each from a fresh boot.
+# ext4 host, the suite, on Docker hostbox doctor --isolation, a restart of hostboxd, on
+# Docker three restarts of the proxy by the engine, a reboot, then booted and row 4
+# again, then purge. Apple's hypervisor stops the VM at its 60th microVM since boot, so
+# on Firecracker the suite runs in four parts of fewer than 40 microVMs, each from a
+# fresh boot.
 # usage: HOSTBOX_KERNEL=PATH HOSTBOX_AGENT=PATH scripts/lima/installed-isolation.sh VM
 #    or: HOSTBOX_ISOLATION_RUNTIME=docker scripts/lima/installed-isolation.sh VM
 set -eu
@@ -54,6 +55,7 @@ else
     done
 fi
 in_vm scripts/installed-isolation.sh restart || status=1
+[ "$runtime" != docker ] || in_vm scripts/installed-isolation.sh proxy-restart || status=1
 reboot
 in_vm scripts/installed-isolation.sh booted || status=1
 in_vm scripts/installed-isolation.sh suite -k disk_fill_is_contained || status=1

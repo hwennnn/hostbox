@@ -106,7 +106,10 @@ def test_a_cut_mid_copy_leaves_the_database_whole(box, upgraded, monkeypatch):
     with closing(sqlite3.connect(upgraded)) as data:
         assert data.execute("SELECT a FROM added").fetchall() == [(7,)]
     monkeypatch.setattr(host.os, "rename", real)
+    left = upgraded.with_name(".hostbox.sqlite3.cut_0001.tmp")  # what a cut leaves
+    left.write_bytes(b"half a copy")
     assert host.rollback(box) == "0.1.0" and "added" not in tables(upgraded)
+    assert not left.exists()
 
 
 def test_a_backup_that_fails_its_check_stops_the_upgrade_first(

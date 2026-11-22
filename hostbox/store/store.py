@@ -1,19 +1,25 @@
+import asyncio
 import fcntl
 import hashlib
 import json
+import logging
+import os
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict, dataclass, fields, replace
+from collections.abc import Callable, Collection, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager, suppress
+from contextvars import ContextVar, copy_context
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from enum import EnumType
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from types import UnionType
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
+from hostbox import durable
 from hostbox.domain import types as t
 from hostbox.domain.admission import Waiting
 from hostbox.domain.errors import HttpErrorCode
@@ -36,10 +42,14 @@ EVENTS_KEPT = 500_000
 EVENTS_BATCH = 1000
 OPERATIONS_KEPT = 100
 OPERATIONS_BATCH = 1000
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 EXECS_KEPT = 200
+CHECKPOINT_WRITES = 256
+WAL_FRAMES = 16384  # 64 MiB of 4 KiB pages
+# The last commit a request made on the durable connection, which its answer awaits.
+WROTE: ContextVar[list[int] | None] = ContextVar("wrote", default=None)
 META = """CREATE TABLE IF NOT EXISTS meta (
-    install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL
+    install_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL, runtime TEXT
 ) STRICT"""
 
 
@@ -88,6 +98,7 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         ) STRICT""",
         "ALTER TABLE tokens ADD COLUMN made_by TEXT",
     ),
+    5: ("ALTER TABLE meta ADD COLUMN runtime TEXT",),
 }
 
 
@@ -95,7 +106,10 @@ def migrate(
     path: Path,
     target: int = SCHEMA_VERSION,
     steps: Mapping[int, tuple[str, ...]] = MIGRATIONS,
+    runtime: str | None = None,
 ) -> None:
+    """Brings the schema up to `target`. An upgrade passes the runtime that the old
+    hostboxd ran, which a database that names none records."""
     database = sqlite3.connect(path, isolation_level=None)
     try:
         database.execute("BEGIN IMMEDIATE")
@@ -104,6 +118,10 @@ def migrate(
             for statement in steps[version]:
                 database.execute(statement)
         database.execute("UPDATE meta SET schema_version = ?", (max(found, target),))
+        columns = {row[1] for row in database.execute("PRAGMA table_info(meta)")}
+        if runtime and "runtime" in columns:
+            sql = "UPDATE meta SET runtime = ? WHERE runtime IS NULL"
+            database.execute(sql, (runtime,))
         database.execute("COMMIT")
     finally:
         database.close()
@@ -117,6 +135,11 @@ class Refused(Exception):
 
 class NewerSchema(Exception):
     pass
+
+
+def _logged(job: Future) -> None:
+    if not job.cancelled() and (error := job.exception()):
+        logging.error("a write nothing waited for failed", exc_info=error)
 
 
 def fingerprint(method: str, path: str, body: bytes) -> str:
@@ -161,6 +184,7 @@ def _row(record: Any) -> dict[str, object]:
 @dataclass(frozen=True, slots=True)
 class Transaction:
     _conn: sqlite3.Connection
+    moved: set[str] = field(default_factory=set)  # operations this one wrote
 
     def _one[T](self, record: type[T], sql: str, args: Any) -> T | None:
         row = self._conn.execute(sql, args).fetchone()
@@ -296,6 +320,7 @@ class Transaction:
         return [_load(t.Operation, r) for r in rows]
 
     def insert_operation(self, operation: t.Operation) -> None:
+        self.moved.add(operation.id)
         try:
             self._insert("operations", operation)
         except sqlite3.IntegrityError as error:
@@ -307,6 +332,7 @@ class Transaction:
     def write_operation(self, operation: t.Operation) -> t.Operation | None:
         """None means the operation had already ended and nothing changed."""
         tail = f" WHERE id = :id AND {ACTIVE}"
+        self.moved.add(operation.id)
         return self._update("operations", operation, {"id"}, tail)
 
     def submit(
@@ -633,40 +659,209 @@ class Store:
             sql = """INSERT INTO meta (install_id, schema_version)
                      SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM meta)"""
             self._conn.execute(sql, (str(uuid4()), SCHEMA_VERSION))
-            sql = "SELECT install_id, schema_version FROM meta"
-            self.meta = _load(t.Meta, self._conn.execute(sql).fetchone())
-            if self.meta.schema_version > SCHEMA_VERSION:
+            sql = "SELECT schema_version FROM meta"
+            (found,) = self._conn.execute(sql).fetchone()
+            if found > SCHEMA_VERSION:
                 self._conn.close()
-                raise NewerSchema(f"{path} has schema {self.meta.schema_version}")
-            if self.meta.schema_version < SCHEMA_VERSION:
+                raise NewerSchema(f"{path} has schema {found}")
+            if found < SCHEMA_VERSION:
                 migrate(path)
-                self.meta = replace(self.meta, schema_version=SCHEMA_VERSION)
+            sql = "SELECT install_id, schema_version, runtime FROM meta"
+            self.meta = _load(t.Meta, self._conn.execute(sql).fetchone())
             self._conn.executescript(SCHEMA.read_text())
         self._records = sqlite3.connect(
             path, timeout=30, isolation_level=None, check_same_thread=False
         )
         self._records.row_factory = sqlite3.Row
-        self._records.execute("PRAGMA synchronous = NORMAL")
+        self._reader = sqlite3.connect(
+            path, timeout=30, isolation_level=None, check_same_thread=False
+        )
+        self._reader.row_factory = sqlite3.Row
+        self._reader.execute("PRAGMA query_only = ON")
+        self._reading = Lock()
+        self._checkpointer = sqlite3.connect(path, check_same_thread=False)
+        for conn in (self._conn, self._records):
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA wal_autocheckpoint = 0")
+        self._wal = path.with_name(f"{path.name}-wal")
+        for read in (path, self._wal):  # Reads on the event loop.
+            durable.no_atime_held(read)
+        self._writes = self._written = self._synced = 0
+        self._sync_lock = Lock()
+        self._syncer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-sync")
+        self._writer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-write")
+        self._watched: dict[str, set[asyncio.Future[None]]] = {}
 
     @contextmanager
     def _atomically(self, conn: sqlite3.Connection) -> Iterator[Transaction]:
         with self._lock:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                wrote = conn.total_changes
                 yield Transaction(conn)
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
+            if conn.total_changes > wrote:
+                self._wrote(conn is self._conn)
+
+    @contextmanager
+    def unpromised(self) -> Iterator[None]:
+        """Bookkeeping no answer reports, as when a token was last used: its
+        commit is left to the next sync, and its request does not wait for one."""
+        reset = WROTE.set(None)
+        try:
+            yield
+        finally:
+            WROTE.reset(reset)
+
+    def _wrote(self, promised: bool) -> None:
+        self._writes += 1
+        if promised:
+            self._written += 1
+            if (mark := WROTE.get()) is not None:
+                mark[0] = self._written
+        if self._writes % CHECKPOINT_WRITES == 0:
+            self._syncer.submit(self._checkpoint)
+
+    async def flush(self, upto: int | None = None) -> None:
+        """Returns once the commits up to `upto`, or all so far, are on the disk.
+        The sync runs on one thread of its own, so the event loop never waits."""
+        upto = self._written if upto is None else upto
+        if self._synced < upto:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._syncer, self._sync, upto)
+
+    def _sync(self, upto: int) -> None:
+        with self._sync_lock:
+            if self._synced >= upto:
+                return
+            # Read first: every commit counted here has written its frames.
+            written = self._written
+            self._fsync_wal()
+            self._synced = written
+
+    def _fsync_wal(self) -> None:
+        """The WAL is appended in commit order and read back up to its first torn
+        frame, so one sync keeps every commit before it and a loss keeps a prefix."""
+        try:
+            fd = os.open(self._wal, os.O_RDONLY)
+        except FileNotFoundError:
+            return  # SQLite removes it only after a checkpoint that synced it.
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _checkpoint(self) -> None:
+        """PASSIVE waits for no reader or writer, so it holds up no commit. The next
+        commit that finds the WAL wholly backfilled restarts it, and syncs its header
+        on the loop. A commit made while this ran keeps the WAL from being so; once
+        the WAL holds WAL_FRAMES since it last restarted, the rest is backfilled
+        under the lock, so the next commit restarts it."""
+        with self._sync_lock:
+            sql = "PRAGMA wal_checkpoint(PASSIVE)"
+            _, log, _ = self._checkpointer.execute(sql).fetchone()
+            if log > WAL_FRAMES:
+                with self._lock:
+                    self._checkpointer.execute(sql)
+
+    def reported(self) -> None:
+        """The answer reports what earlier commits made, so it waits for them all."""
+        if (mark := WROTE.get()) is not None:
+            mark[0] = self._written
+
+    def record_runtime(self, kind: str) -> None:
+        with self.transaction():
+            self._conn.execute("UPDATE meta SET runtime = ?", (kind,))
+        self._sync(self._written)
+        self.meta = replace(self.meta, runtime=kind)
 
     def transaction(self) -> AbstractContextManager[Transaction]:
-        """Takes the write lock first, so reads inside cannot go stale. Never await."""
+        """Takes the write lock first, so reads inside cannot go stale. Never await.
+        A commit is on the disk only after a flush; an answer that reports one waits
+        for it. hostboxd opens one only on the writer thread and before it serves,
+        since a held write would stall the event loop: there, read() and write()."""
         return self._atomically(self._conn)
 
     def records(self) -> AbstractContextManager[Transaction]:
         """A transaction for exec records. A power loss may lose its last commits."""
         return self._atomically(self._records)
 
+    def submit[T](
+        self, step: Callable[[Transaction], T],
+        then: Callable[[T], None] | None = None, *, records: bool = False,
+    ) -> Future[T]:  # fmt: skip
+        """Runs step in one transaction on the store's one writer thread, so neither
+        the commit nor SQLite's writes hold up the event loop. Steps commit in the
+        order they were asked for, whether or not anyone still waits. Once one
+        commits, then(result) runs on the event loop before its asker resumes; a step
+        that fails runs nothing. A step never touches the event loop."""
+        loop = asyncio.get_running_loop()
+        run = partial(self._step, step, then, loop, records)
+        return self._writer.submit(copy_context().run, run)
+
+    async def write[T](
+        self, step: Callable[[Transaction], T],
+        then: Callable[[T], None] | None = None, *, records: bool = False,
+    ) -> T:  # fmt: skip
+        job = self.submit(step, then, records=records)
+        return await asyncio.shield(asyncio.wrap_future(job))
+
+    def later(self, step: Callable[[Transaction], object], **kwargs: Any) -> None:
+        """A write nothing waits for. A failure is logged; close() waits for it."""
+        self.submit(step, **kwargs).add_done_callback(_logged)
+
+    def _step[T](self, step, then, loop, records: bool) -> T:
+        with self._atomically(self._records if records else self._conn) as tx:
+            result = step(tx)
+        with suppress(RuntimeError):  # A closed loop: recover() kicks at start.
+            loop.call_soon_threadsafe(self._landed, then, result, tx.moved)
+        return result
+
+    def _landed(self, then, result, moved: set[str]) -> None:
+        try:
+            if then is not None:
+                then(result)
+        finally:
+            for id in moved & self._watched.keys():
+                for waiter in self._watched.pop(id):
+                    if not waiter.done():
+                        waiter.set_result(None)
+
+    async def moves(self, operation_id: str, seconds: float) -> bool:
+        """Whether a write on the writer thread committed a change to the operation
+        within seconds. It returns as soon as one does."""
+        waiter = asyncio.get_running_loop().create_future()
+        self._watched.setdefault(operation_id, set()).add(waiter)
+        try:
+            await asyncio.wait([waiter], timeout=seconds)
+            return waiter.done()
+        finally:
+            if (left := self._watched.get(operation_id)) is not None:
+                left.discard(waiter)
+                if not left:
+                    del self._watched[operation_id]
+
+    @contextmanager
+    def read(self) -> Iterator[Transaction]:
+        """A transaction that only reads, on a connection of its own. It sees every
+        commit that ended before it began, and waits for no writer, so the event
+        loop may open one. A write in it fails."""
+        with self._reading:
+            self._reader.execute("BEGIN")
+            try:
+                yield Transaction(self._reader)
+            finally:
+                self._reader.rollback()
+
+
     def close(self) -> None:
+        self._writer.shutdown()
+        self._syncer.submit(self._sync, self._written).result()
+        self._syncer.shutdown()
+        self._checkpointer.close()
+        self._reader.close()
         self._records.close()
         self._conn.close()

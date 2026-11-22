@@ -106,7 +106,7 @@ runtime = "{kind}"
 max_instances = {max_instances}
 mem_budget_mib = {mem_budget_mib}
 vcpu_budget = {vcpu_budget}
-{dedicated}
+{dedicated}{dirty}{chosen}
 [limits]
 max_machine_mem_mib = {max_machine_mem_mib}
 disk_budget_gib = {disk_budget_gib}
@@ -114,7 +114,10 @@ disk_budget_gib = {disk_budget_gib}
 
 
 def render_units(
-    pool: Pool, wall: VirtualMachine | SharedKernel, disk_limit: bool = False
+    pool: Pool,
+    wall: VirtualMachine | SharedKernel,
+    disk_limit: bool = False,
+    dirty_limits: bool = True,
 ) -> dict[str, str]:
     jailed = JAIL_CONTROLLERS if isinstance(wall, VirtualMachine) else ""
     caps, syscalls = CAPS, " quotactl" if disk_limit else ""
@@ -124,7 +127,11 @@ def render_units(
     run_directories = ("hostbox", "netns") if jailed else ("hostbox",)
     docker = f'cgroup_parent = "{GUEST_SLICE}"\n'
     docker += f'disk_pool = "{DISK_POOL}"\n' if disk_limit else ""
-    own = {"dedicated": "dedicated = true\n" * pool.dedicated}
+    own = {
+        "dedicated": "dedicated = true\n" * pool.dedicated,
+        "dirty": "dirty_limits = false\n" * (not dirty_limits),
+        "chosen": f"mem_mib = {pool.mem_budget_mib}\n" * pool.mem_chosen,
+    }
     files = {
         "/etc/hostbox/config.toml": CONFIG.format(
             kind=wall.kind, docker_limits="" if jailed else docker, **vars(pool) | own
@@ -144,6 +151,7 @@ def render_units(
         "/etc/sysctl.d/90-hostbox.conf": (
             f"vm.dirty_bytes = {DIRTY_BYTES}\n"
             f"vm.dirty_background_bytes = {DIRTY_BACKGROUND_BYTES}\n"
-        ),
+        )
+        * dirty_limits,
     }
     return {path: f"{MARK}{text}" for path, text in files.items()}

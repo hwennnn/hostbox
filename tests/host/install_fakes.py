@@ -27,6 +27,7 @@ class Machine:
     def __init__(self, root):
         self.root, self.calls = root, []
         self.users, self.images, self.running = set(), set(), False
+        self.state = ""  # what systemd says of hostboxd, when a test sets it
         self.groups, self.containers = set(), set()
 
     def gid(self, group):
@@ -67,6 +68,8 @@ class Machine:
             raise Failed(f"conflict: a container is using {argv[2]}")
         elif said == "systemctl is-active --quiet hostboxd" and not self.running:
             raise Failed("inactive")
+        elif said == "systemctl show -p ActiveState --value hostboxd":
+            return self.state or ("active" if self.running else "inactive")
         elif said in ("systemctl enable --now hostboxd", "systemctl start hostboxd"):
             self.running = True
         elif said == "systemctl stop hostboxd":
@@ -83,7 +86,8 @@ class Machine:
     def changing(self):
         def reads(call):
             said = " ".join(call)
-            return "is-active" in said or any(said.startswith(r) for r in READ_ONLY)
+            asked = "is-active" in said or said.startswith("systemctl show ")
+            return asked or any(said.startswith(r) for r in READ_ONLY)
 
         return [call for call in self.calls if not reads(call)]
 

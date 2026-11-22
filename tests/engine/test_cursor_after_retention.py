@@ -52,7 +52,7 @@ def test_tombstones_go_on_past_a_cursor_the_purge_removed(store):  # noqa: F811
         first = ids(client, "/v1/machines", state="deleted", limit=1)
         assert [m["id"] for m in first["machines"]] == [made[2]]
         aged(store, made[2], 8, datetime.now().astimezone())
-        client.app.state.reaper.purge()
+        client.portal.call(client.app.state.reaper.purge)
 
         rest = ids(client, "/v1/machines", state="deleted", cursor=first["nextCursor"])
         assert [m["id"] for m in rest["machines"]] == [made[1], made[0]]

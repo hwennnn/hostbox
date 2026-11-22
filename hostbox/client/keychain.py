@@ -47,10 +47,13 @@ def opened(text: str) -> Kept | None:
 def elsewhere(kept: Kept, saved: dict, own: bool) -> str | None:
     """Why a host's file may not send this credential: it goes only to the
     address kept with it, and only for the install that made it."""
+    made, lima = kept.address.partition("#")[0], saved.get("lima")
     if kept.install_id != saved.get("install_id"):
-        return f"was made through {kept.address} by another install"
-    if own and kept.address != saved.get("address"):
-        return f"was made through {kept.address}, not {saved.get('address')}"
+        return f"was made through {made} by another install"
+    # A Mac's goes through the virtual machine's own SSH, never its loopback port.
+    want = f"lima://{lima}" if lima else saved.get("address")
+    if own and made != want:
+        return f"was made through {made}, not {want}"
     return None
 
 
@@ -67,23 +70,36 @@ def keep(handle: str, kept: Kept) -> tuple[str, str | None]:
     # its timeout before it fails.
     if shutil.which("security") and ran(["security", "default-keychain"])[0]:
         none = "no default keychain here"
-    elif shutil.which("security"):
-        # security -i reads the command on stdin, so the value is on no command line.
-        words = " ".join(item("keychain", handle))
-        ran(["security", "-i"], f"add-generic-password {words} -w {value} -U\n")
-        if read(place := f"keychain:{handle}") == kept:
-            return place, None
-    if shutil.which("secret-tool"):
-        label = f"--label=hostbox owner credential {handle}"
-        ran(["secret-tool", "store", label, *item("", handle)], value)
-        if read(place := f"secret-service:{handle}") == kept:
-            return place, None
+    elif shutil.which("security") and stored(place := f"keychain:{handle}", kept):
+        return place, None
+    place = f"secret-service:{handle}"
+    if shutil.which("secret-tool") and stored(place, kept):
+        return place, None
     path = written(folder() / handle, value)
     return f"file:{handle}", (
         f"{none}: the owner credential is in {path}, mode 0600. Anything "
         "that runs as this user and reads it is the host's owner until it expires "
         "or hostbox token revoke ends it"
     )
+
+
+def stored(place: str, kept: Kept) -> bool:
+    """Writes the item at the place, over one there: a Mac's new host key."""
+    kind, _, handle = place.partition(":")
+    value = kept.sealed()
+    if not HANDLE.fullmatch(handle):
+        return False
+    if kind == "keychain":
+        # security -i reads the command on stdin, so the value is on no command line.
+        words = " ".join(item(kind, handle))
+        ran(["security", "-i"], f"add-generic-password {words} -w {value} -U\n")
+    elif kind == "secret-service":
+        label = f"--label=hostbox owner credential {handle}"
+        ran(["secret-tool", "store", label, *item(kind, handle)], value)
+    elif kind == "file":
+        fresh = written(folder() / f".{handle}.{os.getpid()}", value)
+        fresh.replace(folder() / handle)
+    return read(place) == kept
 
 
 def folder() -> Path:

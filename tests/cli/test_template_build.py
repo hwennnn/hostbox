@@ -1,5 +1,6 @@
 import hashlib
 import io
+import re
 import subprocess
 import tarfile
 import threading
@@ -213,3 +214,17 @@ def test_a_build_of_the_same_files_is_the_same_version(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: seen.append(kw["env"]))
     template.docker("build", "-q", ".")
     assert seen[0]["BUILDX_NO_DEFAULT_ATTESTATIONS"] == "1"
+
+
+def test_the_export_tools_build_from_the_repo_with_no_local_base(monkeypatch):
+    docker = FakeDocker({})
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    template.tools()
+    build = docker.calls[0]
+    context, file = Path(build[-1]), Path(build[build.index("-f") + 1])
+    source = file.read_text()
+    assert "hostbox-template-base" not in source
+    copied = re.findall(r"^COPY (?!--)(\S+)", source, re.M)
+    assert "base/snapshot.sh" in copied
+    for path in copied:
+        assert (context / path).is_file(), path

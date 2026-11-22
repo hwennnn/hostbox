@@ -3,21 +3,30 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from hostbox import durable
+from hostbox.client import keychain
 from hostbox.client.client import (
     DEFAULT_URL,
     LOOPBACK_NAMES,
     Client,
     HostboxError,
+    HostKeyRefused,
     made_here,
     stored_token,
 )
-from hostbox.client.tunnel import HERE, Tunnel, parse_ssh
+from hostbox.client.tunnel import (
+    HERE,
+    Tunnel,
+    lima_key,
+    lima_ssh,
+    lima_status,
+    parse_ssh,
+)
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -30,11 +39,23 @@ def path_of(name: str) -> Path:
 
 
 def load(name: str) -> dict:
+    path = path_of(name)
     try:
-        return tomllib.loads(path_of(name).read_text())
+        found = tomllib.loads(path.read_text())
     except FileNotFoundError as cause:
         said = f"no host {name}; run hostbox connect first"
         raise HostboxError(made_here("not_found", said, False), 404) from cause
+    except ValueError as cause:  # Not TOML, or not text: a power loss leaves either.
+        raise torn(path, name) from cause
+    if not all(isinstance(found.get(key), str) for key in ("address", "token")):
+        raise torn(path, name)
+    return found
+
+
+def torn(path: Path, name: str) -> HostboxError:
+    said = f"{path} is torn, so {name} cannot be reached; hostbox connect saves it "
+    said += f"again with --name {name}, or delete the file"
+    return HostboxError(made_here("not_found", said, False), 404)
 
 
 def folder() -> Path:
@@ -45,8 +66,8 @@ def folder() -> Path:
 
 
 @contextmanager
-def choosing() -> Iterator[None]:
-    with (folder() / ".lock").open("w") as lock:
+def choosing(name: str = ".lock") -> Iterator[None]:
+    with (folder() / name).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -90,7 +111,7 @@ def listing() -> list[dict]:
 def address_of(name: str) -> str | None:
     try:
         return load(name).get("address")
-    except (ValueError, OSError):
+    except (HostboxError, OSError):
         return None
 
 
@@ -137,15 +158,49 @@ def the_usual_port(url: str) -> bool:
 
 
 @contextmanager
-def client_at(address: str, token: str | None = None) -> Iterator[Client]:
-    if not address.startswith("ssh://"):
+def client_at(
+    address: str, token: str | None = None, place: str | None = None
+) -> Iterator[Client]:
+    """place names the keychain item a lima:// address came from, to reseal."""
+    if not address.startswith(("ssh://", "lima://")):
         yield Client(address, token)
         return
-    tunnel = Tunnel(parse_ssh(address))
+    ssh = lima_ssh(address) if address.startswith("lima://") else parse_ssh(address)
+    tunnel = Tunnel(ssh, repin(place) if place and ssh.key else None)
     try:
         yield Client(DEFAULT_URL, token, transport=tunnel)
     finally:
         tunnel.close()
+
+
+def repin(place: str) -> Callable[[str], str]:
+    """A restart may give a Mac's virtual machine new host keys. The new pin is
+    read as the first was, through limactl shell while Lima says the virtual
+    machine runs, and never taken from what answered its SSH port."""
+
+    def again(refused: str) -> str:
+        kept = keychain.read(place)
+        if not kept or not kept.address.startswith("lima://"):
+            raise HostKeyRefused(refused)
+        lima, old = lima_ssh(kept.address), kept.address.partition("#")[0]
+        name = lima.destination.removeprefix("lima-")
+        status, key, why = lima_status(name), "", ""
+        if status == "Running":
+            key, why = lima_key(name)
+        if status != "Running":
+            said = f"the virtual machine {name} is {status}: hostbox up starts it"
+        elif not key:
+            said = f"the virtual machine {name} runs, but limactl shell reads no "
+            said += f"host key there: {why}"
+        elif key == lima.key:
+            said = f"the virtual machine {name} runs with the host key pinned here, "
+            said += "so another program answers its SSH port"
+        else:
+            keychain.stored(place, kept._replace(address=f"{old}#{key}"))
+            return key
+        raise HostKeyRefused(f"{refused}; {said}")
+
+    return again
 
 
 def on_this_machine(saved: dict) -> bool:
@@ -160,6 +215,14 @@ def loopback(saved: dict) -> bool:
     split = urlsplit(saved["address"])
     names = split.scheme == "http" and split.hostname in LOOPBACK_NAMES
     return names and "lima" not in saved
+
+
+def through(saved: dict) -> str:
+    """A Mac's owner credential goes only through the channel kept with it,
+    which proves the virtual machine, so its command goes there whole."""
+    kept = keychain.read(saved["owner"])
+    via = kept.address if kept else ""
+    return via if via.startswith(f"lima://{saved['lima']}#") else saved["address"]
 
 
 def owner_here() -> str | None:
@@ -183,7 +246,10 @@ def reach(name: str | None, typed: str = "", agent: bool = False) -> Iterator[Cl
     token = given if given.startswith("hba_") else saved["token"]
     mine = not given and not agent and on_this_machine(saved)
     owner = owner_here() if mine else None
-    with client_at(saved["address"], owner or token) as client:
+    held = not given and not agent and "lima" in saved and "owner" in saved
+    address = through(saved) if held else saved["address"]
+    place = saved["owner"] if address != saved["address"] else None
+    with client_at(address, owner or token, place) as client:
         client.lima, client.address = saved.get("lima"), saved["address"]
         client.sent = "owner" if owner else "env" if token == given else "saved"
         try:

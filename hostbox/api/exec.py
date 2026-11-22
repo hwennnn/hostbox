@@ -12,7 +12,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from hostbox.api import wire
-from hostbox.api.auth import ENDED, acting, caller_id, token_ended
+from hostbox.api.auth import ENDED, acted, acting, caller_id, token_ended
 from hostbox.api.errors import ApiError
 from hostbox.api.lookup import find, ulid
 from hostbox.domain import types as t
@@ -137,8 +137,8 @@ class Run(Attended):
             self.state.seats.give_back(self.row.machine_id)
             took = int((monotonic() - self.began) * 1000)
             self.row = replace(self.row, duration_ms=took)
-            with self.state.store.records() as tx:
-                tx.end_exec(self.row, datetime.now(UTC))
+            row, at = self.row, datetime.now(UTC)
+            await self.state.store.write(lambda tx: tx.end_exec(row, at), records=True)
 
     def ending(self, status: ExitStatus) -> dict[str, object]:
         return {
@@ -187,8 +187,9 @@ async def started(request: Request, machine: t.Machine, body: wire.Exec) -> Run:
         if body.cwd is not None:
             await refuse_bad_cwd(state, machine.instance_id, body.cwd)
         row = record(machine, body)
-        with acting(state.store.records()) as tx:
-            tx.begin_exec(row)
+        # The writer wakes its askers in commit order, so the command is sent before
+        # a revocation that commits after this check can answer.
+        await acted(state.store, lambda tx: tx.begin_exec(row), records=True)
         handle = await state.runtime.exec(machine.instance_id, exec_spec(body, row.id))
     except BaseException as error:
         state.seats.give_back(machine.id)
@@ -289,7 +290,7 @@ async def exec_machine(request: Request, id: str) -> Response:
     body = wire.Exec.parse(await request.body())
     if body.stdin and len(body.stdin.encode()) > STDIN_CAP:
         raise ApiError(Http.TOO_LARGE, "stdin must be at most 1 MiB")
-    with acting(request.app.state.store.transaction()) as tx:
+    with acting(request.app.state.store.read()) as tx:
         machine = find(tx, id)
     if machine.state is not t.MachineState.RUNNING:
         said = f"machine is {machine.state}; exec needs it running"

@@ -78,6 +78,28 @@ def test_an_own_token_uses_the_desktop_of_its_own_machine_alone(hostbox):
     mine.settle(mine.create({"name": "mine", "templateId": "desktop"}))
     assert mine.desktop("mine", {"action": "start"})["running"] is True
     assert refused(lambda: mine.desktop("theirs", {"action": "start"})) == "not_found"
-    for action in ("takeover", "handback", "request_human", "clear_request"):
+    for action in ("takeover", "handback"):
         taken = refused(lambda action=action: mine.desktop("mine", {"action": action}))
-        assert taken == "feature_disabled"
+        assert taken == "permission_denied"
+
+
+def test_an_agent_asks_for_a_person_and_is_blind_while_they_hold_it(agent, hostbox):
+    agent.tool("create_machine", name="d", templateId="desktop")
+    agent.tool("desktop_start", machine="d")
+    asked = agent.tool("desktop_request_human", machine="d", reason="a passkey")
+    assert asked["humanRequested"]["reason"] == "a passkey"
+    boss = owner(hostbox)
+    assert boss.desktop("d", {"action": "takeover"})["yours"] is True
+    blind = agent.refusal("desktop_screenshot", machine="d")
+    assert blind["code"] == "control_held" and "desktop_screenshot" in blind["next"]
+    assert "request_human" in blind["message"]
+    assert agent.tool("desktop_status", machine="d")["controller"] == "human"
+    assert boss.desktop("d", {"action": "handback"})["humanRequested"] is None
+    agent.ask("tools/call", name="desktop_screenshot", arguments=ON_D)
+    agent.tool("desktop_request_human", machine="d", reason="a CAPTCHA")
+    assert agent.tool("desktop_clear_request", machine="d")["humanRequested"] is None
+    assert agent.tool("desktop_action", machine="d", type="key", keys=["Return"]) == {
+        "ok": True}
+    boss.desktop("d", {"action": "takeover"})
+    held = agent.refusal("desktop_action", machine="d", type="type", text="hi")
+    assert held["code"] == "control_held" and "desktop_action" in held["next"]

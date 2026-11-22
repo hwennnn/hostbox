@@ -19,7 +19,31 @@ const (
 	afVsock      = 40
 	blkGetSize64 = 0x80081272
 	ext4ResizeFS = 0x40086610
+	// RNDADDENTROPY is _IOW('R', 0x03, int[2]) and RNDRESEEDCRNG _IO('R', 0x07), the
+	// same on amd64 and arm64.
+	rndAddEntropy = 0x40085203
+	rndReseedCRNG = 0x5207
 )
+
+type guestRandom struct{}
+
+func (guestRandom) addEntropy(info []byte) error { return urandomIoctl(rndAddEntropy, info) }
+
+func (guestRandom) reseed() error { return urandomIoctl(rndReseedCRNG, nil) }
+
+func urandomIoctl(request uintptr, argument []byte) error {
+	device, err := os.Open("/dev/urandom")
+	if err != nil {
+		return err
+	}
+	defer device.Close()
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, device.Fd(), request, uintptr(unsafe.Pointer(unsafe.SliceData(argument))))
+	runtime.KeepAlive(argument)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
 
 func becomeInit() {
 	if os.Getpid() != 1 {

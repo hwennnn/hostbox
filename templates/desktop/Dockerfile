@@ -9,4 +9,6 @@ RUN rm /etc/passwd /etc/group \
     && mv /etc/passwd /etc/group /etc/hostbox/ \
     && ln -s ../run/passwd /etc/passwd \
     && ln -s ../run/group /etc/group
-COPY --chmod=0755 hostbox-desktop /usr/local/bin/
+COPY hostbox-desktop /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/hostbox-desktop
+LABEL hostbox.vcpus=2

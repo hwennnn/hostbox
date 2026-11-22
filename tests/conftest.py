@@ -55,12 +55,24 @@ def no_engine_unless_marked(request, monkeypatch):
         monkeypatch.setattr(docker_socket, "find_docker_socket", reached_the_engine)
 
 
+def pytest_collection_modifyitems(config, items):
+    """A run that names no markers and no test leaves out what needs more than
+    Python, so a bare run on a shared computer builds nothing on its engine."""
+    if config.option.markexpr or any("::" in arg for arg in config.args):
+        return
+    beyond = [item for item in items if any(m in item.keywords for m in BEYOND_PYTHON)]
+    if beyond:
+        config.hook.pytest_deselected(items=beyond)
+        items[:] = [item for item in items if item not in beyond]
+
+
 def pytest_configure(config):
-    """No test, or hostbox it starts, finds this user's home, limactl, or launchd."""
+    """No test, or hostbox it starts, finds this user's home, keychain, limactl,
+    or launchd."""
     home = Path(tempfile.mkdtemp(prefix="hostbox-tests-home-"))
     config.add_cleanup(lambda: shutil.rmtree(home, ignore_errors=True))
     (home / "bin").mkdir()
-    for tool in ("limactl", "launchctl", "caffeinate"):
+    for tool in ("limactl", "launchctl", "caffeinate", "security", "secret-tool"):
         (shim := home / "bin" / tool).write_text(NO.format(tool))
         shim.chmod(0o755)
     os.environ.update(HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}")

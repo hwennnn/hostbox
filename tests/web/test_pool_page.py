@@ -355,3 +355,28 @@ def test_on_a_phone_the_counts_keep_a_dot_between_run_and_err(owner):
     pills = page.split('<div class="pills" data-live>')[1].split("</div>")[0]
     shown = re.sub(r'<(\w+) class="s-hide">.*?</\1>', "", pills)
     assert re.sub(r"<[^>]+>", "", shown) == "0 run·0 err", shown
+
+
+def test_a_machine_that_asks_for_a_person_comes_first_and_links_its_screen(owner):
+    running(owner, "alpha")
+    made = owner.post("/v1/machines", json={"name": "zed", "templateId": "big"}).json()
+    while owner.get(f"/v1/operations/{made['id']}").json()["state"] != "succeeded":
+        pass
+    zed, desk = made["machineId"], f"/v1/machines/{made['machineId']}/desktop"
+    owner.post(desk, json={"action": "start"})
+    reason = "<b>a passkey</b> " + "x" * 239
+    asked = owner.post(desk, json={"action": "request_human", "reason": reason})
+    assert asked.json()["humanRequested"]["reason"] == reason
+    page = owner.get("/").text
+    assert list(rows(page, "machine").values())[0].startswith('<td class="name">zed')
+    line = re.search(r'<tr class="errline asking"[^>]*>(.*?)</tr>', page).group(1)
+    assert "Asks for a person" in line and f'href="/m/{zed}/screen"' in line
+    assert "&lt;b&gt;a passkey&lt;/b&gt; " + "x" * 239 in line and "<b>a" not in line
+    assert re.search(r">\d+s</span> ago", line)
+    needs = page.split('id="needs"')[1].split("</aside>")[0]
+    assert "zed asks for a person" in needs and "hostbox desktop open zed" in needs
+    assert "<b>a passkey" not in needs
+    owner.post(desk, json={"action": "clear_request"})
+    page = owner.get("/").text
+    assert "Asks for a person" not in page and "asks for a person" not in page
+    assert list(rows(page, "machine").values())[0].startswith('<td class="name">alpha')

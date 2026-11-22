@@ -17,6 +17,18 @@ KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0"
 while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do
     for file in $found; do pid=${{file#/proc/}}; kill -9 "${{pid%/environ}}"; done
 done"""
+# The agent's input as hostboxd starts it in a desktop, and the check that ends
+# every such process of desktop's, releases the keys and buttons a killed one
+# held down, and says 0 only then.
+INPUT = "^xdotool (mousemove|click|type|key) "
+END_INPUT = """pkill -KILL -U desktop -f "$0"
+for _ in $(seq 50); do
+    pgrep -U desktop -f "$0" >/dev/null; found=$?
+    [ "$found" = 1 ] && break; [ "$found" = 0 ] || exit 2; sleep 0.1
+done
+[ "$found" = 1 ] || exit 1
+xdotool keyup --delay 0 $(seq 10 255) || exit 3
+for button in 1 2 3; do xdotool mouseup "$button" || exit 3; done"""
 
 
 # A guest's processes go before the host's when the host runs out of memory.

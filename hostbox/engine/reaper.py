@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -10,7 +11,7 @@ from hostbox.domain.idle import STOP_GRACE_SECONDS, Signals, decide
 from hostbox.domain.lifecycle import request
 from hostbox.engine.converger import Converger
 from hostbox.runtime import base
-from hostbox.store.store import Store
+from hostbox.store.store import Store, Transaction
 
 TICK_SECONDS = 15
 PURGE_EVERY = timedelta(hours=1)
@@ -40,7 +41,7 @@ class Reaper:
 
     def look(self) -> list[Plan]:
         now, draining = self._now(), self._converger.draining
-        with self._store.transaction() as tx:
+        with self._store.read() as tx:
             rows, ends = tx.live_machines(), tx.lease_ends()
             busy = {o.machine_id: o.type for o in tx.active_operations()}
         plans = []
@@ -52,57 +53,68 @@ class Reaper:
                 plans.append(Plan(row, *decision))
         return plans
 
-    def act(self, plans: list[Plan]) -> dict[str, object]:
-        actions, stale, metrics = [], 0, self._converger.metrics
-        for machine, kind, trigger in plans:
-            grace = STOP_GRACE_SECONDS if kind is t.OperationType.STOP else None
-            outcome = request(
-                machine, kind, self._runtime.capabilities(), now=self._now(),
-                operation_id=t.OperationId(f"op_{uuid4().hex[:26]}"),
-                trigger=trigger, grace_seconds=grace,
-            )  # fmt: skip
-            if not isinstance(outcome, tuple):
+    def asked(self, plan: Plan) -> tuple[t.Machine, t.Operation] | None:
+        machine, kind, trigger = plan
+        grace = STOP_GRACE_SECONDS if kind is t.OperationType.STOP else None
+        outcome = request(
+            machine, kind, self._runtime.capabilities(), now=self._now(),
+            operation_id=t.OperationId(f"op_{uuid4().hex[:26]}"),
+            trigger=trigger, grace_seconds=grace,
+        )  # fmt: skip
+        return outcome if isinstance(outcome, tuple) else None
+
+    def acted(self, plan: Plan, written: bool) -> None:
+        """What follows a plan's commit, run once it commits."""
+        metrics = self._converger.metrics
+        if not written:
+            metrics.reaper_stale_writes.inc()
+            return
+        self._converger.kick(plan.machine.id)
+        metrics.reaper_actions.labels(plan.trigger).inc()
+
+    async def act(self, plans: list[Plan]) -> dict[str, object]:
+        actions, stale = [], 0
+        for plan in plans:
+            if not (asked := self.asked(plan)):
                 continue
-            row, operation = outcome
-            with self._store.transaction() as tx:
-                written = tx.submit(machine, row, operation)
-            if not written:
+            submit = partial(Transaction.submit, read=plan.machine, row=asked[0])
+            submit = partial(submit, operation=asked[1])
+            if not await self._store.write(submit, partial(self.acted, plan)):
                 stale += 1
-                metrics.reaper_stale_writes.inc()
                 continue
-            self._converger.kick(machine.id)
-            metrics.reaper_actions.labels(trigger).inc()
             actions.append({
-                "machineId": machine.id, "operationId": operation.id,
-                "type": kind, "trigger": trigger,
+                "machineId": plan.machine.id, "operationId": asked[1].id,
+                "type": plan.kind, "trigger": plan.trigger,
             })  # fmt: skip
         return {"actions": actions, "staleWrites": stale}
 
-    def reap(self) -> dict[str, object]:
-        return self.act(self.look())
+    async def reap(self) -> dict[str, object]:
+        return await self.act(self.look())
 
-    def purge(self) -> None:
+    async def purge(self) -> None:
         now = self._now()
-        with self._store.transaction() as tx:
+
+        def purge(tx) -> None:
             tx.purge_idempotency(now)
             tx.purge_tombstones(now)
+
+        await self._store.write(purge)
 
     async def trim(self) -> int:
         """Retention of `events` and `operations`, a batch a commit, so no commit
         holds the loop long."""
         gone = 0
         for _ in range(TRIM_BATCHES):
-            with self._store.transaction() as tx:
-                went = tx.trim_events(self._now())
+            trim = partial(Transaction.trim_events, now=self._now())
+            went = await self._store.write(trim)
             gone += went
             if not went:
                 break
             await asyncio.sleep(0)
         for _ in range(TRIM_BATCHES):
-            with self._store.transaction() as tx:
-                went, self._operations_after = tx.trim_operations(
-                    self._now(), self._operations_after
-                )
+            now, after = self._now(), self._operations_after
+            trim = partial(Transaction.trim_operations, now=now, after=after)
+            went, self._operations_after = await self._store.write(trim)
             gone += went
             if not self._operations_after:
                 break
@@ -115,10 +127,10 @@ class Reaper:
             try:
                 now = self._now()
                 if purge_at is None or now >= purge_at:
-                    self.purge()
+                    await self.purge()
                     purge_at = now + PURGE_EVERY
                 await self.trim()
-                self.reap()
+                await self.reap()
             except Exception:
                 logging.exception("a reaper tick failed")
             await self._sleep(TICK_SECONDS)

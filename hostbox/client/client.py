@@ -84,6 +84,10 @@ def backoff(attempt: int) -> float:
     return FIRST_BACKOFF_SECONDS * 2**attempt * uniform(0.5, 1)
 
 
+class HostKeyRefused(httpx.ConnectError):
+    """ssh refused a Mac's virtual machine's host key: the message names what next."""
+
+
 class Client:
     def __init__(
         self, url: str, token: str | None, transport=None, headers: dict | None = None
@@ -111,8 +115,9 @@ class Client:
     @classmethod
     def from_env(cls) -> "Client":
         given, url = os.environ.get("HOSTBOX_TOKEN", "").strip(), "HOSTBOX_URL"
-        client = cls(os.environ.get(url, DEFAULT_URL), given or stored_token())
-        client.sent = "env" if given else "owner"
+        kept = None if given else stored_token()
+        client = cls(os.environ.get(url, DEFAULT_URL), given or kept)
+        client.sent = "env" if given else "owner" if kept else None
         return client
 
     def _once(self, method: str, path: str, safe: bool, **sent) -> dict:
@@ -142,6 +147,9 @@ class Client:
         return None
 
     def unreached(self, cause: httpx.TransportError, safe: bool) -> HostboxError:
+        if isinstance(cause, HostKeyRefused):
+            said = f"cannot reach hostboxd in the virtual machine: {cause}"
+            return HostboxError(made_here("host_unavailable", said, False))
         died = f" in the virtual machine {self.lima}, which may have died: {UP} again"
         hint = died if self.lima else "; is it up?"
         said = f"cannot reach hostboxd at {self.url}{hint} ({cause})"
@@ -338,6 +346,10 @@ class Client:
 
     def desktop(self, machine: str, body: dict) -> dict:
         return self.request("POST", f"{machine_path(machine)}/desktop", body=body)
+
+    def desktop_action(self, machine: str, body: dict) -> dict:
+        path = f"{machine_path(machine)}/desktop/actions"
+        return self.request("POST", path, body=body)
 
     def screenshot(self, machine: str) -> bytes:
         return self.request("GET", f"{machine_path(machine)}/desktop/screenshot")

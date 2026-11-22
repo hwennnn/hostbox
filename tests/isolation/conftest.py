@@ -216,10 +216,37 @@ def lab(unweakened, runtime, template):
     made.clean()
 
 
+NO_CONTROLS = "a control does deliberate harm: set HOSTBOX_ISOLATION_CONTROLS=1"
+
+
+@pytest.fixture(scope="module")
+def controls(tmp_path_factory, runtime, template):
+    """Each control run at most once, on a hostboxd of its own, so that a contained
+    test that needs its control's harm and the control's own test share one result."""
+    done = {}
+
+    def control(weakening, judge):
+        if os.environ.get("HOSTBOX_ISOLATION_CONTROLS") != "1":
+            done.setdefault(weakening, ("unshown", NO_CONTROLS))
+        if weakening in done:
+            return done[weakening]
+        rig = started(tmp_path_factory.mktemp(weakening), weakening, runtime, template)
+        try:
+            lab = rig.lab(template[0], **options(rig, runtime) | ALONE.get(runtime, {}))
+            done[weakening] = judge(lab)
+        except Exception as why:  # noqa: BLE001 - both tests report it
+            done[weakening] = ("did not run", f"the control did not run: {why!r}")
+        finally:
+            rig.clean()
+        return done[weakening]
+
+    return control
+
+
 @pytest.fixture
 def weakened(tmp_path, runtime, template):
     if os.environ.get("HOSTBOX_ISOLATION_CONTROLS") != "1":
-        pytest.skip("a control does deliberate harm: set HOSTBOX_ISOLATION_CONTROLS=1")
+        pytest.skip(NO_CONTROLS)
     rigs, stopped = [], []
 
     def lab_without(weakening):

@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import pickle
 import posixpath
+import re
 import shlex
 import signal
 import socket
@@ -10,6 +11,7 @@ import time
 import zlib
 from base64 import b64encode
 from collections.abc import AsyncIterator, Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -101,10 +103,12 @@ class _Process:
     status: base.ExitStatus | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     parts: tuple[tuple[Literal["stdout", "stderr"], bytes], ...] = ()
+    saved: Future[None] | None = None
 
     def end(self, status: base.ExitStatus) -> None:
         if self.status is None:
-            self.stop()
+            stopped = self.stop()
+            self.saved = stopped if isinstance(stopped, Future) else None
             self.status = status
             self.ended.set()
 
@@ -115,10 +119,13 @@ class _Process:
 
     async def wait(self) -> base.ExitStatus:
         await self.ended.wait()
+        if self.saved is not None:
+            await asyncio.shield(asyncio.wrap_future(self.saved))
         return self.status
 
     async def kill(self) -> None:
         self.end(KILLED)
+        await self.wait()
 
 
 def _finished(code: int, stdout=b"", stderr=b"", oom_killed=False) -> _Process:
@@ -269,8 +276,8 @@ def _with_faults(cls: type) -> type:
             try:
                 result = await method(self, *args, **kwargs)
             finally:
-                if not name.startswith("list_"):
-                    self._save()
+                if not name.startswith("list_") and (saving := self._save()):
+                    await asyncio.shield(asyncio.wrap_future(saving))
             if name in self.faults.crash_after:
                 self.faults.crash_after.remove(name)
                 raise Crashed(name)
@@ -302,6 +309,7 @@ class FakeRuntime:
         self.recording = recording
         self._capabilities = capabilities
         self._state = state_dir and state_dir / "host.pickle"
+        self._writer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-state")
         self._host = host or self._load()
         self.templates = list(templates)
         self.proxy = Proxy()
@@ -311,10 +319,18 @@ class FakeRuntime:
             return pickle.loads(self._state.read_bytes())
         return FakeHost()
 
-    def _save(self) -> None:
+    def _save(self) -> Future[None] | None:
+        """The host as it is now, written on a thread of one in the order asked, so
+        no sync holds the event loop and an older copy never lands after a newer.
+        A caller that is cancelled while it waits still has its copy written."""
         if self._state:
-            self._state.parent.mkdir(exist_ok=True)
-            durable.write(self._state, pickle.dumps(self._host))
+            return self._writer.submit(self._keep, pickle.dumps(self._host))
+        return None
+
+    def _keep(self, data: bytes) -> None:
+        assert self._state
+        self._state.parent.mkdir(exist_ok=True)
+        durable.write(self._state, data)
 
     def capabilities(self) -> Capabilities:
         return self._capabilities
@@ -326,7 +342,8 @@ class FakeRuntime:
         for instance in self._host.instances.values():
             instance.end_processes()
         self._host.instances.clear()
-        self._save()
+        if saving := self._save():
+            saving.result()
 
     def die(self, instance_id: str, reason: str = "exited") -> None:
         instance = self._host.instances[instance_id]
@@ -571,9 +588,9 @@ class FakeRuntime:
             memory.running[pid] = line
             memory.tokens[pid] = spec.env.get(base.EXEC_TOKEN)
 
-            def stop() -> None:
+            def stop() -> Future[None] | None:
                 memory.running.pop(pid, None)
-                self._save()
+                return self._save()
 
             parts = SCRIPTED[JUST_OVER_THE_HOLD] if line == WRITES_THEN_HANGS else ()
             process = _Process(stop=stop, parts=parts)
@@ -623,6 +640,14 @@ class FakeRuntime:
                 return self._job_helper(instance, spec, job_words)
             case ["hostbox-desktop", *args]:
                 return self._desktop(instance.memory, spec, args)
+            case ["xdotool", *_]:
+                drawn = spec.user == "desktop" and SCREEN in instance.memory.tmp
+                return _finished(0 if drawn else 1)
+            case [*_, base.END_INPUT, pattern] if spec.user == "desktop":
+                memory = instance.memory
+                for pid, line in list(memory.running.items()):
+                    memory.running.pop(pid) if re.search(pattern, line) else None
+                return _finished(0)
             case [*_, base.KILL_BY_TOKEN, token]:
                 memory = instance.memory
                 for pid in [p for p, t in memory.tokens.items() if t == token]:

@@ -1,10 +1,9 @@
 FROM hostbox-template-base
-ARG TARGETARCH
 LABEL hostbox.min_mem_mib="1024" \
     hostbox.egress_hosts='["api.anthropic.com","pypi.org","files.pythonhosted.org","registry.npmjs.org"]'
 ENV DISABLE_AUTOUPDATER=1
 RUN set -eu; \
-    case "$TARGETARCH" in \
+    case "$(dpkg --print-architecture)" in \
     arm64) arch=arm64 \
         claude=ec1abeda9e3a52da2be26e13e5ff912dd9934a33fa23f8ac4184131aa54324a02e84313a771101170ff4cb33bf3c6a9c998462e3998978dfcb9f55d0a8716172 \
         vendor=f73d7bb786db509f540886f8f4ee0fa00fa48bee39ab7addf2767c3de1fab189e52a406577f5e9a3f392de1dd38bde78f9fa2c857e28ee4e53094f0def3cea40 ;; \

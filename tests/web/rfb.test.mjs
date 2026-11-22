@@ -1,7 +1,7 @@
 // hostbox/web/rfb.js against a guest server's bytes, under Node's test runner.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Rfb, update } from "../../hostbox/web/rfb.js";
+import { Rfb, key, keysym, pointer, update } from "../../hostbox/web/rfb.js";
 
 const u16 = (n) => [n >> 8, n & 255];
 const s32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -64,4 +64,17 @@ test("a server that wants a password, or speaks another version, is refused in w
   assert.throws(() => new Rfb().feed(Uint8Array.from(said)), /full/);
   const odd = [...GREETING, 0, 0, ...u16(1), ...rect(0, 0, 1, 1, 16)];
   assert.throws(() => new Rfb().feed(Uint8Array.from(odd)), /encoding 16/);
+});
+
+test("a key is the keysym of what the browser reports, and the pointer is a mask and a place", () => {
+  const sym = (key, code) => keysym({ key, code });
+  const keys = ["a", "A", "é", "€", " ", "Enter", "Tab", "Backspace", "Escape", "ArrowLeft", "Delete", "F1", "F12"];
+  assert.deepEqual(keys.map((k) => sym(k)),
+    [0x61, 0x41, 0xe9, 0x10020ac, 0x20, 0xff0d, 0xff09, 0xff08, 0xff1b, 0xff51, 0xffff, 0xffbe, 0xffc9]);
+  const sided = [["Shift", "ShiftLeft"], ["Shift", "ShiftRight"], ["Control", "ControlLeft"], ["Alt", "AltRight"]];
+  assert.deepEqual(sided.map(([k, c]) => sym(k, c)), [0xffe1, 0xffe2, 0xffe3, 0xffea]);
+  assert.deepEqual(["Dead", "Unidentified", "Meta", "Process"].map((k) => sym(k)), [null, null, null, null]);
+  assert.deepEqual([...key(true, 0x61)], [4, 1, 0, 0, 0, 0, 0, 0x61]);
+  assert.deepEqual([...key(false, 0x10020ac)], [4, 0, 0, 0, 1, 0, 0x20, 0xac]);
+  assert.deepEqual([...pointer(5, 1279, 799)], [5, 5, 4, 255, 3, 31]);
 });

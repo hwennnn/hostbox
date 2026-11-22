@@ -80,7 +80,7 @@ def firecracker(root, monkeypatch, boots):
             launch(vm, spec)
             boots.append(vm.instance_id)
 
-        async def wait_ready(vm, trust=True):
+        async def wait_ready(vm, restored=False):
             return runtime._save(replace(vm, phase="ready")) if len(boots) > 1 else vm
 
         runtime._launch = launched

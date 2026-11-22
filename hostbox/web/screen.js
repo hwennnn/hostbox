@@ -1,15 +1,17 @@
-// The viewer: one view-only connection to a machine's screen, made again with a
-// fresh ticket whenever it ends. It sends the guest RFB's setup and update
-// requests and nothing else: no key, no pointer, no clipboard.
-import { Rfb, update } from "/web/rfb.js";
+// The viewer: a view-only connection to a machine's screen, made again with a
+// fresh ticket whenever it ends, and a control connection in its place while
+// this page holds control. Keys and clicks go out as RFB only then.
+import { Rfb, key, keysym, pointer, update } from "/web/rfb.js";
 
-if (location.hash) history.replaceState(null, "", location.pathname);
+let wanted = new URLSearchParams(location.search).has("control"); // hostbox desktop open --control
+if (location.hash || location.search) history.replaceState(null, "", location.pathname);
 const { machine, name } = document.body.dataset;
 const canvas = document.getElementById("screen"), paint = canvas.getContext("2d");
-const [size, said, why] = ["size", "said", "why"].map((id) => document.getElementById(id));
-const view = canvas.parentElement;
+const [size, said, why, button, back, holds, asked, mode] = ["size", "said", "why", "take", "back", "holds", "asked", "mode"].map((id) => document.getElementById(id));
+const view = canvas.parentElement, desk = `/v1/machines/${machine}/desktop`;
 const GAP = 100; // At most ten updates a second.
 const FIRST = 10000; // How long a connection may take to draw its first frame.
+const LOOK = 2000; // How often the page reads who holds control.
 const AGAIN = "This page connects when it starts.";
 // Each state: its dot, what the page says in place of a live screen, and the command that helps.
 export const told = (state, name, reason = "") => ({
@@ -22,10 +24,33 @@ export const told = (state, name, reason = "") => ({
   "not found": ["", `There is no machine named ${name}.`, ""],
   "can't show this screen": ["r", `The screen sent what this viewer cannot read: ${reason}. Reload to try again.`, ""],
 })[state];
+// Who holds control, as this page knows it: the words that lead, then the rest.
+// typing, away, and cut are this page holding control with the screen focused, not focused, and not live.
+export const holding = (line, since) => ({
+  agent: [`The agent has control${since && ` since ${since}`}.`, "You are watching; nothing you type is sent."],
+  none: ["No one has control: the screen is not running.", ""],
+  taking: ["Taking control.", "Nothing you type is sent yet."],
+  unsure: ["Not in control. Nothing you type is sent.", "hostbox could not confirm the agent stopped. Press Take control to try again."],
+  typing: ["You have control.", "What you type goes to this screen."],
+  away: ["You have control, but the screen is not selected.", "Click the screen to type."],
+  cut: ["You have control, but the screen is disconnected.", "Nothing you type is sent until it is back."],
+  giving: ["Handing back.", "Nothing you type is sent."],
+  kept: ["Not handed back. Nothing you type is sent.", "hostbox could not confirm the hand-back. Press Hand back to try again."],
+  other: [`Another window took control at ${since}.`, "Nothing you type is sent from here. Take control takes it back."],
+  lapsed: [`This page lost the screen at ${since}, so the agent has control again.`, "Nothing you type is sent."],
+})[line];
 const STATE = { machine_not_running: "stopped", desktop_not_running: "not started", unsupported_on_runtime: "no screen", not_found: "not found" };
 const FINAL = ["not found", "no screen"];
 const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
-let [wait, framed] = [1000, false];
+const clock = (at) => (at ? new Date(at).toTimeString().slice(0, 5) : "");
+let [wait, framed, current] = [1000, false, null];
+// passing: the takeover answered, so the guest has no agent input left and the relay passes this session's.
+// turn: a takeover or hand-back that answered, after which an older status read says nothing.
+const control = { state: "agent", since: "", reason: "", passing: false, fresh: true, turn: 0, line: "", asked: "" };
+const OFF = ["not started", "stopped", "no screen", "not found"];
+let [showing, focused] = ["connecting", false];
+const down = new Map();
+let [mask, at] = [0, [0, 0]];
 
 // Once a frame was shown it stays, dimmed whenever it is not live.
 function show(state, reason) {
@@ -37,6 +62,38 @@ function show(state, reason) {
   why.replaceChildren(body, ...(command ? [doing] : []));
   [why.hidden, canvas.hidden, size.hidden] = [!body, !framed, state !== "connected"];
   view.classList.toggle("stale", framed && state !== "connected");
+  showing = state;
+  hold();
+}
+
+const may = () => control.state === "yours" && current?.input;
+
+function hold(state = control.state, reason = control.reason) {
+  [control.state, control.reason] = [state, reason];
+  const [held, off] = [Boolean(may()), OFF.includes(showing)];
+  const line = state === "yours" ? (held ? (focused ? "typing" : "away") : "cut")
+    : off && ["agent", "other", "lapsed", "unsure"].includes(state) ? "none" : state;
+  const [lead, rest] = holding(line, clock(control.since)), whole = [lead, rest].join(" ").trim();
+  if (holds.title !== whole + (reason && `\n${reason}`)) {
+    const lost = ["typing", "away"].includes(control.line) && ["other", "lapsed", "cut"].includes(line);
+    holds.setAttribute("role", lost ? "alert" : "status");
+    holds.replaceChildren(el("b", lead), rest && ` ${rest}`);
+    holds.title = whole + (reason && `\n${reason}`);
+  }
+  control.line = line;
+  const handing = ["yours", "kept", "giving"].includes(state);
+  button.textContent = handing ? "Hand back" : "Take control";
+  button.title = handing ? "The agent gets control back. Closing this page gives it back in 30 seconds too." : "";
+  button.disabled = ["taking", "giving"].includes(state) || (!handing && !current);
+  back.hidden = state !== "unsure";
+  view.classList.toggle("held", held);
+  view.classList.toggle("typing", line === "typing");
+  holds.parentElement.classList.toggle("on", line === "typing");
+  [mode.textContent, document.title] = held ? ["you control", `you control · ${name} screen · hostbox`] : ["view only", `${name} screen · hostbox`];
+  mode.classList.toggle("on", held);
+  canvas.setAttribute("aria-label", `${name} screen, ${mode.textContent}`);
+  if (asked.dataset.reason !== control.asked) asked.replaceChildren(el("span", "Asks for a person:"), ` ${control.asked}`);
+  [asked.hidden, asked.dataset.reason] = [!control.asked || off, control.asked];
 }
 
 document.addEventListener("click", (event) => {
@@ -45,12 +102,71 @@ document.addEventListener("click", (event) => {
   copy && navigator.clipboard.writeText(copy.dataset.copy).then(copied("Copied"), copied("Select it"));
 });
 
-async function post(path, body) {
+async function post(path, body, ms = 10000) {
   const headers = { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() };
-  const sent = { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) };
+  const sent = { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) };
   const answer = await fetch(path, sent).catch(() => null);
   const read = await answer?.json().catch(() => null);
   return answer?.ok ? [read, null] : [null, read?.error ?? { code: "unanswered", message: "hostboxd did not answer." }];
+}
+
+const send = (bytes) => current?.ws.readyState === 1 && current.ws.send(bytes);
+
+// Every key and button this page pressed is let go before control leaves it.
+function release() {
+  down.forEach((sym) => send(key(false, sym)));
+  down.clear();
+  if (mask) send(pointer((mask = 0), ...at));
+}
+
+async function take() {
+  wanted = false;
+  hold("taking", "");
+  const [d, refused] = await post(desk, { action: "takeover" }, 45000);
+  control.turn++;
+  if (!d) return hold("unsure", refused.message.replace(/(: take over again, or hand back)?\.?$/, ""));
+  control.since = d.controllerSince;
+  // Two takeovers at once: the answer says whose it is, and only that page may send.
+  if (!d.yours) return hold(d.controller === "human" ? "other" : "agent", "");
+  control.passing = true;
+  current?.input ? (hold("yours"), canvas.focus?.()) : watch();
+}
+
+async function give() {
+  release();
+  [control.passing, control.fresh] = [false, false];
+  hold("giving", "");
+  const [d, refused] = await post(desk, { action: "handback" });
+  control.turn++;
+  if (d) control.since = d.controllerSince;
+  d ? hold("agent") : hold("kept", refused.message.replace(/\.$/, ""));
+  if (current?.input) watch();
+}
+
+button.addEventListener("click", () => (["yours", "kept"].includes(control.state) ? give() : take()));
+back.addEventListener("click", give);
+
+// The desktop object, read every LOOK: who holds control, and whether the agent asks for a person.
+async function look() {
+  const turn = control.turn;
+  const [d, refused] = await post(desk, { action: "status" });
+  setTimeout(look, LOOK);
+  control.asked = d?.humanRequested?.reason ?? "";
+  hold();
+  if (turn !== control.turn || control.state === "giving" || refused?.code === "unanswered") return;
+  const mine = d?.controller === "human" && d.yours, was = control.state;
+  // A takeover that answered still waits for its control connection: a read that it is not ours ends it.
+  if (was === "taking" && (mine || !control.passing)) return;
+  if (mine && (control.fresh || wanted) && !control.passing) return take();
+  control.fresh = false;
+  if (mine && (control.passing || ["unsure", "kept"].includes(was))) return;
+  if (d) control.since = d.controllerSince;
+  release();
+  control.passing = false;
+  const kept = ["yours", "unsure", "lapsed"].includes(was);
+  hold(mine ? "unsure" : d?.controller === "human" ? "other" : kept && d ? "lapsed" : "agent",
+    mine ? "This page's session holds control, but has not confirmed the agent's input ended." : "");
+  if (d && current?.input) watch();
 }
 
 function again() {
@@ -62,7 +178,7 @@ function again() {
 async function failed(error) {
   if (["missing_key", "invalid_key"].includes(error?.code)) return location.reload();
   if (!error) {
-    const [desktop, refused] = await post(`/v1/machines/${machine}/desktop`, { action: "status" });
+    const [desktop, refused] = await post(desk, { action: "status" });
     error = desktop?.running === false ? { code: "desktop_not_running" } : refused;
   }
   if (error?.code === "machine_not_running") {
@@ -75,13 +191,15 @@ async function failed(error) {
   if (!FINAL.includes(state)) again();
 }
 
+// A connection becomes current once it has drawn a frame, and closes the one before.
 async function watch() {
-  const [given, refused] = await post(`/v1/machines/${machine}/access`, { purpose: "vnc", viewOnly: true });
-  if (!given) return failed(refused);
+  const input = control.passing;
+  const [given, refused] = await post(`/v1/machines/${machine}/access`, { purpose: "vnc", viewOnly: !input });
+  if (!given) return current ? again() : failed(refused);
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${scheme}://${location.host}${given.url}`, ["hostbox-vnc.v1", `hostbox-ticket.${given.ticket}`]);
   ws.binaryType = "arraybuffer";
-  const rfb = new Rfb();
+  const rfb = new Rfb(), me = { ws, input };
   let [seen, whole, asked, live, screen] = [false, false, 0, false, null];
   const ask = (incremental) => {
     asked = Date.now();
@@ -107,7 +225,12 @@ async function watch() {
         fits();
         size.lastChild.textContent = `${screen.width} × ${screen.height}`;
         [live, wait, framed] = [true, 1000, true];
+        if (current && current !== me) [current.ws.onclose = null, current.ws.close()];
+        current = me;
+        if (input && control.passing && control.state === "taking") [control.state] = ["yours", canvas.focus?.()];
         show("connected");
+        if (wanted) take();
+        else if (input !== control.passing) watch();
       }
       setTimeout(ask, Math.max(0, asked + GAP - Date.now()), !whole);
       whole = false;
@@ -121,10 +244,68 @@ async function watch() {
     } catch (error) {
       ws.onclose = null;
       ws.close();
+      if (current === me) current = null;
       show("can't show this screen", error.message);
     }
   };
-  ws.onclose = () => (seen ? (show("reconnecting"), again()) : failed(null));
+  ws.onclose = () => {
+    if (current !== me && current) return again();
+    current = null;
+    seen ? (show("reconnecting"), again()) : failed(null);
+  };
 }
 
+function place(event) {
+  const box = canvas.getBoundingClientRect(), fit = (n, of, side) => Math.max(0, Math.min(of - 1, Math.floor(n * of / side)));
+  at = [fit(event.clientX - box.left, canvas.width, box.width), fit(event.clientY - box.top, canvas.height, box.height)];
+}
+const BIT = [1, 2, 4];
+// The browser's buttons are left 1, right 2, middle 4; RFB's are left 1, middle 2, right 4.
+const held = (buttons) => (buttons & 1) | (buttons & 4 ? 2 : 0) | (buttons & 2 ? 4 : 0);
+const pressed = (on) => (event) => {
+  const bit = BIT[event.button];
+  if (!may() || !bit || (!on && !(mask & bit))) return;
+  event.preventDefault();
+  if (on) canvas.focus?.();
+  place(event);
+  mask = on ? mask | bit : mask & ~bit;
+  send(pointer(mask, ...at));
+};
+canvas.addEventListener("mousedown", pressed(true));
+// A button let go outside the screen is let go in the guest too.
+document.addEventListener("mouseup", pressed(false));
+canvas.addEventListener("mousemove", (event) => {
+  if (!may()) return;
+  if (event.buttons !== undefined) mask &= held(event.buttons);
+  place(event);
+  send(pointer(mask, ...at));
+});
+canvas.addEventListener("contextmenu", (event) => may() && event.preventDefault());
+canvas.addEventListener("wheel", (event) => {
+  if (!may()) return;
+  event.preventDefault();
+  const turn = event.deltaY < 0 ? 8 : event.deltaY > 0 ? 16 : event.deltaX < 0 ? 32 : 64;
+  place(event);
+  [mask | turn, mask].forEach((m) => send(pointer(m, ...at)));
+});
+// The browser keeps its shortcuts with Cmd, and those it never gives a page.
+canvas.addEventListener("keydown", (event) => {
+  // A key held repeats as what it first pressed, so its release names the same key.
+  const sym = !event.metaKey && may() && (down.get(event.code) ?? keysym(event));
+  if (!sym) return;
+  event.preventDefault();
+  down.set(event.code, sym);
+  send(key(true, sym));
+});
+canvas.addEventListener("keyup", (event) => {
+  const sym = down.get(event.code);
+  if (!may() || !sym) return;
+  event.preventDefault();
+  down.delete(event.code);
+  send(key(false, sym));
+});
+canvas.addEventListener("focus", () => { focused = true; hold(); });
+canvas.addEventListener("blur", () => { focused = false; release(); hold(); });
+
 watch();
+look();

@@ -129,7 +129,7 @@ def test_the_flag_decides_the_admin_tools(offered, served, admin):
 def test_a_planted_route_without_a_tool_fails(offered, served, admin):
     found = differences(offered, served | {PLANTED}, PAGE, admin)
     assert found["served, no offered tool"] == {PLANTED}
-    found = differences(offered, served | {SCREENSHOT}, PAGE, admin)
+    found = differences(offered - {"desktop_action"}, served, PAGE, admin)
     assert "desktop_action" in found["routes served, tool not offered"]
 
 
@@ -137,7 +137,7 @@ def test_a_withheld_tool_cannot_hide_its_served_route(offered, served, admin):
     both = f"`{PLANTED}`, `{SCREENSHOT}`"
     page = PAGE.replace(TOOLS_TABLE, TOOLS_TABLE + ROW.format(route=both))
     assert rows_routes(page) >= {PLANTED, SCREENSHOT}
-    assert SCREENSHOT not in served
+    assert SCREENSHOT in served
     found = differences(offered, served | {PLANTED}, page, admin)
     assert found["served, no offered tool"] == {PLANTED}
 
@@ -145,7 +145,7 @@ def test_a_withheld_tool_cannot_hide_its_served_route(offered, served, admin):
 def test_a_tool_offered_before_its_route_is_served_fails(offered, served, admin):
     found = differences(offered, served - {"DELETE /v1/machines/{id}"}, PAGE, admin)
     assert found["tool offered, routes not served"] == {"delete_machine"}
-    found = differences(offered | {"desktop_action"}, served, PAGE, admin)
+    found = differences(offered, served - {SCREENSHOT}, PAGE, admin)
     assert found["tool offered, routes not served"] == {"desktop_action"}
 
 

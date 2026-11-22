@@ -1,7 +1,9 @@
+import csv
 import hashlib
 import json
 import shutil
 import sys
+import zipfile
 from dataclasses import dataclass
 from os.path import lexists
 from pathlib import Path, PurePosixPath
@@ -68,8 +70,41 @@ def mark_done(home: Path) -> None:
     durable.write(home / DONE_MARK, f"{home.name}\n".encode(), 0o644)
 
 
-def check_unfinished(box: Box, release: Release) -> None:
+def code(record: str) -> set[tuple[str, str]]:
+    """Each file a wheel's RECORD lists in its package, by path and hash, which uv
+    copies into site-packages as listed, whichever release's code unpacked it."""
+    rows = csv.reader(record.splitlines())
+    skipped = (".dist-info", ".data", "..")
+    return {
+        (row[0], row[1]) for row in rows
+        if len(row) > 1 and not row[0].split("/")[0].endswith(skipped)
+    }  # fmt: skip
+
+
+def same_build(home: Path, release: Release) -> bool:
+    kept = json.loads((home / "release/manifest.json").read_text())
+    if kept != json.loads((release.folder / "manifest.json").read_text()):
+        return False
+    for wheel in (release.folder / "wheels").glob("hostbox-*.whl"):
+        dist = "-".join(wheel.name.split("-")[:2]) + ".dist-info"
+        installed = list(home.glob(f"lib/python*/site-packages/{dist}/RECORD"))
+        with zipfile.ZipFile(wheel) as zipped:
+            record = zipped.read(f"{dist}/RECORD").decode()
+        if len(installed) != 1 or code(installed[0].read_text()) != code(record):
+            return False
+    return True
+
+
+def check_unpacked(box: Box, release: Release) -> None:
+    """A version names one build, and a folder that is not unpacked is mended."""
     home = box.at(OPT) / release.version
+    if unpacked(home) and not same_build(home, release):
+        raise Refused(
+            f"a different build of {release.version} is already unpacked at {home}: "
+            "one version is one build. Build this one under a new version and run "
+            "hostbox host upgrade --from it, or hostbox host uninstall first, which "
+            "keeps the data"
+        )
     if not unpacked(home):
         python = not_from(home / "python", release.folder / "python")
         if strays := python + not_from(home / "release", release.folder):
@@ -84,7 +119,7 @@ def unpack(box: Box, release: Release) -> Path:
         # The release before marks with an empty file, then runs this from it.
         mark_done(home)
         return home
-    check_unfinished(box, release)
+    check_unpacked(box, release)
     uv, python, kept = str(release.folder / "uv"), home / "python", home / "release"
     home.mkdir(parents=True, exist_ok=True)
     (home / MADE_MARK).touch()

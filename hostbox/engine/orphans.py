@@ -33,8 +33,8 @@ async def kill_orphan(store: Store, runtime: Runtime, row: t.Exec) -> bool:
             raise RuntimeUnavailable(f"the kill of {row.id} did not finish")
     now = datetime.now(UTC)
     took = int((now - row.started_at).total_seconds() * 1000)
-    with store.records() as tx:
-        tx.end_exec(replace(row, exit_code=KILLED_EXIT_CODE, duration_ms=took), now)
+    ended = replace(row, exit_code=KILLED_EXIT_CODE, duration_ms=took)
+    await store.write(lambda tx: tx.end_exec(ended, now), records=True)
     return True
 
 

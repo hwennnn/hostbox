@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -195,7 +196,8 @@ SECOND_MACHINES = (
 def second_schema(path, machines=(), keys=()):
     """A database as schema 2 made it, whose machine rowids a purge can free."""
     rest = SCHEMA.read_text().split(";", 1)[1]
-    meta = f"{META}; INSERT INTO meta VALUES ('{UUID(int=1)}', 2)"
+    meta = f"{META}; INSERT INTO meta (install_id, schema_version) VALUES "
+    meta += f"('{UUID(int=1)}', 2)"
     with closing(sqlite3.connect(path)) as db:
         db.executescript(f"{meta}; {SECOND_MACHINES}; {rest}")
         db.execute(MIGRATIONS[3][0])
@@ -206,6 +208,7 @@ def second_schema(path, machines=(), keys=()):
                 Transaction(db).remember(replace(idempotency(key), response=key))
         db.execute("ALTER TABLE machines DROP COLUMN start_on_boot")
         db.execute("ALTER TABLE tokens DROP COLUMN made_by")
+        db.execute("ALTER TABLE meta DROP COLUMN runtime")
 
 
 def test_a_second_schema_keeps_its_machines_and_never_reuses_a_seq(tmp_path):
@@ -373,12 +376,72 @@ def test_a_command_still_running_keeps_its_record_past_200(tmp_path):
     store.close()
 
 
-def test_exec_records_do_not_wait_for_the_disk(tmp_path):
-    store = Store(tmp_path / "db")
+def test_no_commit_syncs_the_disk_and_a_flush_does_once(tmp_path):
+    store, synced = Store(tmp_path / "db"), []
+    store._fsync_wal = lambda: synced.append(store._written)
+    for opened in (store.records, store.transaction):
+        with opened() as tx:
+            pragma = tx._conn.execute
+            assert pragma("PRAGMA synchronous").fetchone()[0] == 1
+            assert pragma("PRAGMA wal_autocheckpoint").fetchone()[0] == 0
     with store.records() as tx:
-        assert tx._conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+        tx.begin_exec(exec_row(0))
+    asyncio.run(store.flush())
+    assert synced == []
     with store.transaction() as tx:
-        assert tx._conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+        tx.insert_machine(machine())
+    with store.transaction() as tx:
+        tx.write_machine(tx.machine("m_1"))
+
+    async def twice():
+        await asyncio.gather(store.flush(), store.flush(1))
+
+    asyncio.run(twice())
+    asyncio.run(store.flush())
+    assert synced == [2]
+    store.close()
+
+
+class Overlapped:
+    """The checkpointer, with a commit landing past what each unlocked pass can see."""
+
+    def __init__(self, store, path):
+        self.store, self.real = store, store._checkpointer
+        self.reader = sqlite3.connect(path)
+
+    def execute(self, sql):
+        if self.store._lock._is_owned():
+            return self.real.execute(sql)
+        self.reader.execute("BEGIN")
+        self.reader.execute("SELECT count(*) FROM machines").fetchone()
+        with self.store.transaction() as tx:
+            tx.write_machine(tx.machine("m_1"))
+        try:
+            return self.real.execute(sql)
+        finally:
+            self.reader.commit()
+
+
+@pytest.mark.parametrize("overlapped", [False, True])
+def test_the_wal_is_reused_under_sustained_writes(tmp_path, monkeypatch, overlapped):
+    monkeypatch.setattr("hostbox.store.store.WAL_FRAMES", 128)
+    store = Store(tmp_path / "db")
+    with store.transaction() as tx:
+        tx.insert_machine(machine())
+    if overlapped:
+        store._checkpointer = Overlapped(store, tmp_path / "db")
+    salts, sizes = set(), []
+    for _ in range(300):
+        with store.transaction() as tx:
+            tx.write_machine(tx.machine("m_1"))
+        store._checkpoint()
+        salts.add(store._wal.read_bytes()[16:24])
+        sizes.append(store._wal.stat().st_size)
+    assert max(sizes) < 200 * (4096 + 24), sizes[::50]
+    assert len(salts) > 100 if not overlapped else len(salts) > 2
+    if overlapped:
+        store._checkpointer.reader.close()
+        store._checkpointer = store._checkpointer.real
     store.close()
 
 
@@ -391,5 +454,21 @@ def test_the_migration_to_schema_5_records_no_maker_for_a_token(tmp_path):
         old = ("tok_1", "old", "own", None, 4, "s", NOW.isoformat(), None, None, None)
         db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,?,?,?,?)", old)
     with closing(Store(path)) as store, store.transaction() as tx:
-        assert store.meta.schema_version == SCHEMA_VERSION == 5
+        assert store.meta.schema_version == SCHEMA_VERSION
         assert tx.token_by_ref("old").made_by is None
+
+
+def test_the_migration_to_schema_6_records_no_runtime(tmp_path):
+    path = tmp_path / "hostbox.sqlite3"
+    second_schema(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        for version in (3, 4):
+            for statement in MIGRATIONS[version]:
+                db.execute(statement)
+        db.execute("UPDATE meta SET schema_version = 5")
+    with closing(Store(path)) as store:
+        assert store.meta.schema_version == SCHEMA_VERSION == 6
+        assert (store.meta.install_id, store.meta.runtime) == (str(UUID(int=1)), None)
+        store.record_runtime("docker")
+    with closing(Store(path)) as store:
+        assert store.meta.runtime == "docker"

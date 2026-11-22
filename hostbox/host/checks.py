@@ -70,8 +70,9 @@ def fits_now(budget_mib: int, held_mib: int | None, f: HostFacts) -> PoolMemory:
     """What the pool may still take, its budget less what machines hold, against the
     budget the sizing rule gives now. Held unknown counts the whole budget."""
     _, room = mem_budget(
-        f.mem_total_mib, f.mem_available_mib, f.swap_used_mib, f.dedicated
-    )
+        f.mem_total_mib, f.mem_available_mib, f.swap_used_mib,
+        f.dedicated or bool(f.mem_choice),
+    )  # fmt: skip
     room, may_take = max(room, 0), budget_mib - (held_mib or 0)
     return PoolMemory(budget_mib, held_mib, may_take, room, max(may_take - room, 0))
 
@@ -128,6 +129,7 @@ def _sized(f: HostFacts, disk_free_gib: int) -> Pool:
         f.mem_total_mib, f.mem_available_mib, f.cpus, disk_free_gib,
         overhead_mib=DOCKER_OVERHEAD_MIB, dedicated=f.dedicated,
         swap_used=f.swap_used_mib, room_gib=f.pool_choice, guests=f.guests_mib or 0,
+        mem_mib=f.mem_choice,
     )  # fmt: skip
 
 

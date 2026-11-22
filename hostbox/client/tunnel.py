@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import secrets
@@ -8,7 +9,8 @@ import socket
 import subprocess
 import sys
 import termios
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from getpass import getpass
 from pathlib import Path
 from tempfile import mkdtemp
@@ -18,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from hostbox.client.client import HostboxError, made_here
+from hostbox.client.client import HostboxError, HostKeyRefused, made_here
 
 HOSTBOXD = "127.0.0.1:8817"
 OPEN_SECONDS = 30
@@ -30,12 +32,17 @@ OPTIONS = ("-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15")
 ALONE = ("-o", "ControlMaster=no", "-o", "ControlPath=none")
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 ADDRESS = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9._:-]*")
+HOST_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+KEY_FILE = "/etc/ssh/ssh_host_ed25519_key.pub"
+KEY_REFUSED = "Host key verification failed"
 
 
 @dataclass(frozen=True)
 class Ssh:
     destination: str
     port: int | None = None
+    # A Mac's virtual machine: Lima's config and identity, and this host key only.
+    key: str = ""
 
     def command(self, *rest: str) -> list[str]:
         port = ["-p", str(self.port)] if self.port else []
@@ -53,8 +60,29 @@ def parse_ssh(address: str) -> Ssh:
     return Ssh(f"{user}@{host}" if user else host, port)
 
 
+def lima_ssh(address: str) -> Ssh:
+    """lima://NAME#KEY: the virtual machine Lima calls NAME, proved by KEY."""
+    name, _, key = address.removeprefix("lima://").partition("#")
+    if not PART.fullmatch(name) or not HOST_KEY.fullmatch(key):
+        raise ValueError(f"{address!r} is not a Lima virtual machine and its key")
+    return Ssh(f"lima-{name}", key=key)
+
+
 def tunnel_command(ssh: Ssh, path: str) -> list[str]:
-    return ssh.command("-N", "-L", f"{path}:{HOSTBOXD}", *OPTIONS)
+    pinned = []
+    if ssh.key:
+        # Lima's own config trusts any key at its port, which a squatter can hold
+        # while the virtual machine is down; the command line beats the file.
+        lima = Path(os.environ.get("LIMA_HOME") or Path.home() / ".lima")
+        config = lima / ssh.destination.removeprefix("lima-") / "ssh.config"
+        known = Path(path).with_name("known_hosts")
+        pinned = ["-F", str(config)] + [w for x in (
+            "StrictHostKeyChecking=yes", "NoHostAuthenticationForLocalhost=no",
+            f"UserKnownHostsFile={known}", "GlobalKnownHostsFile=/dev/null",
+            f"HostKeyAlias={ssh.destination}", "HostKeyAlgorithms=ssh-ed25519",
+            "UpdateHostKeys=no", "KnownHostsCommand=none",
+        ) for w in ("-o", x)]  # fmt: skip
+    return ssh.command("-N", "-L", f"{path}:{HOSTBOXD}", *OPTIONS, *pinned)
 
 
 # No saved host has this name. A command sent to a host names it, so the account
@@ -212,6 +240,26 @@ def in_lima(
     return ran(["limactl", "shell", "--workdir", "/", name, *words], given)
 
 
+def lima_key(name: str) -> tuple[str, str]:
+    """The virtual machine's host key, read as root through Lima's shell, or why not."""
+    status, out, said = in_lima(name, "cat", KEY_FILE)
+    key = " ".join(out.split()[:2])
+    if status == 0 and HOST_KEY.fullmatch(key):
+        return key, ""
+    return "", said or out.strip() or f"it exited {status}"
+
+
+def lima_status(name: str) -> str:
+    for line in ran(["limactl", "list", "--format", "json"])[1].splitlines():
+        try:
+            vm = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(vm, dict) and vm.get("name") == name:
+            return str(vm.get("status"))
+    return "not listed by limactl"
+
+
 def ran(command: list[str], given: str | None = None) -> tuple[int | None, str, str]:
     stdin = {"stdin": subprocess.DEVNULL} if given is None else {"input": given}
     try:
@@ -236,12 +284,19 @@ def fetch_code(ssh: Ssh) -> str:
 
 
 class Tunnel(httpx.BaseTransport):
-    def __init__(self, ssh: Ssh) -> None:
+    def __init__(self, ssh: Ssh, repin: Callable[[str], str] | None = None) -> None:
         self.ssh, self.folder = ssh, Path(mkdtemp(prefix="hostbox-"))
+        # Given the refusal, a new host key for a Mac's virtual machine, once.
+        self.repin = repin
         self.path, self.said = self.folder / "tunnel", self.folder / "ssh.log"
         self.process: subprocess.Popen | None = None
         self.turn = Lock()
         self.http = httpx.HTTPTransport(uds=str(self.path))
+        self.pin()
+
+    def pin(self) -> None:
+        if key := self.ssh.key:
+            (self.folder / "known_hosts").write_text(f"{self.ssh.destination} {key}\n")
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         with self.turn:
@@ -275,7 +330,17 @@ class Tunnel(httpx.BaseTransport):
                     f"ssh exited at once with status {self.process.returncode}"
                     " and wrote nothing"
                 )
-                raise httpx.ConnectError(f"ssh to {self.ssh.destination}: {said}")
+                said = f"ssh to {self.ssh.destination}: {said}"
+                if self.ssh.key and KEY_REFUSED in said:
+                    if not (repin := self.repin):
+                        again = "hostbox connect local pairs this computer again"
+                        raise HostKeyRefused(f"{said}; {again}")
+                    self.repin = None
+                    self.ssh = replace(self.ssh, key=repin(said))
+                    self.pin()
+                    return self.open()
+                said += "; hostbox up starts the virtual machine" * bool(self.ssh.key)
+                raise httpx.ConnectError(said)
             if self.listening():
                 return
             sleep(POLL_SECONDS)

@@ -83,7 +83,9 @@ def test_a_desktop_started_through_the_api_is_drawn_and_walled(rig):
     assert (on["running"], on["width"], on["height"]) == (True, 1280, 800)
     assert first_drawn(rig, rig.home / "one.png", began) == (1280, 800)
     assert rig.client.exec("d", {"cmd": f"printenv {key}"})["stdout"] == value + "\n"
-    container, = left(rig.install_id)[0]
+    # The machine's own container: the install's egress proxy carries no machine label.
+    ours = f"label=hostbox.install={rig.install_id}"
+    container, = docker("ps", "-q", "-f", ours, "-f", "label=hostbox.machine")
     checked = docker("exec", "--privileged", "-u", "0", container, "python3", "-c", """
 import pathlib, subprocess, sys
 pids = subprocess.check_output(['pgrep', '-u', 'desktop'], text=True).split()
