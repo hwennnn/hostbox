@@ -53,6 +53,16 @@ def test_a_rebuild_keeps_the_digest_a_stopped_machine_needs(tmp_path):
 
 
 @pytest.mark.docker
+def test_a_built_base_has_nothing_left_to_upgrade_from_the_pin():
+    built = template.build("base")
+    asked = "apt-get update -qq && apt-get -s upgrade"
+    argv = ["docker", "run", "--rm", "--user", "0", "--entrypoint", "sh", built]
+    said = subprocess.run([*argv, "-c", asked], capture_output=True, text=True)
+    assert said.returncode == 0, said.stderr
+    assert "\n0 upgraded, 0 newly installed" in said.stdout, said.stdout
+
+
+@pytest.mark.docker
 def test_exported_filesystem_has_the_users_and_the_agent(tmp_path):
     template.build("base")
     agent, rootfs = tmp_path / "agent", tmp_path / "base.ext4"

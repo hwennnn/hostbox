@@ -14,13 +14,20 @@ from datetime import UTC, datetime
 from functools import partial
 from math import inf
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 from urllib.parse import quote
 
 from hostbox.bench import slo
 from hostbox.bench.report import percentiles
-from hostbox.bench.run import CannotMeasure, commit, host_facts, listening, own_hostboxd
+from hostbox.bench.run import (
+    CannotMeasure,
+    commit,
+    host_facts,
+    listening,
+    own_hostboxd,
+    text,
+)
 from hostbox.bench.scenarios import FAILED, one_create, sample
 from hostbox.bench.sides import Hostbox, runtime_view
 from hostbox.client.client import Client, HostboxError
@@ -34,6 +41,16 @@ from hostbox.runtime.fake import TRAP_TERM, FakeRuntime
 ROUND_SECONDS = 120
 DISK_SECONDS = 330
 KINDS = ("interactive", "batch")
+PROC_STAT = Path("/proc/stat")
+PRESSURE = Path("/proc/pressure/cpu")
+SHARE_LIMIT = 0.5  # of the host's CPUs, or of the time, in either window
+SHARE_MOVED = 0.1  # between the windows
+HOST = ("busy", "total", "stalled", "waited")
+SHARES = (
+    ("otherShare", "other work's share of the host's CPUs"),
+    ("stalledShare", "the share of the time a thread waited for a CPU"),
+    ("waitedShare", "the share of the host's CPU time spent waiting for a disk"),
+)
 
 
 class Mine:
@@ -84,6 +101,10 @@ class Daemon:
                 argv, cwd=slo.HERE, env=env, stdout=log, stderr=log
             )
         listening(self.process, self.home)
+
+    def cpu(self) -> float | None:
+        pid = self.process.pid if self.process else holder(self.home / "hostboxd.pid")
+        return pid and cpu_time(pid)
 
     def stop(self) -> None:
         if self.process:
@@ -194,12 +215,113 @@ def growth(client: Client, start: dict | None) -> float | None:
     return disk and round(disk["usedGiB"] - start["usedGiB"], 1)
 
 
+def cpu_time(pid: int) -> float | None:
+    """A process's user and system CPU seconds, on Linux with those of the helpers
+    it started and waited for: /proc there, `ps` elsewhere."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return sum(int(x) for x in fields[11:15]) / os.sysconf("SC_CLK_TCK")
+    except OSError:
+        said = text("ps", "-o", "time=", "-p", str(pid))
+    if not said:
+        return None
+    days, _, clock = said.rpartition("-")
+    seconds = sum(float(x) * 60**i for i, x in enumerate(reversed(clock.split(":"))))
+    return int(days or 0) * 86400 + seconds
+
+
+def host_cpu() -> dict:
+    """The host's busy and total CPU seconds from /proc/stat, and the seconds some
+    thread waited for a CPU from /proc/pressure/cpu, where the kernel keeps them."""
+    said: dict = dict.fromkeys(HOST)
+    tick = os.sysconf("SC_CLK_TCK")
+    with suppress(OSError, ValueError):
+        cpu = [int(x) for x in PROC_STAT.read_text().split("\n", 1)[0].split()[1:9]]
+        user, nice, system, idle, iowait, irq, softirq, steal = cpu
+        busy = user + nice + system + irq + softirq + steal
+        total = (busy + idle + iowait) / tick
+        said |= {"busy": busy / tick, "total": total, "waited": iowait / tick}
+    with suppress(OSError, ValueError, IndexError):
+        some = PRESSURE.read_text().split("\n", 1)[0]
+        said["stalled"] = int(some.rsplit("total=", 1)[1]) / 1e6
+    return said
+
+
+def readings(began: float, span: float, read, done: Event) -> list[dict]:
+    """The counters at a sixth and at five sixths of the minutes."""
+    taken = []
+    for tick in (span / 6, span * 5 / 6):
+        if done.wait(max(0.0, began + tick - monotonic())):
+            break
+        taken.append(read())
+    return taken
+
+
+def window(good: list[tuple], low: dict, high: dict) -> dict:
+    """The creates that began between two readings, and what the counters say
+    the window held: hostboxd's CPU, other work's share of the host's CPUs once
+    hostboxd's and the bench's own are taken out, and the time a thread waited."""
+    ms = [ms for at, ms in good if low["at"] <= at < high["at"]]
+    gone = {k: None if None in (low[k], high[k]) else high[k] - low[k] for k in low}
+    cpu, other, stalled, waited = gone["hostboxd"], None, None, None
+    if gone["total"] and gone.get("waited") is not None:
+        waited = round(gone["waited"] / gone["total"], 3)
+    if gone["total"] and cpu is not None:
+        others = max(0.0, gone["busy"] - cpu - gone["bench"])
+        other = round(others / gone["total"], 3)
+    if gone["stalled"] is not None and gone["at"]:
+        stalled = round(gone["stalled"] / gone["at"], 3)
+    return {
+        "between": [low["at"], high["at"]], "p95Ms": p95(ms), "creates": len(ms),
+        "cpuSeconds": None if cpu is None else round(cpu, 3),
+        "cpuPerCreateMs": round(cpu * 1000 / len(ms), 3)
+        if ms and cpu is not None else None,
+        "otherShare": other, "stalledShare": stalled, "waitedShare": waited,
+    }  # fmt: skip
+
+
+def windows(good: list[tuple], read: list[dict]) -> list[dict]:
+    """The first and last sixth of the run, each between two readings: at 0 and a
+    sixth of the minutes, and at five sixths and after the last create ended. A run
+    that stopped before an edge has nothing in the windows past it."""
+    read = [*read[:-1], *[read[-1]] * (5 - len(read))]
+    return [window(good, read[0], read[1]), window(good, read[-2], read[-1])]
+
+
+def drift(first: dict, last: dict) -> tuple:
+    """Latency drift, unless other work could explain it. With no count of other
+    work's CPU a drift may pass and never fail: load does not make a run faster."""
+    if not (first["p95Ms"] and last["p95Ms"]):
+        return None, None
+    value = round(last["p95Ms"] / first["p95Ms"], 3)
+    for key, what in SHARES:
+        if None in (a := first.get(key), b := last.get(key)):
+            continue
+        if (high := max(a, b)) > SHARE_LIMIT:
+            return None, f"{what} was {high:g} in a window, over {SHARE_LIMIT:g}"
+        if abs(b - a) > SHARE_MOVED:
+            by = f"by more than {SHARE_MOVED:g}"
+            return None, f"{what} moved from {a:g} to {b:g}, {by}"
+    if None in (first["otherShare"], last["otherShare"]):
+        if value > slo.AS_OPS_SAYS["drift"]:
+            no = "this host keeps no count of other work's CPU time"
+            return None, f"drift {value:g}, but {no}, so other work could make it"
+    return value, None
+
+
 def churn(client: Client, side: Hostbox, minutes=60.0, workers=4):
     """The windows are the first and last sixth: 10 minutes of 60."""
     now = client.pool()
     began = max(now["disk"].get("measuredAt") or "", now.get("lastReconcileAt") or "")
     start = measured(client, began, "the run began")
-    began, span = monotonic(), minutes * 60
+
+    def read() -> dict:
+        at, cpu = round(monotonic() - began, 3), side.daemon and side.daemon.cpu()
+        host = host_cpu() if side.daemon else dict.fromkeys(HOST)
+        return {"at": at, "hostboxd": cpu, "bench": sum(os.times()[:2]), **host}
+
+    began, span, done = monotonic(), minutes * 60, Event()
+    read_ = [read()]
 
     def loop(_):
         mine, taken = own(side), []
@@ -209,22 +331,29 @@ def churn(client: Client, side: Hostbox, minutes=60.0, workers=4):
                 break
         return taken
 
-    with ThreadPoolExecutor(workers) as pool:
+    with ThreadPoolExecutor(workers + 1) as pool:
+        sampled = pool.submit(readings, began, span, read, done)
         each = pool.map(loop, range(workers))
         taken = sorted((x for mine in each for x in mine), key=lambda x: x[0])
+        done.set()
+        read_ += [*sampled.result(), read()]
     good = [(at, s.ms) for at, s in taken if s.error is None]
-    first = p95([ms for at, ms in good if at < span / 6])
-    last = p95([ms for at, ms in good if at >= span * 5 / 6])
+    first, last = windows(good, read_)
+    value, why = drift(first, last)
+    if not side.daemon:
+        value, why = None, "a remote host's load is out of sight"
+    if why:
+        client.unproven["drift"] = why
     try:
         grew = growth(client, start)
     except FAILED as why:
         grew = client.stop(why)
     return {
-        "first_window_p95_ms": first, "last_window_p95_ms": last,
-        "drift": round(last / first, 3) if first and last else None,
-        "disk_growth_gib": grew,
+        "first_window_p95_ms": first["p95Ms"], "last_window_p95_ms": last["p95Ms"],
+        "drift": value, "disk_growth_gib": grew,
         "errors": sum(s.error is not None for _, s in taken),
-    }, [[at, s.ms, s.error] for at, s in taken]  # fmt: skip
+    }, {"creates": [[at, s.ms, s.error] for at, s in taken], "readings": read_,
+        "windows": [first, last]}  # fmt: skip
 
 
 def order(sent: list[tuple[str, str]], joined: dict, granted: dict, ran) -> tuple | str:
@@ -606,6 +735,17 @@ def verdicts(run: dict, targets: dict) -> list[tuple[str, bool]]:
     return said
 
 
+def evidence(run: dict) -> list[str]:
+    """What a run records without judging it."""
+    samples = run.get("samples")
+    if not (isinstance(samples, dict) and samples.get("windows")):
+        return []
+    ms = [slo.figure(w["cpuPerCreateMs"]) for w in samples["windows"]]
+    each = " and ".join(f"{x} ms" for x in ms)
+    said = f"hostboxd's CPU per create {each} in the first and last windows"
+    return [f"{said}, evidence with no target"]
+
+
 def main(argv: list[str]) -> int:
     name, *pairs = argv
     if name == "table":
@@ -622,7 +762,7 @@ def main(argv: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     file.write_text(json.dumps(run) + "\n")
     said = verdicts(run, targets)
-    for line, _ in said:
+    for line in [line for line, _ in said] + evidence(run):
         print(f"load: {name} {line}")
     if run.get("stopped"):
         print(f"load: {name} stopped {run['stopped']} fail")

@@ -290,10 +290,14 @@ def test_env_reaches_the_instance_after_a_restart(store):
 
 
 def test_missing_template_is_404_and_nothing_is_fetched(client):
-    for ref in ("nope", "base@9"):
+    said = {
+        "nope": "hostbox template build nope --dockerfile PATH",
+        "base@9": "hostbox template install base",
+    }
+    for ref, command in said.items():
         response = client.post("/v1/machines", json={"templateId": ref})
         assert code(response) == (404, "not_found")
-        assert f"hostbox template install {ref.partition('@')[0]}" in response.text
+        assert command in response.text
     called = {name for name, _ in client.app.state.runtime.calls}
     assert "list_templates" in called
     reads = ("list_", "measure_")
@@ -575,6 +579,7 @@ def test_templates_are_listed(client):
     assert listed[2] == {
         "id": "big", "version": "1", "digest": "sha256:d", "desktop": True,
         "minMemMiB": 1024, "vcpus": 1, "egressHosts": [], "built": True,
+        "bytes": None, "machines": 0, "snapshots": 0,
     }  # fmt: skip
     assert len(listed) == 3
 

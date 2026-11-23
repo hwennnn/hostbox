@@ -335,6 +335,7 @@ class _Exec(HeldOutput):
 
 class FirecrackerRuntime:
     kind = "firecracker"
+    templates_in_data = True
 
     def __init__(
         self,
@@ -525,19 +526,33 @@ class FirecrackerRuntime:
     async def list_templates(self) -> list[Template]:
         files = sorted(_sized(self.templates, "*-*.ext4"), key=lambda f: f[1].st_mtime)
         found = []
-        for path, _ in files:
+        for path, stat in files:
             id, hexdigest = path.stem.rsplit("-", 1)
             with suppress(FileNotFoundError):
                 if labels := _labels(path):
                     found.append(Template(
                         id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
                         desktop=labels[0], min_mem_mib=labels[1], vcpus=labels[2],
+                        bytes=stat.st_blocks * 512,
                     ))  # fmt: skip
         return found
 
-    def _rootfs(self, digest: str) -> Path:
-        hexdigest = digest.removeprefix("sha256:")
-        for path in self.templates.glob(f"*-{hexdigest}.ext4"):
+    @_declared
+    async def remove_template(self, template_id: str, digest: str) -> int:
+        if template_id == "base":
+            raise ValueError("base is removed only by an upgrade")
+        with suppress(FileNotFoundError):
+            found = (path := self._root(template_id, digest)).stat()
+            path.unlink()
+            await asyncio.to_thread(durable.sync, self.templates)
+            return found.st_blocks * 512 if found.st_nlink == 1 else 0
+        return 0
+
+    def _root(self, template_id: str, digest: str) -> Path:
+        return self.templates / f"{template_id}-{digest.removeprefix('sha256:')}.ext4"
+
+    def _rootfs(self, template_id: str, digest: str) -> Path:
+        if (path := self._root(template_id, digest)).is_file():
             return path
         raise base.RuntimeUnavailable(f"no template {digest}")
 
@@ -655,7 +670,7 @@ class FirecrackerRuntime:
     def _fill(self, vm: _Vm, spec: base.InstanceSpec, into: int) -> int:
         jail, missing = self._jail(vm), base.ImageMissing(vm.machine_id)
         os.link(self._kernel(), jail / "vmlinux")
-        os.link(self._rootfs(spec.template_digest), jail / "rootfs")
+        os.link(self._rootfs(spec.template_id, spec.template_digest), jail / "rootfs")
         disk = base.RuntimeUnavailable(f"{vm.machine_id}: the disk is not a file")
         disk_bytes = _give(self._disk(vm.machine_id), into, "data", vm.uid, disk, False)
         if spec.restore:
@@ -673,6 +688,7 @@ class FirecrackerRuntime:
         return disk_bytes
 
     def _launch(self, vm: _Vm, spec: base.InstanceSpec) -> None:
+        base.step("jail")
         self._jail(vm).mkdir()
         into = os.open(self._jail(vm), FOLDER)
         try:
@@ -683,7 +699,9 @@ class FirecrackerRuntime:
         vmm_args = () if spec.restore else ("--config-file", "vm.json")
         _name(f"hostbox-{vm.uid}")
         if vm.net is not None:
+            base.step("network")
             self._join(vm)
+        base.step("jailer")
         _run(*jailer_args(
             self.jailer, self.firecracker, str(self.jails), vm.uid, spec.mem_mib,
             spec.vcpus, fsize, *vmm_args,
@@ -959,6 +977,7 @@ class FirecrackerRuntime:
             raise
         if not spec.restore:
             return vm
+        base.step("load")
         try:
             await self._api(vm, "PUT", "/snapshot/load", LOAD)
         except _Refused as refused:
@@ -1096,6 +1115,7 @@ class FirecrackerRuntime:
         durable.sync(jail)
 
     async def _resume(self, vm: _Vm) -> _Vm:
+        base.step("resume")
         await asyncio.to_thread(self._unlink_image, vm)
         self._reached("removal")
         await self._api(vm, "PATCH", "/vm", {"state": "Resumed"})
@@ -1121,8 +1141,10 @@ class FirecrackerRuntime:
     async def _wait_ready(self, vm: _Vm, restored: bool = False) -> _Vm:
         deadline = time.monotonic() + BOOT_SECONDS
         while self._alive(vm):
+            base.step("boot" if vm.phase == "booting" else "wake")
             with suppress(base.RuntimeUnavailable):
                 connection = await self._connect(vm)
+                base.step("agent")
                 try:
                     await wire.stats(connection)
                     await self._clock(vm)
@@ -1210,6 +1232,7 @@ class FirecrackerRuntime:
 
     @_declared
     async def ensure_instance(self, spec: base.InstanceSpec) -> base.InstanceStatus:
+        base.step("claim")
         vm = self._read(spec.instance_id)
         if vm is not None and vm.phase == "loading":
             await asyncio.to_thread(self._reclaim, vm)

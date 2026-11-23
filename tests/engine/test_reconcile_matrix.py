@@ -535,16 +535,18 @@ async def test_gc_removes_only_the_kind_it_is_told_to(rig):
     await rig.runtime.plant_snapshot("sn_1")
 
     looked = await rig.reconciler.gc(disks=False, snapshots=False)
-    assert looked["removed"] == {"disks": [], "snapshots": []}
-    assert looked["orphans"] == {"disks": ["m_gone"], "snapshots": ["sn_1"]}
+    assert looked["removed"] == {"disks": [], "snapshots": [], "templates": []}
+    assert looked["orphans"] == {
+        "disks": ["m_gone"], "snapshots": ["sn_1"], "templates": []
+    }  # fmt: skip
 
     done = await rig.reconciler.gc(disks=True, snapshots=False)
-    assert done["removed"] == {"disks": ["m_gone"], "snapshots": []}
-    assert done["orphans"] == {"disks": [], "snapshots": ["sn_1"]}
+    assert done["removed"] == {"disks": ["m_gone"], "snapshots": [], "templates": []}
+    assert done["orphans"] == {"disks": [], "snapshots": ["sn_1"], "templates": []}
     assert [d.machine_id for d in await rig.runtime.list_disks()] == ["m_1"]
 
     done = await rig.reconciler.gc(disks=False, snapshots=True)
-    assert done["removed"] == {"disks": [], "snapshots": ["sn_1"]}
+    assert done["removed"] == {"disks": [], "snapshots": ["sn_1"], "templates": []}
     assert [e.kind for e in events(rig)][-2:] == ["gc", "gc"]
 
 

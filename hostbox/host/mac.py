@@ -20,6 +20,7 @@ CLIENT = "--client still works, to reach a host elsewhere"
 MADE = "hostbox host install made this virtual machine, and it is the host.\n"
 GUEST = "/tmp/"
 LIST = ("limactl", "list", "--format", "json")
+NEEDS_YES = "off a terminal this needs --yes"
 SHELL = ("limactl", "shell", "--workdir", "/", NAME)
 STATUS = ("sudo", "hostbox", "host", "status")
 START = ("limactl", "start", "--tty=false")
@@ -113,9 +114,10 @@ def step(
 ) -> str:
     try:
         with STEPS(name):
-            return run(argv, heard=passed) if streamed else run(argv)
+            heard = streamed if callable(streamed) else passed
+            return run(argv, heard=heard) if streamed else run(argv)
     except Failed as why:
-        raise Failed(f"{name} failed: {why}. {left}".rstrip(". ")) from why
+        raise Failed(f"{name} failed: {why}. {left}".rstrip(". "), why.out) from why
 
 
 def found(run: Run) -> dict | None:
@@ -184,7 +186,28 @@ HANDOVER = (
 )  # fmt: skip
 
 
-def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> None:
+def installed(run: Run, argv: tuple, ask: Callable[[], bool]) -> str:
+    """The installer inside has no terminal. A question it could not ask is asked
+    here, after what it showed, and a yes runs it again with --yes."""
+    held = []
+
+    def heard(line: str) -> None:
+        held.append(line) if held or line == f"hostbox: {NEEDS_YES}" else passed(line)
+
+    try:
+        return step(HANDOVER[-1], run, argv, streamed=heard)
+    except Failed as why:
+        if not held:
+            raise
+        print(why.out, end="", flush=True)
+    if not ask():
+        raise Refused("nothing is changed")
+    return step(HANDOVER[-1], run, (*argv, "--yes"), streamed=True)
+
+
+def bootstrap(
+    run: Run, tarball: Path, digest: str, flags: Sequence[str], ask=lambda: False
+) -> None:
     copy = ("limactl", "copy", str(tarball), f"{NAME}:{GUEST}")
     step("copying the release in", run, copy)
     folder = ("sudo", "mktemp", "-d", f"{GUEST}hostbox.XXXXXXXX")
@@ -201,8 +224,8 @@ def bootstrap(run: Run, tarball: Path, digest: str, flags: Sequence[str]) -> Non
         own = handover(work, kept, digest, ("--dedicated", *flags))
         steps = zip(HANDOVER, own, strict=True)
         for name, argv in steps:
-            last = name == HANDOVER[-1]
-            said = step(name, run, (*SHELL, "sudo", *argv), streamed=last)
+            last, argv = name == HANDOVER[-1], (*SHELL, "sudo", *argv)
+            said = installed(run, argv, ask) if last else step(name, run, argv)
             if last:
                 for line in said.splitlines():
                     if line.startswith(("Self-test passed:", "Self-test skipped:")):
@@ -231,7 +254,7 @@ def limactl(run: Run) -> str:
 def make(
     run: Run, vm: Vm, tarball: Path, digest: str, save: Saver, *,
     taken: Callable[[], str | None], ready: Callable[[], None],
-    flags: Sequence[str] = (),
+    flags: Sequence[str] = (), ask: Callable[[], bool] = lambda: False,
 ) -> dict:  # fmt: skip
     limactl(run)
     there = found(run)
@@ -251,7 +274,7 @@ def make(
         step(starting, run, (*START, NAME), streamed=True)
     keep = (*SHELL, "sudo", "sh", "-c", KEEP_KEYS)
     step("keeping the SSH host key across boots", run, keep)
-    bootstrap(run, tarball, digest, flags)
+    bootstrap(run, tarball, digest, flags, ask)
     ready()
     status = json.loads(step("reading the install", run, (*SHELL, *STATUS, "--json")))
     lines = step("reading the pool", run, (*SHELL, *STATUS)).splitlines()

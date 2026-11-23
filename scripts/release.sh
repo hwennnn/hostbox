@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds out/release: a tarball with Python, uv, the wheels, and the base image,
-# SHA256SUMS, and an install.sh that pins it. Run it on the target's arch.
+# Builds out/release: a tarball with Python, uv, the wheels, the base image, and the
+# sources of the templates built on it, SHA256SUMS, and an install.sh that pins it. Run it on the target's arch.
 # HOSTBOX_KERNEL and HOSTBOX_AGENT, naming the guest kernel and hostbox-agent, add
-# Firecracker: the pinned firecracker and jailer, the kernel, and base.ext4.
+# Firecracker: the pinned firecracker and jailer, the kernel, base.ext4, agent, tools.
 # --clients adds the Mac client tarballs: Python and the wheels, which install.sh puts in
 # a venv with Python's own pip.
-# It refuses a Debian snapshot pin older than scripts/snapshot-pin.sh allows.
+# It refuses a Debian snapshot pin older than scripts/snapshot-pin.sh allows, and builds
+# git archive of HEAD, or with HOSTBOX_RELEASE_TREE=1 this folder as it is.
 set -eu
 
 if ! sh "$(dirname "$0")/snapshot-pin.sh" check >/dev/null; then
@@ -26,14 +27,51 @@ case "$(uname -m)" in
         ;;
 esac
 
+root=$(pwd -P)
+out=$root/out/release
+epoch=$(date +%s)
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
+    commit=$(git rev-parse HEAD)
+    changed=$(git status --porcelain)
+else
+    commit=none changed="this folder is not a checkout of hostbox"
+fi
+if [ -n "$changed" ] && [ -z "${HOSTBOX_RELEASE_TREE:-}" ]; then
+    echo "release: refused, since a release holds only what a commit holds:" >&2
+    echo "$changed" | head -n 10 >&2
+    echo "release: commit or remove those, or HOSTBOX_RELEASE_TREE=1 builds this folder as it is" >&2
+    exit 1
+fi
+rm -rf "$out"
+mkdir -p "$out/src" "$out/download"
+if [ -z "$changed" ]; then
+    echo "release: building commit $commit" >&2
+    git archive -o "$out/src.tar" HEAD
+    epoch=$(git log -1 --format=%ct HEAD)
+else
+    echo "release: building the files in this folder as they are, since HOSTBOX_RELEASE_TREE is set" >&2
+    [ "$commit" = none ] || commit=$commit-dirty
+    tar -cf "$out/src.tar" --exclude=./out --exclude=./.venv --exclude=./.git \
+        --exclude=__pycache__ --exclude='._*' .
+fi
+tar -xf "$out/src.tar" -C "$out/src" && rm "$out/src.tar"
+[ -z "${HOSTBOX_KERNEL:-}" ] || HOSTBOX_KERNEL=$(readlink -f "$HOSTBOX_KERNEL")
+[ -z "${HOSTBOX_AGENT:-}" ] || HOSTBOX_AGENT=$(readlink -f "$HOSTBOX_AGENT")
+[ -z "${HOSTBOX_RELEASE_KEY:-}" ] || HOSTBOX_RELEASE_KEY=$(readlink -f "$HOSTBOX_RELEASE_KEY")
+cd "$out/src"
+
+snapshot=$(sh "$(dirname "$0")/snapshot-pin.sh" day)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
 arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 name=hostbox-$version-linux-$arch
-out=out/release
 stage=$out/$name
-
-rm -rf "$out"
-mkdir -p "$stage/wheels" "$stage/templates" "$out/download"
+mkdir -p "$stage/wheels" "$stage/templates"
+# Each tarball sorted, with no owner, and no time later than the commit's.
+pack() {
+    tar --sort=name --mtime=@"$epoch" --clamp-mtime --owner=0 --group=0 --numeric-owner \
+        -cf "$out/$1.tar" -C "$out" "$1"
+    gzip -n "$out/$1.tar"
+}
 
 fetch_uv() {
     file=uv-$1.tar.gz
@@ -49,22 +87,29 @@ uv=$out/download/uv
 "$uv" python install --quiet --no-bin --install-dir "$out/python" 3.13
 mv "$(find "$out/python" -mindepth 1 -maxdepth 1 -type d -name 'cpython-3.13*' | head -n 1)" \
     "$stage/python"
-"$uv" build --quiet --wheel --out-dir "$stage/wheels"
+SOURCE_DATE_EPOCH=$epoch "$uv" build --quiet --wheel --out-dir "$stage/wheels"
 "$uv" export --quiet --frozen --no-dev --no-emit-project \
     --format requirements-txt -o "$out/requirements.txt"
 "$stage/python/bin/python3" -B -m pip wheel --quiet --no-deps --require-hashes \
     --only-binary :all: -r "$out/requirements.txt" --wheel-dir "$stage/wheels"
 cp "$uv" "$stage/uv"
 
-"$uv" run --frozen hostbox template build base >/dev/null
-docker save hostbox-template-base:latest -o "$stage/templates/base.tar"
-image=$(docker image inspect --format '{{.Id}}' hostbox-template-base:latest)
-image=$(echo "${image#sha256:}" | cut -c1-12)
+agent=${HOSTBOX_KERNEL:+${HOSTBOX_AGENT:-}}
+image=$("$uv" run --frozen python -m hostbox.cli.release "$stage/templates" ${agent:+"$agent"})
 sum=$(sha256sum "$stage/templates/base.tar" | cut -d' ' -f1)
 
 entry() {
     printf '"%s": {"file": "%s", "sha256": "%s"}' "$1" "$2" "$(sha256sum "$stage/$2" | cut -d' ' -f1)"
 }
+# The sources of the templates an install builds on its base, one tar each, the same
+# bytes from the same files.
+mkdir -p "$stage/templates/source"
+sources=
+for template in $("$uv" run --frozen python -c 'from hostbox.domain.types import SOURCES; print(*SOURCES)'); do
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+        -cf "$stage/templates/source/$template.tar" -C templates "$template"
+    sources="$sources${sources:+, }$(entry "$template" "templates/source/$template.tar")"
+done
 vm=
 if [ -n "${HOSTBOX_KERNEL:-}" ] && [ -n "${HOSTBOX_AGENT:-}" ]; then
     pin() { sed -n "s/^$1=//p" "templates/$2/pin"; }
@@ -81,16 +126,17 @@ if [ -n "${HOSTBOX_KERNEL:-}" ] && [ -n "${HOSTBOX_AGENT:-}" ]; then
     install -m 755 "$unpacked/$fc" "$stage/bin/firecracker"
     install -m 755 "$unpacked/jailer-$fc_version-$(uname -m)" "$stage/bin/jailer"
     install -m 644 "$HOSTBOX_KERNEL" "$stage/templates/$kernel"
-    "$uv" run --frozen hostbox template export base --agent "$HOSTBOX_AGENT" \
-        -o "$stage/templates/base.ext4"
-    vm=", \"vm\": {$(entry firecracker bin/firecracker), $(entry jailer bin/jailer), $(entry kernel "templates/$kernel"), $(entry rootfs templates/base.ext4)}"
+    install -m 755 "$HOSTBOX_AGENT" "$stage/templates/hostbox-agent"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+        -cf "$stage/templates/source/export.tar" -C templates export base/snapshot.sh
+    vm=", \"vm\": {$(entry firecracker bin/firecracker), $(entry jailer bin/jailer), $(entry kernel "templates/$kernel"), $(entry rootfs templates/base.ext4), $(entry agent templates/hostbox-agent), $(entry tools templates/source/export.tar)}"
 else
     echo "release: no Firecracker; HOSTBOX_KERNEL and HOSTBOX_AGENT name the guest kernel and hostbox-agent" >&2
 fi
-printf '{"version": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}%s}\n' \
-    "$version" "$image" "$sum" "$vm" >"$stage/manifest.json"
+printf '{"version": "%s", "commit": "%s", "debianSnapshot": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}, "sources": {%s}%s}\n' \
+    "$version" "$commit" "$snapshot" "$image" "$sum" "$sources" "$vm" >"$stage/manifest.json"
 
-tar -czf "$out/$name.tar.gz" -C "$out" "$name"
+pack "$name"
 
 clients=
 [ "${1:-}" != --clients ] || clients="arm64 amd64"
@@ -109,11 +155,11 @@ for client in $clients; do
         --require-hashes --only-binary :all: --platform "macosx_11_0_$wheel_arch" \
         --python-version 3.13 --implementation cp --abi cp313 \
         -r "$out/requirements.txt" --dest "$out/$folder/wheels"
-    tar -czf "$out/$folder.tar.gz" -C "$out" "$folder"
+    pack "$folder"
     rm -rf "${out:?}/$folder"
 done
 rm -rf "$stage"
 
 scripts/release-sums.sh "$out"
-rm -rf "$stage" "$out/python" "$out/download" "$out/requirements.txt"
+rm -rf "$stage" "$out/python" "$out/download" "$out/requirements.txt" "$out/src"
 echo "$out/$name.tar.gz"

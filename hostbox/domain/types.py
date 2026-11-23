@@ -51,6 +51,9 @@ class Budget:
     mem_budget_mib: int
     vcpu_budget: int
 
+# The templates whose sources a release carries, for `hostbox template build`.
+SOURCES = ("dev", "desktop", "agent")
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Template:
@@ -61,6 +64,7 @@ class Template:
     min_mem_mib: int
     egress_hosts: tuple[str, ...] = ()
     vcpus: int = 1
+    bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,6 +121,7 @@ class Operation:
     created_at: datetime
     updated_at: datetime
     token_id: TokenId | None = None
+    steps: tuple[Mapping[str, object], ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

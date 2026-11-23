@@ -61,9 +61,9 @@ def test_not_found_names_the_list_tool_for_the_kind_in_the_message():
     for message, tool in said.items():
         step = next_step("get_machine", made_here("not_found", message, False), every)
         assert re.search(rf"\b{tool}\b", step), message
-    template = "template t is not on this host; run hostbox template install t"
+    template = "template dev is not on this host; run hostbox template build dev"
     step = next_step("create_machine", made_here("not_found", template, False), every)
-    assert "hostbox template install" in step and "person" in step
+    assert "hostbox command in the message" in step and "person" in step
 
 
 @pytest.mark.parametrize("name", TOOL_SETS)

@@ -1,5 +1,6 @@
 #!/bin/sh
 # The Debian snapshot pin in templates/base/snapshot.sh.
+# day: prints its day as YYYY-MM-DD, which a release records in its manifest.json.
 # check: prints its age in days, or exits 1 once it is older than max_days.
 # bump [YYYYMMDD]: moves it to that day's snapshot, today's by default, with the
 # Date of each suite's signed index there, which every apt update compares.
@@ -9,13 +10,16 @@ max_days=14
 pin=$(dirname "$0")/../templates/base/snapshot.sh
 
 usage() {
-    echo "usage: $0 check | bump [YYYYMMDD]" >&2
+    echo "usage: $0 day | check | bump [YYYYMMDD]" >&2
     exit 2
 }
 epoch() { date -u -d "$1" +%s 2>/dev/null || date -u -j -f %Y%m%d%H%M%S "${1}000000" +%s; }
 pinned() { sed -n 's/^snapshot=\([0-9]\{8\}\)T000000Z$/\1/p' "$pin"; }
 
 case "${1:-}" in
+day)
+    pinned | sed -n 's/^\([0-9]\{4\}\)\([0-9]\{2\}\)\([0-9]\{2\}\)$/\1-\2-\3/p' | grep . || exit 2
+    ;;
 check)
     day=$(pinned)
     [ -n "$day" ] || { echo "$pin names no snapshot=YYYYMMDDT000000Z" >&2; exit 2; }

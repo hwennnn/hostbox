@@ -84,6 +84,7 @@ def pool(state) -> dict[str, object]:
         "holdersPutBack": getattr(state.runtime, "put_back", 0),
         "disk": {
             "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
+            "templatesGiB": round(reconciler.template_bytes / 2**30, 1),
             "budgetGiB": state.host.disk_budget_gib,
             "measuredAt": stamp(reconciler.measured_at),
         },

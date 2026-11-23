@@ -20,6 +20,7 @@ from hostbox.domain import types as t
 from hostbox.domain.capabilities import Capabilities
 from hostbox.engine.converger import network
 from hostbox.engine.firewall import Firewall
+from hostbox.host import builds
 from hostbox.host.own import TOKEN_FORM
 from hostbox.host.plan import SharedKernel, VirtualMachine, isolation
 from hostbox.host.probe import PORT, command, in_apple_vm
@@ -230,6 +231,7 @@ def started_runtime(
         install_id, cgroup_parent=parent, pool=pool, grant=grant, allowed=allowed,
         authority=dirs().data / "egress-authority.json",
         holding=(lambda template_id: True) if installed else None, uids=uids,
+        made=lambda: builds.tagging(dirs().data, wait=False),
     )  # fmt: skip
     try:
         version = asyncio.run(runtime.version())

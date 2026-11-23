@@ -151,23 +151,14 @@ limactl shell "$vm" bash -c "mkdir ~/$dir ~/$dir/now && tar -xzf - -C ~/$dir/now
 limactl shell --workdir / "$vm" bash -s "$dir" <<'EOF' || { failed "the release build" && exit 1; }
 set -e
 cd ~/"$1"/next
-# A build moves the tag latest, and this one is put back after, as on a host that built neither.
-latest=$(sudo docker image inspect -f '{{.Id}}' hostbox-template-base:latest 2>/dev/null || true)
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
 sed -i "0,/^version = .*/s//version = \"$(echo "$v" | awk -F. '{ $NF = $NF + 1 } 1' OFS=.)\"/" pyproject.toml
 echo 'LABEL hostbox.upgrade=1' >>templates/base/Dockerfile
 for release in now next; do
     cd ~/"$1"/$release
-    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 scripts/release.sh >release.log 2>&1 || { tail -n 20 release.log; exit 1; }
+    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 HOSTBOX_RELEASE_TREE=1 scripts/release.sh >release.log 2>&1 || { tail -n 20 release.log; exit 1; }
     echo "built $(ls out/release/hostbox-*-linux-*.tar.gz)"
-    # The build left its base in this engine, where a real host has only what its tarball loads.
-    base=$(tar -xzOf out/release/hostbox-*-linux-*.tar.gz --wildcards '*/manifest.json' |
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["templates"]["base"]["version"])')
-    id=$(sudo docker image inspect -f '{{.Id}}' "$base")
-    sudo grep -qx "$id" /var/tmp/busy-server/images || sudo docker image rm -f "$id" >/dev/null
 done
-if [ -n "$latest" ]; then sudo docker tag "$latest" hostbox-template-base:latest; else
-    sudo docker image rm hostbox-template-base:latest >/dev/null 2>&1 || true; fi
 EOF
 
 phase doctor

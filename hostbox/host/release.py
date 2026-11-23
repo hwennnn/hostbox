@@ -9,7 +9,7 @@ from os.path import lexists
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host.box import Box, read
+from hostbox.host.box import Box, Failed, read
 from hostbox.host.own import (
     DONE_MARK,
     FOUND,
@@ -21,6 +21,7 @@ from hostbox.host.own import (
     claim,
     foreign,
     remove,
+    staged,
     write,
 )
 from hostbox.host.plan import Refused
@@ -121,10 +122,17 @@ def unpack(box: Box, release: Release) -> Path:
         return home
     check_unpacked(box, release)
     uv, python, kept = str(release.folder / "uv"), home / "python", home / "release"
-    home.mkdir(parents=True, exist_ok=True)
-    (home / MADE_MARK).touch()
-    durable.sync(home)
-    durable.sync(home.parent)
+    if not lexists(home):
+        stage, whole = staged(box, release.version)
+        if stage.is_symlink() or (lexists(stage) and not stage.is_dir()):
+            raise foreign(stage)
+        inside = stage if whole == home else stage / release.version
+        inside.mkdir(parents=True, exist_ok=True)
+        (inside / MADE_MARK).touch()
+        durable.sync(inside)
+        durable.sync(stage)
+        stage.rename(whole)
+        durable.sync(whole.parent)
     # uv keeps a package whose metadata is whole, so what a cut tore goes first.
     for stale in (python, kept, home / "lib"):
         shutil.rmtree(stale, ignore_errors=True)
@@ -230,6 +238,16 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     if box.at(marker).exists() and box.asks(
         "docker", "image", "inspect", entry["version"]
     ):
+        # The tag an installed `template build` builds on, put back if it moved.
+        version = entry["version"]
+        tag = f"hostbox-template-{template_id}:{version}"
+        try:
+            ids = box.run(("docker", "image", "inspect", "-f", "{{.Id}}", version, tag))
+            moved = len(set(ids.split())) > 1
+        except Failed:
+            moved = True
+        if moved:
+            box.run(("docker", "tag", version, tag))
         return
     # A load moves the tag `latest`, and a version with no tag left is not listed,
     # and on the containerd image store is gone, while a machine or snapshot names it.
@@ -267,3 +285,15 @@ def add_vm(box: Box, home: Path, release: Release) -> None:
         durable.sync(fresh)
         fresh.replace(target)
         durable.sync(target.parent)
+
+
+def add_rootfs(box: Box, template_id: str, made: Path) -> str:
+    """A root `template build` exported on Firecracker, named as the runtime lists."""
+    digest = sha256(made)
+    place = f"{TEMPLATES}/{template_id}-{digest}.ext4"
+    claim(box, place)
+    made.chmod(0o644)
+    durable.sync(made)
+    made.replace(box.at(place))
+    durable.sync(box.at(TEMPLATES))
+    return digest

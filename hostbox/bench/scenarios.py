@@ -19,13 +19,27 @@ def nonce() -> str:
     return uuid4().hex
 
 
+def split(phases: dict, taken: list) -> dict[str, float] | None:
+    """The sample's operation's steps, every attempt, and the rest of its converge.
+    None is a split not to be trusted."""
+    steps: dict[str, float] = {}
+    try:
+        for each in taken:
+            steps[each["step"]] = round(steps.get(each["step"], 0) + each["ms"], 3)
+        rest = round(phases["converge"] - sum(steps.values()), 3) if steps else 0
+    except (KeyError, TypeError):
+        return None
+    return None if rest < 0 else steps | ({"rest": rest} if steps else {})
+
+
 def sample(side, work: Callable[[Clock], None]) -> Sample:
     clock = Clock()
     try:
         work(clock)
     except FAILED as why:
         return Sample(side.name, None, clock.phases, f"{type(why).__name__}: {why}")
-    return Sample(side.name, clock.total, clock.phases, None)
+    steps = split(clock.phases, clock.steps)
+    return Sample(side.name, clock.total, clock.phases, None, steps)
 
 
 def remove(side, machine, clock: Clock) -> None:

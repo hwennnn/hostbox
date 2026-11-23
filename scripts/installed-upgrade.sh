@@ -13,6 +13,13 @@
 #     Firecracker a rootfs that nothing names, as one two upgrades old is, must go, and
 #     the old release's, which held and its snapshot name and a rollback needs, stay.
 #   rollback: the same setup, upgrades, makes a machine, and rolls back.
+#   killed finish|rollback: the same setup, then the upgrade killed with SIGKILL, its
+#     whole session as a dropped SSH session ends it, at named points, and after each
+#     what hostboxd, status, doctor, run's file and held say; then the upgrade again
+#     finishes it, or a rollback returns to OLD. finish kills at stopped, starting and
+#     started in turn; rollback rolls back after stopped, which runs OLD's own rollback,
+#     with no --yes and nothing on stdin, then kills at starting and rolls back, so
+#     OLD must be a release that rolls back an upgrade killed before its backup.
 #   purge: removes hostbox with --purge.
 # A check that fails prints FAIL and the step exits 1 after the rest have run.
 set -u
@@ -54,7 +61,7 @@ build() {
     vm=()
     [ "$runtime" = docker ] || vm=(HOSTBOX_KERNEL="$HOSTBOX_KERNEL" HOSTBOX_AGENT="$HOSTBOX_AGENT")
     # shellcheck disable=SC2024
-    (cd "$1" && sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1) ||
+    (cd "$1" && sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 HOSTBOX_RELEASE_TREE=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1) ||
         fail "the release in $1 failed: $(tail -n 5 "$1/out/release.log")"
 }
 unit() {
@@ -82,7 +89,7 @@ $runtime, and this is the $runtime upgrade: on Firecracker its release must carr
 
 setup() {
     echo "value-$$" | hb secrets set KEY --host pypi.org >/dev/null || fail "no secret"
-    hb create --name run --egress allowlist --allow pypi.org --secret KEY >/dev/null ||
+    hb create --name run --disk-gib 2 --egress allowlist --allow pypi.org --secret KEY >/dev/null ||
         fail "run did not start"
     in_guest run 'echo kept > /data/home/kept; cat /proc/sys/kernel/random/boot_id' \
         >"$state/run.boot"
@@ -90,11 +97,11 @@ setup() {
     hb jobs start run 'echo $$ > /data/home/pid; exec sleep 100000' >/dev/null
     sleep 2
     in_guest run 'cut -d" " -f22 /proc/$(cat /data/home/pid)/stat' >"$state/run.began"
-    hb create --name held >/dev/null || fail "held did not start"
+    hb create --name held --disk-gib 2 >/dev/null || fail "held did not start"
     in_guest held 'echo kept > /data/home/kept' >/dev/null
     hb stop held >/dev/null || fail "held did not stop"
     hb snapshot save held --name held-saved >/dev/null || fail "no snapshot of held"
-    hb create --name nap >/dev/null || fail "nap did not start"
+    hb create --name nap --disk-gib 2 >/dev/null || fail "nap did not start"
     hb jobs start nap 'i=0; while :; do i=$((i+1)); echo $i > /data/home/count; sleep 1; done' \
         >/dev/null
     sleep 3
@@ -292,6 +299,103 @@ rolled() {
         hb host status | head -n 1)"
 }
 
+# A systemctl first on the upgrade's PATH, which kills the upgrade's session at one point:
+#   stopped: once hostboxd has stopped, before the backup.
+#   starting: before hostboxd starts, the database migrated, the link moved, the files written.
+#   started: once the new hostboxd answers, before the upgrade records that it is done.
+killed_at() {
+    mkdir -p "$state/shim"
+    shim=$(cd "$state/shim" && pwd)
+    cat >"$shim/systemctl" <<EOF
+#!/bin/sh
+die() { /bin/kill -9 -- -\$(ps -o pgid= \$\$ | tr -d ' '); }
+case "$1 \$*" in
+"stopped stop hostboxd") /usr/bin/systemctl "\$@"; die ;;
+"starting enable --now hostboxd") die ;;
+"started enable --now hostboxd")
+    /usr/bin/systemctl "\$@"
+    until curl -sf -o /dev/null http://127.0.0.1:8817/healthz; do sleep 0.2; done
+    die ;;
+esac
+exec /usr/bin/systemctl "\$@"
+EOF
+    chmod +x "$shim/systemctl"
+    next=$(tarball .)
+    sum=$(sha256sum "$next" | cut -d' ' -f1)
+    sudo setsid -w env PATH="$shim:$PATH" hostbox host upgrade --from "$next" --sha256 "$sum" \
+        >"$state/killed.$1.log" 2>&1
+    done=$?
+    tail -n 3 "$state/killed.$1.log"
+    check "the upgrade was killed at $1" "$([ "$done" = 137 ] && echo ok || echo "exit $done")"
+    echo "== after the kill at $1"
+    active=$(systemctl is-active hostboxd)
+    echo "systemctl is-active hostboxd: $active"
+    hb host status >"$state/status.$1" 2>&1
+    code=$?
+    cat "$state/status.$1"
+    check "host status exits 0" "$([ "$code" = 0 ] && echo ok || echo "exit $code")"
+    check "host status says the upgrade did not finish and names both ways on" \
+        "$(tr -s ' \n' ' ' <"$state/status.$1" | grep -q 'did not finish. Run the upgrade again to finish, or hostbox host upgrade --rollback' && echo ok || echo silent)"
+    hb doctor >"$state/doctor.$1" 2>&1
+    code=$?
+    grep -i -A1 'upgrade' "$state/doctor.$1"
+    check "doctor exits 0, as a warning does" "$([ "$code" = 0 ] && echo ok || echo "exit $code")"
+    check "doctor warns that the upgrade did not finish" \
+        "$(grep -q 'did not finish' "$state/doctor.$1" && echo ok || echo silent)"
+    out=$(sudo docker exec "hostbox-$(cat "$state/run.id")" cat /data/home/kept 2>&1)
+    check "run still runs in the engine with its file" "$([ "$out" = kept ] && echo ok || echo "$out")"
+    if [ "$active" = active ]; then
+        hb start held >"$state/said" 2>&1 && hb stop held >>"$state/said" 2>&1
+        code=$?
+        check "held starts and stops" "$([ "$code" = 0 ] && echo ok || tail -n 2 "$state/said")"
+    else
+        hb start held >"$state/said" 2>&1
+        code=$?
+        check "held's start says hostboxd is unavailable" "$([ "$code" != 0 ] &&
+            grep -q host_unavailable "$state/said" && echo ok || tail -n 2 "$state/said")"
+    fi
+}
+
+# OLD's rollback after a kill at $1: it asks nothing, and OLD runs as it did.
+rolled_back() {
+    sudo hostbox host upgrade --rollback "${@:2}" </dev/null >"$state/rollback.$1.log" 2>&1
+    done=$?
+    cat "$state/rollback.$1.log"
+    check "the rollback after $1 exits 0" "$([ "$done" = 0 ] && echo ok || echo "exit $done")"
+    check "hostboxd is active" "$(systemctl is-active hostboxd | grep -qx active && echo ok || echo no)"
+    was=$(version_of "$old")
+    check "host status names $was and nothing unfinished" "$(hb host status | grep -q "^hostbox $was," &&
+        ! hb host status | grep -q 'did not finish' && echo ok || hb host status | head -n 3)"
+    check "run is intact and usable" \
+        "$(out=$(in_guest run 'cat /data/home/kept'); [ "$out" = kept ] && echo ok || echo "$out")"
+    hb start held >/dev/null 2>"$state/said"
+    check "held starts and has its file" \
+        "$(out=$(in_guest held 'cat /data/home/kept'); [ "$out" = kept ] && echo ok || echo "$(cat "$state/said") $out")"
+    check "held stops" "$(hb stop held 2>&1 >/dev/null && echo ok)"
+    hb create --name back >/dev/null 2>"$state/said"
+    got=$(field back "['template']['version']" 2>&1)
+    check "a new machine gets $was's base $(base_of "$old")" \
+        "$([ "$got" = "$(base_of "$old")" ] && echo ok || echo "$got $(cat "$state/said")")"
+    deletes back
+}
+
+killed() {
+    field run "['id']" >"$state/run.id"
+    date '+%Y-%m-%d %H:%M:%S' >"$state/since"
+    if [ "$1" = finish ]; then
+        for point in stopped starting started; do killed_at "$point"; done
+        upgrade_to
+        checks
+        return
+    fi
+    killed_at stopped
+    rolled_back stopped
+    killed_at starting
+    rolled_back starting --yes
+    deletes run held nap
+    journal
+}
+
 case "${1:-}" in
 build)
     from=$(version_of "$old")
@@ -304,9 +408,16 @@ build)
         [ "$(base_of "$old")" != "$(base_of .)" ] || fail "both releases carry base $(base_of .)"
         echo "base $(base_of "$old") in $from, $(base_of .) in $next"
     fi
-    # The two builds left their bases in this engine, where a real host has only
-    # what its tarball loads. These two images and no other.
-    sudo docker image rm -f "$(base_of "$old")" "$(base_of .)" >/dev/null
+    # A release built before builds removed what they made leaves its base in this
+    # engine, where a real host has only what its tarball loads.
+    sudo docker image rm -f "$(base_of "$old")" >/dev/null 2>&1 || true
+    ;;
+killed)
+    install
+    setup
+    killed "${2:-finish}"
+    echo "$fails checks failed; this pass started $vms machines on $runtime"
+    [ "$fails" = 0 ]
     ;;
 upgrade | rollback)
     install
@@ -333,7 +444,8 @@ purge)
     fi
     id=$(cat "$state/install_id")
     [ ! -e /opt/hostbox ] || sudo hostbox host uninstall --purge --confirm "$(hostname)"
-    for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox /run/hostbox; do
+    for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox /run/hostbox \
+        /{run,etc}/systemd/system.control/hostbox.slice.d/50-{MemoryMax,AllowedCPUs}.conf; do
         [ ! -e "$path" ] || fail "purge left $path"
     done
     [ -z "$(pgrep -x 'firecracker|jailer' || true)" ] || fail "purge left a Firecracker process"

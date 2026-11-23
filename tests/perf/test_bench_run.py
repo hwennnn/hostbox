@@ -1,16 +1,18 @@
+import asyncio
 import json
 import os
 import subprocess
 import sys
 from itertools import count
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from hostbox.bench import run as bench_run
 from hostbox.bench.report import Sample
 from hostbox.bench.run import bursts, compared, linux_facts, measure
-from hostbox.bench.sides import Hostbox, WrongWork
+from hostbox.bench.sides import Hostbox, WrongWork, held_by, runtime_view
 from hostbox.cli.bench import said
 from hostbox.cli.parser import build
 
@@ -49,6 +51,11 @@ def test_fake_writes_one_line_a_run_with_every_field_the_spec_lists(tmp_path):
     assert first["commit"]
     assert first["settings"]["pool"]["maxInstances"] == 4
     assert "percentiles p50 over 2 runs" in done.stdout
+    for sample in first["samples"]:
+        assert set(sample["steps"]) == {"disk", "launch", "rest"}
+        converge = sample["phases"]["converge"]
+        assert sum(sample["steps"].values()) == pytest.approx(converge, abs=0.01)
+    assert set(first["steps"]) == {"disk", "launch", "rest"}
 
 
 def test_exec_and_start_exec_and_burst_on_fake(tmp_path):
@@ -223,3 +230,20 @@ def test_a_count_must_be_above_zero(capsys, flag, value):
 def test_a_count_of_one_is_enough(flag):
     args = build().parse_args(["bench", "exec", f"--{flag}", "1"])
     assert getattr(args, flag) == 1
+
+
+def test_a_firecracker_machine_is_held_by_its_record_and_its_disk(tmp_path):
+    install = tmp_path / "installs" / "ours"
+    (install / "instances").mkdir(parents=True)
+    (install / "disks").mkdir()
+    record = {"instance_id": "i-a", "machine_id": "m-a"}
+    (install / "instances" / "i-a.json").write_text(json.dumps(record))
+    (install / "disks" / "m-a.ext4").write_bytes(b"")
+    view = runtime_view("firecracker", "ours", tmp_path)
+    assert asyncio.run(held_by(view(), "m-a")) == 2
+    assert asyncio.run(held_by(view(), "m-b")) == 0
+    (install / "instances" / "i-b.json").write_text("{}")
+    read = Path.read_bytes  # i-b's runtime removes it between the listing and the read
+    gone = lambda path: (path.stem == "i-b" and path.unlink(), read(path))[1]  # noqa: E731
+    with patch.object(Path, "read_bytes", gone):
+        assert asyncio.run(held_by(view(), "m-a")) == 2

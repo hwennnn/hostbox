@@ -1,0 +1,230 @@
+"""On a Firecracker install with Docker, `hostbox template build` makes a root the
+runtime lists, from the release's base, export tools, and guest agent, each checked
+against its manifest, with no checkout."""
+
+import asyncio
+import hashlib
+import json
+import subprocess
+import tarfile
+import uuid
+from contextlib import nullcontext
+
+import httpx
+import pytest
+from test_template_sources import MOVED, PINNED, REPO, release  # noqa: F401
+
+from hostbox.cli import template
+from hostbox.cli.host import URL
+from hostbox.cli.main import main
+from hostbox.client.client import Client
+from hostbox.host.box import Box
+from hostbox.host.own import CONFIG, DATA, DATABASE, TEMPLATES, TOKEN
+from hostbox.runtime.firecracker import FirecrackerRuntime
+
+AGENT = b"\x7fELF the release's hostbox-agent"
+
+
+@pytest.fixture
+def host(release, tmp_path, monkeypatch):  # noqa: F811
+    folder, docker = release
+    (folder / "templates/hostbox-agent").write_bytes(AGENT)
+    tools = folder / "templates/source/export.tar"
+    with tarfile.open(tools, "w") as archive:
+        archive.add(REPO / "templates/export", arcname="export")
+        archive.add(REPO / "templates/base/snapshot.sh", arcname="base/snapshot.sh")
+    manifest = json.loads((folder / "manifest.json").read_text())
+    vm = {"agent": "templates/hostbox-agent", "tools": "templates/source/export.tar"}
+    for name, file in vm.items():
+        digest = hashlib.sha256((folder / file).read_bytes()).hexdigest()
+        manifest.setdefault("vm", {})[name] = {"file": file, "sha256": digest}
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    box = Box(ready=lambda: None, root=tmp_path / "root")
+    box.at(TEMPLATES).mkdir(parents=True)
+    box.at(DATABASE).touch()
+    monkeypatch.setenv("HOSTBOX_DATA_DIR", str(box.at(DATA)))
+    box.at(CONFIG).parent.mkdir(parents=True)
+    box.at(CONFIG).write_text('runtime = "firecracker"\n')
+    monkeypatch.setattr(template, "target", lambda: box)
+    monkeypatch.setattr(template, "as_root", lambda: None)
+    loaded = []
+
+    def load(_box, template_id):
+        loaded.append(template_id)
+        docker.tags["hostbox-template-base:aaaaaaaaaaaa"] = PINNED
+        docker.tags["hostbox-template-base:latest"] = PINNED  # as docker load does
+
+    monkeypatch.setattr(template, "add_named_template", load)
+    exports = []
+
+    def export(template_id, agent, output, helper=None, ref=None, run=""):
+        assert agent.read_bytes() == AGENT and agent.stat().st_mode & 0o111
+        tools = {v for t, v in docker.tags.items() if t.startswith("hostbox-export-")}
+        assert helper in tools and ref.startswith("hostbox-candidate-")
+        exports.append(template_id)
+        said = b"hostbox:1024".ljust(16, b"\0")
+        output.write_bytes(bytes(1144) + said + bytes([len(exports)]) * 64)
+
+    monkeypatch.setattr(template, "export", export)
+    box.at(TOKEN).write_text("hbo_owner")
+    monkeypatch.setenv("HOSTBOX_URL", "https://unrelated-host.invalid")
+    monkeypatch.setenv("HOSTBOX_TOKEN", "hba_elsewhere")
+    monkeypatch.setattr(Client, "from_env", lambda: pytest.fail("names another host"))
+    real, mock = httpx.Client, {"transport": httpx.MockTransport(answering)}
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(**kw | mock))
+    monkeypatch.setitem(HOSTBOXD, "sent", [])
+    del docker.tags["hostbox-template-base:aaaaaaaaaaaa"]
+    return folder, docker, box, loaded, exports
+
+
+HOSTBOXD = {"answer": None, "sent": []}
+
+
+def answering(request):
+    """Ends every request a build sends, so no test reaches a real hostboxd."""
+    said = request.url, request.headers.get("authorization")
+    HOSTBOXD["sent"].append((str(said[0]), said[1], json.loads(request.content)))
+    if HOSTBOXD["answer"] is None:
+        raise httpx.ConnectError("refused", request=request)
+    return httpx.Response(200, json=HOSTBOXD["answer"])
+
+
+def listed(box):
+    runtime = FirecrackerRuntime("ours", box.at(DATA), "/usr/bin/true", "/usr/bin/true")
+    return asyncio.run(runtime.list_templates())
+
+
+def test_a_build_on_firecracker_gives_a_root_the_runtime_lists(host, capsys):
+    folder, docker, box, loaded, exports = host
+    assert main(["template", "build", "dev"]) == 0
+    out, err = capsys.readouterr()
+    [found] = listed(box)
+    assert (found.id, found.min_mem_mib, found.desktop) == ("dev", 1024, False)
+    root = box.at(f"{TEMPLATES}/dev-{found.digest.removeprefix('sha256:')}.ext4")
+    assert found.digest == "sha256:" + hashlib.sha256(root.read_bytes()).hexdigest()
+    assert out.strip() == found.digest and f"dev {found.version}" in err
+    assert loaded == ["base"] and exports == ["dev"]
+    assert root.stat().st_mode & 0o777 == 0o644
+    assert not [tag for tag in docker.tags if "dev" in tag or "export" in tag]
+    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".")]
+
+
+def test_a_build_moves_or_removes_no_tag_it_did_not_make(host, capsys):
+    _, docker, box, loaded, _ = host
+    before = dict(docker.tags)
+    assert main(["template", "build", "dev"]) == 0 and loaded == ["base"]
+    assert docker.tags == before | {"hostbox-template-base:aaaaaaaaaaaa": PINNED}
+    [digest] = {call[-1] for call in docker.calls if call[0] == "create"}
+    short = digest.removeprefix("sha256:")[:12]
+    docker.tags |= {
+        "hostbox-template-dev:latest": digest, f"hostbox-template-dev:{short}": digest,
+        "hostbox-template-dev:mine": MOVED, "hostbox-export-tools:latest": MOVED,
+    }  # fmt: skip
+    before = dict(docker.tags)
+    assert main(["template", "build", "dev"]) == 0
+    assert docker.tags == before  # and a rebuild is a new root beside the old:
+    assert len({x.digest for x in listed(box) if x.id == "dev"}) == 2
+
+
+FAILS = {"build": ("build", 1), "check": ("create", 1), "tools": ("build", 2)}
+
+
+@pytest.mark.parametrize("point", [*FAILS, "export", "interrupt"])
+def test_a_failed_build_leaves_every_tag_as_it_was(host, point, monkeypatch, capsys):
+    _, docker, box, _, _ = host
+    docker.tags["hostbox-template-base:aaaaaaaaaaaa"] = PINNED
+    docker.tags |= {f"hostbox-template-dev:{tag}": MOVED for tag in ("latest", "b")}
+    before, seen = dict(docker.tags), []
+
+    def failing(*argv, text=True):
+        seen.append(argv[0])
+        if FAILS.get(point) == (argv[0], seen.count(argv[0])):
+            raise subprocess.CalledProcessError(1, argv, "", "it failed")
+        return docker(*argv, text=text)
+
+    def stop(*_args, **_kwargs):
+        failed = subprocess.CalledProcessError(1, ["docker", "run"], "", "no space")
+        raise KeyboardInterrupt if point == "interrupt" else failed
+
+    monkeypatch.setattr(template, "docker", failing)
+    monkeypatch.setattr(template, "export" if point == "export" else "add_rootfs", stop)
+    assert main(["template", "build", "dev"]) == 1
+    assert docker.tags == before
+    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".")]
+
+
+@pytest.mark.parametrize("name", ["agent", "tools", ""])
+def test_no_export_tools_or_agent_or_unmatched_ones_build_nothing(host, name, capsys):
+    folder, docker, box, _, exports = host
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if name:
+        with (folder / manifest["vm"][name]["file"]).open("ab") as file:
+            file.write(b"\0" * 512)
+    else:
+        del manifest["vm"]
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+    assert main(["template", "build", "dev"]) == 1
+    err = capsys.readouterr().err
+    assert ("does not match the release manifest" if name else "HOSTBOX_AGENT") in err
+    assert not [call for call in docker.calls if call[0] == "build"]
+    assert not exports and not listed(box)
+
+
+def test_the_release_carries_the_export_tools_and_the_agent():
+    script = (REPO / "scripts/release.sh").read_text()
+    assert "$(entry agent templates/hostbox-agent)" in script
+    assert "$(entry tools templates/source/export.tar)" in script
+
+
+def test_an_interrupted_export_leaves_no_container_running(monkeypatch, tmp_path):
+    ran = []
+
+    def run(argv, **_kwargs):
+        ran.append(argv)
+        if argv[1] == "run":
+            raise KeyboardInterrupt
+        return subprocess.CompletedProcess(argv, 0, "c1\n", "")
+
+    monkeypatch.setattr(template.subprocess, "run", run)
+    tree = nullcontext(subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(template.subprocess, "Popen", lambda *_a, **_k: tree)
+    monkeypatch.setattr(template, "volume_name", lambda ref: "hostbox:1024")
+    monkeypatch.setattr(template, "stamp", lambda ref: ("0", str(uuid.UUID(int=0))))
+    with pytest.raises(KeyboardInterrupt):
+        template.export("dev", tmp_path / "agent", tmp_path / "root", "tools", "ref")
+    [name] = [argv[argv.index("--name") + 1] for argv in ran if argv[1] == "run"]
+    assert ["docker", "rm", "-f", name] in ran
+
+
+def test_a_build_has_hostboxd_remove_older_roots(host, monkeypatch, capsys):
+    gone = [{"id": "dev", "version": "0123456789ab", "bytes": 2**31}]
+    monkeypatch.setitem(HOSTBOXD, "answer", {"removed": {"templates": gone}})
+    assert main(["template", "build", "dev"]) == 0
+    asked = {"disks": False, "snapshots": False, "templates": ["dev"]}
+    assert HOSTBOXD["sent"] == [(f"{URL}/v1/admin/gc", "Bearer hbo_owner", asked)]
+    err = capsys.readouterr().err
+    assert "removed template dev 0123456789ab (2048 MiB)" in err
+    assert "gave back 2.00 GiB" in err
+
+
+def test_with_hostboxd_down_a_build_removes_no_root_and_says_what_will(host, capsys):
+    box = host[2]
+    assert main(["template", "build", "dev"]) == 0
+    assert main(["template", "build", "dev"]) == 0
+    err = capsys.readouterr().err
+    assert "Removed no older root of dev, since cannot reach hostboxd" in err
+    assert "sudo hostbox admin gc --templates --yes" in err
+    assert len(listed(box)) == 2
+    assert {url for url, *_ in HOSTBOXD["sent"]} == {f"{URL}/v1/admin/gc"}
+
+
+def test_an_export_takes_its_time_and_ids_from_the_image(monkeypatch):
+    image = "sha256:540c97dad33b8c3a6dd14a56f065f241" + "0" * 32
+    for created in ("2026-11-22T21:30:42.123456789Z", "2026-11-22T13:30:42.5-08:00"):
+        said = f"{created} {image}\n"
+        monkeypatch.setattr(
+            template, "docker", lambda *a, s=said: subprocess.CompletedProcess(a, 0, s)
+        )
+        assert template.stamp("ref") == (
+            "1795383042", "540c97da-d33b-8c3a-6dd1-4a56f065f241"
+        )  # fmt: skip

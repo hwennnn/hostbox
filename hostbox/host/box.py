@@ -14,7 +14,9 @@ NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
 
 class Failed(Exception):
-    pass
+    def __init__(self, why: str = "", out: str = "") -> None:
+        super().__init__(why)
+        self.out = out  # what the command wrote on stdout before it failed
 
 
 def strict(argv: Sequence[str], heard: Callable[[str], None] | None = None) -> str:
@@ -52,7 +54,7 @@ def streamed(argv: Sequence[str], heard: Callable[[str], None]) -> str:
     if child.returncode:
         # Every line reached the person already; the last says why.
         said = last or out[0].strip()
-        raise Failed(f"{' '.join(map(str, argv))} failed: {said}")
+        raise Failed(f"{' '.join(map(str, argv))} failed: {said}", out[0])
     return out[0]
 
 

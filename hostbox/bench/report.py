@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 from statistics import median
 
@@ -11,6 +11,7 @@ class Sample:
     ms: float | None
     phases: dict[str, float]
     error: str | None
+    steps: dict[str, float] | None = field(default_factory=dict)
 
 
 def percentiles(values: list[float]) -> dict[str, float]:
@@ -21,10 +22,10 @@ def percentiles(values: list[float]) -> dict[str, float]:
     }  # fmt: skip
 
 
-def phase_medians(samples: list[Sample]) -> dict[str, dict[str, float]]:
-    whole = median(s.ms for s in samples)
-    names = dict.fromkeys(name for s in samples for name in s.phases)
-    middles = {n: median(s.phases[n] for s in samples if n in s.phases) for n in names}
+def phase_medians(samples: list[Sample], key="phases") -> dict[str, dict[str, float]]:
+    whole, parts = median(s.ms for s in samples), [getattr(s, key) for s in samples]
+    names = dict.fromkeys(name for part in parts for name in part)
+    middles = {n: median(p[n] for p in parts if n in p) for n in names}
     return {n: {"p50": m, "share": round(m / whole, 2)} for n, m in middles.items()}
 
 
@@ -48,12 +49,15 @@ def summarize(samples: list[Sample], floored: bool = True) -> dict[str, object]:
     summary = {
         "sample_count": len(samples), "error_count": errors, "status": status,
         "percentiles": None, "raw_percentiles": None, "overhead_ms": None, "phases": {},
+        "steps": {},
     }  # fmt: skip
     if status != "ok":
         return summary
     if mine:
         summary["percentiles"] = percentiles([s.ms for s in mine])
         summary["phases"]["hostbox"] = phase_medians(mine)
+        trusted = all(s.steps is not None for s in mine)
+        summary["steps"] = phase_medians(mine, "steps") if trusted else None
     if raw:
         summary["raw_percentiles"] = percentiles([s.ms for s in raw])
         summary["phases"]["raw"] = phase_medians(raw)

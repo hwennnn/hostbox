@@ -1089,10 +1089,10 @@ LISTS = (
     ("no secret", "list_secrets"),
 )  # fmt: skip
 NO_TEMPLATE = (
-    "Tell the person the hostbox template install command in the message: no tool "
-    "installs a template, and {list_templates} shows what is here.",
-    "Tell the person the hostbox template install command in the message: no tool "
-    "installs a template.",
+    "Tell the person the hostbox command in the message, run on the host: no tool "
+    "makes a template, and {list_templates} shows what is here.",
+    "Tell the person the hostbox command in the message, run on the host: no tool "
+    "makes a template.",
 )
 NO_LIST = TELL.format(said="what the message names is not here")
 NOT_STARTED = (

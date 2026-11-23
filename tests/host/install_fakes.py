@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+from pathlib import Path
 
+from hostbox.host import install
 from hostbox.host.box import Failed
 from hostbox.host.probe import HostFacts
 from hostbox.host.release import Release, sha256
@@ -19,6 +21,14 @@ READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version",
     "docker image inspect", "docker ps", "iptables -n -L", "iptables -S",
 }  # fmt: skip
+LIVE = "sys/fs/cgroup/hostbox.slice"
+PINS = ("run/systemd/system.control/hostbox.slice.d",
+        "etc/systemd/system.control/hostbox.slice.d")  # fmt: skip
+HEADER = (
+    '# This is a drop-in unit file extension, created via "systemctl set-property"\n'
+    "# or an equivalent operation. Do not edit.\n"
+)
+STARTS = ("enable --now hostboxd", "start hostboxd", "restart hostboxd")
 
 
 class Machine:
@@ -39,7 +49,8 @@ class Machine:
         self.calls.append(argv)
         said = " ".join(argv)
         if argv[0].endswith("/uv") and argv[1] == "pip":
-            home = self.root / argv[argv.index("--python") + 1].lstrip("/")
+            home = Path(argv[argv.index("--python") + 1])
+            home = home if home.is_relative_to(self.root) else self.root / str(home)[1:]
             home.parent.mkdir(parents=True, exist_ok=True)
             (home.parent / "hostbox").touch()
         elif said.startswith("getent passwd") and argv[2] not in self.users:
@@ -50,12 +61,15 @@ class Machine:
             os.truncate(argv[-1], int(argv[2][:-1]) * 2**30)
         elif said == "systemctl enable --now hostbox-pool.service":
             mount(self.root)
+        elif said == "systemctl disable --now hostbox-pool.service":
+            if (self.root / "proc/self/mountinfo").exists():
+                unmount(self.root)
         elif argv[:2] == ("mount", "-o"):
             mount(self.root, argv[2].removeprefix("remount,") == "nodev")
         elif argv[0] == "usermod":
             self.add_subordinate(argv)
         elif argv[:2] == ("docker", "tag"):
-            self.images.add(argv[2])
+            self.images.update(argv[2:4])
         elif said.startswith("docker image inspect") and argv[-1] not in self.images:
             raise Failed("no such image")
         elif argv[:3] == ("docker", "rm", "--volumes"):
@@ -90,6 +104,61 @@ class Machine:
             return asked or any(said.startswith(r) for r in READ_ONLY)
 
         return [call for call in self.calls if not reads(call)]
+
+
+class Systemd(Machine):
+    """A Machine whose systemd runs hostbox.slice: a drop-in that `set-property`
+    wrote outranks the unit at every start and reload, until a reboot. `reapplies`
+    says whether a reload applies a changed unit to the running slice, as systemd
+    255 does (measured); an older one may only at the next start."""
+
+    def __init__(self, root, reapplies=True):
+        super().__init__(root)
+        self.reapplies, self.slice = reapplies, False
+
+    def __call__(self, argv):
+        argv = tuple(map(str, argv))
+        said = " ".join(argv[1:]) if argv[0] == "systemctl" else ""
+        if said == "is-active --quiet hostbox.slice" and not self.slice:
+            self.calls.append(argv)
+            raise Failed("inactive")
+        out = super().__call__(argv)
+        if argv[1:4] == ("set-property", "--runtime", "hostbox.slice"):
+            for setting in argv[4:]:
+                pin(self.root, PINS[0], setting)
+            self.realize()
+        elif said in STARTS and not self.slice or said == "daemon-reload" and (
+            self.slice and self.reapplies
+        ):
+            self.slice = True
+            self.realize()
+        elif said == "stop hostbox.slice":
+            self.slice = False
+            shutil.rmtree(self.root / LIVE, ignore_errors=True)
+        return out
+
+    def realize(self):
+        unit = self.root / "etc/systemd/system/hostbox.slice"
+        pins = (p for d in PINS for p in sorted((self.root / d).glob("*")))
+        text = "".join(p.read_text() for p in (unit, *pins) if p.exists())
+        found = dict(line.partition("=")[::2] for line in text.splitlines())
+        live = self.root / LIVE
+        live.mkdir(parents=True, exist_ok=True)
+        memory = found["MemoryMax"]
+        size = int(memory[:-1]) << 20 if memory.endswith("M") else int(memory)
+        (live / "memory.max").write_text(f"{size}\n")
+        (live / "cpuset.cpus").write_text(f"{found['AllowedCPUs']}\n")
+
+    def live(self):
+        memory, cpus = (self.root / LIVE / n for n in ("memory.max", "cpuset.cpus"))
+        return int(memory.read_text()), cpus.read_text().strip()
+
+
+def pin(root, folder, setting):
+    """A drop-in as `systemctl set-property` writes it."""
+    path = root / folder / f"50-{setting.partition('=')[0]}.conf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{HEADER}[Slice]\n{setting}\n")
 
 
 def mount(root, nodev=None):
@@ -183,3 +252,11 @@ def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs"):
     manifest = json.loads((folder / "manifest.json").read_text()) | {"vm": vm}
     (folder / "manifest.json").write_text(json.dumps(manifest))
     return Release.at(folder)
+
+
+def recovered(box, machine, release, capsys, facts=FACTS) -> tuple[list, str]:
+    """A rerun after config.toml is lost, which refuses any question it is asked."""
+    asked, _ = [], capsys.readouterr()
+    (machine.root / "etc/hostbox/config.toml").unlink()
+    install.install(box, release, facts, resized=lambda *pools: asked.append(pools))
+    return asked, " ".join(capsys.readouterr().err.split())

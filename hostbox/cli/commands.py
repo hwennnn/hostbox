@@ -242,15 +242,28 @@ def orphan_lines(orphans: dict) -> list[str]:
 
 
 def gc(client: Client, args) -> None:
-    answer = client.gc(args.yes and args.disks, args.yes and args.snapshots)
+    yes = args.yes
+    kinds = (yes and args.disks, yes and args.snapshots, yes and args.templates)
+    answer = client.gc(*kinds)
+    removed = answer["removed"]
     gone = [
         f"removed {kind.removesuffix('s')} {name}"
-        for kind, names in answer["removed"].items() for name in names
-    ]  # fmt: skip
+        for kind in ("disks", "snapshots") for name in removed[kind]
+    ] + freed(removed["templates"])  # fmt: skip
     left = orphan_lines(answer["orphans"])
-    hint = ["Nothing removed: name --disks or --snapshots, and pass --yes."]
+    hint = ["Nothing removed: name --disks, --snapshots, or --templates, and --yes."]
     lines = gone + left + (hint if left and not gone else [])
     show(args, answer, "\n".join(map(inert, lines)) or "No orphans.")
+
+
+def freed(templates: list[dict]) -> list[str]:
+    """Each root removed, and the space it gave back."""
+    lines = [
+        f"removed template {x['id']} {x['version']} ({x['bytes'] / 2**20:.0f} MiB)"
+        for x in templates
+    ]  # fmt: skip
+    total = sum(x["bytes"] for x in templates) / 2**30
+    return lines + [f"That gave back {total:.2f} GiB."] * bool(templates)
 
 
 def drain(client: Client, args) -> None:

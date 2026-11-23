@@ -13,8 +13,8 @@ from pathlib import Path
 
 from hostbox.host.down import why_down
 from hostbox.host.own import POOL_IMAGE, POOL_UNIT
-from hostbox.host.plan import VmCheck
-from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE
+from hostbox.host.plan import VmCheck, saved_pool
+from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, PINNED, PINS
 from hostbox.runtime.uid_claims import UidBlock, configured
 
 GET_API_VERSION = 0xAE00
@@ -70,6 +70,7 @@ class HostFacts:
     swap_used_mib: int = 0
     listening: tuple[int, ...] = ()
     dirty: tuple[int, ...] = (64 * 2**20, 16 * 2**20, 20, 10)
+    dirty_file: str = ""
     ip_forward: bool = True
     nftables_flushes: bool = False
     pool_choice: int = 0
@@ -81,6 +82,9 @@ class HostFacts:
     guests_mib: int | None = 0
     claims: tuple[str, int, int, int] | None = None
     hostboxd_uid: str = ""
+    slice_live: tuple[str, str] = ("", "")
+    slice_wanted: tuple[int, int] = (0, 0)
+    slice_pins: tuple[str, ...] = ()
 
 
 def command(argv: Sequence[str]) -> str:
@@ -151,6 +155,7 @@ def probe(
         swap_used_mib=swap - (_mib(meminfo, "SwapFree") or 0),
         listening=_listening(proc),
         dirty=tuple(int(_text(proc / f"sys/vm/dirty_{name}") or 0) for name in DIRTY),
+        dirty_file=_text(root / "etc/sysctl.d/90-hostbox.conf"),
         ip_forward=_text(proc / "sys/net/ipv4/ip_forward").strip() == "1",
         nftables_flushes="flush ruleset" in _text(root / "etc/nftables.conf")
         and run(("systemctl", "is-enabled", "nftables.service")).strip() == "enabled",
@@ -161,7 +166,29 @@ def probe(
         guests_mib=guests,
         claims=_claims(root, root / "run/hostbox"),
         hostboxd_uid=_uid_of(holder, _listeners_on(proc, port)),
+        slice_live=_slice_live(root / "sys/fs/cgroup" / GUEST_SLICE),
+        slice_wanted=_slice_wanted(config),
+        slice_pins=tuple(
+            path
+            for pins in PINS
+            for name in PINNED
+            if os.path.lexists(root / (path := f"{pins}/50-{name}.conf").lstrip("/"))
+        ),
     )
+
+
+def _slice_live(slice_: Path) -> tuple[str, str]:
+    """The `memory.max` and `cpuset.cpus` the running slice enforces, or empty."""
+    return _text(slice_ / "memory.max").strip(), _text(slice_ / "cpuset.cpus").strip()
+
+
+def _slice_wanted(config: dict) -> tuple[int, int]:
+    """The slice's `MemoryMax` in MiB and its CPUs, as the config gives them."""
+    try:
+        pool = saved_pool(config["pool"], config["limits"])
+    except (KeyError, TypeError):
+        return 0, 0
+    return pool.slice_memory_max_mib, pool.slice_cpus
 
 
 def _claims(root: Path, run: Path) -> tuple[str, int, int, int] | None:

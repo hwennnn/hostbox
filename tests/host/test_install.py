@@ -334,6 +334,17 @@ def test_template_install_checks_the_manifest_checksum(box, machine, release):
     assert (machine.root / "var/lib/hostbox/templates/extra/bbbbbbbbbbbb").is_file()
 
 
+def test_template_install_puts_back_the_tag_a_build_names(box, machine, release):
+    host.install(box, release, FACTS)
+    tag = ("docker", "tag", "aaaaaaaaaaaa", "hostbox-template-base:aaaaaaaaaaaa")
+    machine.calls = []
+    host.add_named_template(box, "base")
+    machine.images.discard(tag[-1])
+    host.add_named_template(box, "base")
+    assert tag in machine.calls
+    assert not [call for call in machine.calls if call[:2] == ("docker", "load")]
+
+
 def test_template_install_needs_an_install(box):
     with pytest.raises(Refused, match="not installed"):
         host.add_named_template(box, "base")

@@ -205,12 +205,13 @@ def test_template_export_needs_the_agent_and_the_file(capsys):
     assert "--agent" in capsys.readouterr().err
 
 
-def test_template_build_needs_no_hostboxd(monkeypatch, capsys):
+def test_template_build_needs_no_hostboxd(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("HOSTBOX_TOKEN", raising=False)
     monkeypatch.setenv("HOME", "/nonexistent")
     monkeypatch.setenv("HOSTBOX_HOST", "nowhere")
     build_ = "hostbox.cli.template.build"
-    monkeypatch.setattr(build_, lambda name, dockerfile: f"built {name}")
+    monkeypatch.setenv("HOSTBOX_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(build_, lambda name, dockerfile, run: f"built {name}")
     assert main(["template", "build", "base"]) == 0
     assert capsys.readouterr().out == "built base\n"
 
@@ -247,7 +248,7 @@ def test_admin_reap_names_each_action(tmp_path):
 def test_admin_gc_lists_until_told_to_remove(hostbox):
     assert hostbox("admin", "gc").stdout.strip() == "No orphans."
     answer = json.loads(hostbox("admin", "gc", "--disks", "--yes", "--json").stdout)
-    assert answer["removed"] == {"disks": [], "snapshots": []}
+    assert answer["removed"] == {"disks": [], "snapshots": [], "templates": []}
 
 
 def test_admin_drain_stops_starts_and_resume_ends_it(hostbox):

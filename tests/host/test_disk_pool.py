@@ -250,9 +250,9 @@ def uninstalled(box, release):
     host.uninstall(box, lambda: None, "host")
 
 
-def died_unpacking(box, release):
+def died_adding_the_user(box, release):
     def run(argv):
-        if str(argv[0]).endswith("/uv"):
+        if argv[0] == "useradd":
             raise Failed("killed")
         return box.run(argv)
 
@@ -260,7 +260,7 @@ def died_unpacking(box, release):
         host.install(replace(box, run=run), release, replace(PLAIN, disk_free_gib=24))
 
 
-@pytest.mark.parametrize("left", [uninstalled, died_unpacking])
+@pytest.mark.parametrize("left", [uninstalled, died_adding_the_user])
 def test_an_install_over_a_pool_hostbox_left_takes_it_as_it_is(
     box, machine, release, left
 ):

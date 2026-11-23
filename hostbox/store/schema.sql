@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS operations (
     type TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, "trigger" TEXT NOT NULL,
     priority TEXT NOT NULL, enqueued_at TEXT NOT NULL, grace_seconds INTEGER,
     error_code TEXT, error_message TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT,
+    steps TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_active ON operations (machine_id) WHERE state IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS operations_of_machine ON operations (machine_id, created_at);

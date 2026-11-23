@@ -119,3 +119,16 @@ def test_bump_refuses_a_date_behind_the_pin_or_ahead_of_today(tmp_path, when):
     assert done.returncode == 2
     assert (tmp_path / "templates/base/snapshot.sh").read_text() == before
     assert not (tmp_path / "bin/fetched").exists()
+
+
+def test_the_release_records_the_pin_that_doctor_judges(tmp_path):
+    from hostbox.host import debian
+
+    assert debian.MAX_DAYS == MAX_DAYS
+    day = tree(tmp_path, 3)
+    argv = ["sh", str(tmp_path / "scripts/snapshot-pin.sh"), "day"]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    assert done.stdout == f"{day[:4]}-{day[4:6]}-{day[6:]}\n"
+    release = (ROOT / "scripts/release.sh").read_text()
+    assert 'snapshot=$(sh "$(dirname "$0")/snapshot-pin.sh" day)' in release
+    assert '"debianSnapshot": "%s"' in release

@@ -1,4 +1,5 @@
 import secrets
+from collections.abc import Collection
 from time import time_ns
 
 from hostbox.api.auth import sees
@@ -21,8 +22,17 @@ def find(tx, ref: str) -> t.Machine:
     raise ApiError(Http.NOT_FOUND, f"no machine {ref}")
 
 
-def find_snapshot(tx, ref: str) -> t.Snapshot:
+def shown(snapshot: t.Snapshot, stuck: Collection[str] = ()) -> bool:
+    """A fork's snapshot, named by its id, is gone once the last create from it
+    ends: that commit retires it, and its removal runs after. One whose removal
+    failed is `stuck`, holds disk, and is shown again so it can be asked for."""
+    retired = snapshot.state is t.SnapshotState.DELETING
+    hidden = retired and snapshot.name == snapshot.id and snapshot.id not in stuck
+    return sees(snapshot) and not hidden
+
+
+def find_snapshot(tx, ref: str, stuck: Collection[str] = ()) -> t.Snapshot:
     snapshot = tx.snapshot_by_ref(ref)
-    if snapshot and sees(snapshot):
+    if snapshot and shown(snapshot, stuck):
         return snapshot
     raise ApiError(Http.NOT_FOUND, f"no snapshot {ref}")

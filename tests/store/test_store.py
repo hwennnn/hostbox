@@ -16,6 +16,7 @@ from hostbox.store.store import (
     MIGRATIONS,
     SCHEMA,
     SCHEMA_VERSION,
+    STEPS_KEPT,
     NewerSchema,
     Refused,
     Store,
@@ -34,6 +35,7 @@ MACHINE = dict.fromkeys(f.name for f in fields(t.Machine)) | ROW | dict(
 )  # fmt: skip
 OPERATION = dict.fromkeys(f.name for f in fields(t.Operation)) | ROW | dict(
     machine_id="m_1", type="start", state="queued", trigger="api", enqueued_at=NOW,
+    steps=(),
 )  # fmt: skip
 
 
@@ -209,6 +211,7 @@ def second_schema(path, machines=(), keys=()):
         db.execute("ALTER TABLE machines DROP COLUMN start_on_boot")
         db.execute("ALTER TABLE tokens DROP COLUMN made_by")
         db.execute("ALTER TABLE meta DROP COLUMN runtime")
+        db.execute("ALTER TABLE operations DROP COLUMN steps")
 
 
 def test_a_second_schema_keeps_its_machines_and_never_reuses_a_seq(tmp_path):
@@ -467,8 +470,21 @@ def test_the_migration_to_schema_6_records_no_runtime(tmp_path):
                 db.execute(statement)
         db.execute("UPDATE meta SET schema_version = 5")
     with closing(Store(path)) as store:
-        assert store.meta.schema_version == SCHEMA_VERSION == 6
+        assert store.meta.schema_version == SCHEMA_VERSION == 7
         assert (store.meta.install_id, store.meta.runtime) == (str(UUID(int=1)), None)
         store.record_runtime("docker")
     with closing(Store(path)) as store:
         assert store.meta.runtime == "docker"
+
+
+def test_an_operation_keeps_its_first_and_last_calls_and_counts_the_rest(store):
+    with store.transaction() as tx:
+        tx.insert_operation(operation())
+        for n in range(1, 25):
+            tx.add_steps("op_1", [[{"step": "boot", "ms": n}, {"step": "agent"}]])
+        tx.add_steps("op_1", [[{"step": "disk"}], [{"step": "boot"}]])
+        steps = tx.operation("op_1").steps
+    twice = lambda calls: [c for c in calls for _ in "ab"]  # noqa: E731
+    head, tail = twice(range(1, STEPS_KEPT + 1)), twice(range(27 - STEPS_KEPT, 25))
+    assert [s.get("call") for s in steps] == [*head, None, *tail, 25, 26]
+    assert steps[2 * STEPS_KEPT] == {"step": "left_out", "calls": 26 - 2 * STEPS_KEPT}

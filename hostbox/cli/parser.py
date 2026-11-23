@@ -217,6 +217,9 @@ def add_template(add) -> None:
     actions = add("template", template.run, said, here=True).add_subparsers(
         dest="action", required=True
     )
+    shown = actions.add_parser("ls", help="each version, its size, and what names it")
+    json = {"action": "store_true", "default": SUPPRESS, "help": "print JSON"}
+    shown.add_argument("--json", **json)
     image = actions.add_parser("build", help="build the image")
     image.add_argument("template", help="the template's id")
     mine = "your own, in place of hostbox's"
@@ -359,6 +362,7 @@ def add_admin(verbs, common: ArgumentParser) -> None:
     sweep = verb("gc", commands.gc, "list orphans; with --yes, remove the kinds named")
     for flag, said in (
         ("--disks", "remove orphan disks"), ("--snapshots", "remove orphan snapshots"),
+        ("--templates", "remove template versions nothing names, but the newest"),
         ("--yes", "remove them for good"),
     ):  # fmt: skip
         sweep.add_argument(flag, action="store_true", help=said)

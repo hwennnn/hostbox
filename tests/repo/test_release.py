@@ -2,6 +2,7 @@ import hashlib
 import re
 import shutil
 import subprocess
+from functools import partial
 from textwrap import dedent
 
 import pytest
@@ -130,3 +131,60 @@ def test_the_draft_carries_every_file_a_host_needs_and_sums_each(tmp_path):
 
 def test_no_job_runs_on_a_mac():
     assert "macos" not in WORKFLOW.read_text()
+
+
+
+def release_in(tree, **env):
+    """The release script in a copy, stopped by a stand-in at its first download."""
+    (stubs := tree.parent / "bin").mkdir(exist_ok=True)
+    for name, body in (("uname", "echo x86_64"), ("curl", "exit 22")):
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stubs / name).chmod(0o755)
+    env |= {"PATH": f"{stubs}:/usr/bin:/bin", "HOSTBOX_OLD_SNAPSHOT": "1"}
+    argv = ["sh", "scripts/release.sh"]
+    done = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True)
+    src = tree / "out/release/src"
+    return done, {str(p.relative_to(src)) for p in src.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """The script and the pin, with a file git ignores and an AppleDouble file."""
+    shutil.copytree(ROOT / "scripts", tmp_path / "tree/scripts")
+    (tree := tmp_path / "tree").joinpath("templates/base").mkdir(parents=True)
+    shutil.copy(ROOT / "templates/base/snapshot.sh", tree / "templates/base")
+    (tree / "pyproject.toml").write_text('version = "1.2.3"\n')
+    (tree / ".gitignore").write_text("junk/\n")
+    (tree / "junk").mkdir()
+    (tree / "junk/kept-out").write_text("x")
+    (tree / "._pyproject.toml").write_bytes(b"\x00\x05\x16\x07")
+    return tree
+
+
+def test_a_release_holds_only_what_the_commit_holds(tree):
+    git(tree, "init", "-q", "-b", "main")
+    git(tree, "add", "scripts", "templates", "pyproject.toml", ".gitignore")
+    git(tree, "commit", "-q", "-m", "release")
+    done, _ = release_in(tree)
+    assert done.returncode == 1 and not (tree / "out").exists()
+    assert "._pyproject.toml" in done.stderr and "HOSTBOX_RELEASE_TREE=1" in done.stderr
+    (tree / "._pyproject.toml").unlink()
+    (tree / "pyproject.toml").write_text('version = "9.9.9"\n')
+    assert "M pyproject.toml" in release_in(tree)[0].stderr
+    git(tree, "checkout", "-q", "pyproject.toml")
+    done, files = release_in(tree)
+    run = partial(subprocess.run, cwd=tree, capture_output=True, text=True)
+    commit = run(["git", "rev-parse", "HEAD"]).stdout.strip()
+    assert f"release: building commit {commit}" in done.stderr
+    assert files == set(run(["git", "ls-files"]).stdout.split())
+    assert '"commit": "%s"' in (ROOT / "scripts/release.sh").read_text()
+
+
+def test_a_tree_that_is_not_a_checkout_builds_only_when_asked(tree):
+    done, _ = release_in(tree)
+    assert done.returncode == 1 and not (tree / "out").exists()
+    assert "not a checkout" in done.stderr and "HOSTBOX_RELEASE_TREE=1" in done.stderr
+    done, files = release_in(tree, HOSTBOX_RELEASE_TREE="1")
+    assert "building the files in this folder as they are" in done.stderr
+    assert {"pyproject.toml", "junk/kept-out"} <= files
+    assert not [f for f in files if f.startswith(("out/", ".git/", "._"))]

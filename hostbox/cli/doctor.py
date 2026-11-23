@@ -7,6 +7,7 @@ from hostbox.cli.commands import show, table
 from hostbox.cli.host import held, owner, target
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
+from hostbox.host import debian
 from hostbox.host import install as host
 from hostbox.host.checks import Finding, Report, Verdict, report
 from hostbox.host.install import pool_memory, saved_pool_line
@@ -40,6 +41,10 @@ def pruned(box) -> tuple[Finding, ...]:
     """A holder put back since hostboxd started is evidence another tool prunes."""
     count = (pool_answer(box) or {}).get("holdersPutBack", 0)
     return (Finding("Prunes", Verdict.WARN, PRUNES.format(count)),) if count else ()
+
+
+def packages(box) -> tuple[Finding, ...]:
+    return (found,) if (found := debian.finding(box)) else ()
 
 
 def upgrade_left(box) -> tuple[Finding, ...]:
@@ -151,7 +156,8 @@ def run(_: None, args) -> int:
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
-    found = replace(found, findings=found.findings + upgrade_left(box) + pruned(box))
+    more = upgrade_left(box) + packages(box) + pruned(box)
+    found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))
     return 0 if found.ready else 1

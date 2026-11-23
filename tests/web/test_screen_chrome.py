@@ -15,7 +15,7 @@ from test_pool_script import chrome, page, pytestmark, signed_in, until  # noqa:
 
 from hostbox.desktop import control
 from hostbox.runtime.base import INPUT
-from hostbox.runtime.fake import HEARD, PAINTED, _finished
+from hostbox.runtime.fake import PAINTED, PRESSED, _finished
 
 SAID = "document.getElementById('said').textContent"
 WHY = "document.getElementById('why')"
@@ -183,15 +183,19 @@ def since(tab) -> str:
 
 
 def typed(tab, text: str) -> bytes:
-    """Keys as Chrome sends a focused page them, and what the guest heard since."""
+    """Keys as Chrome sends a focused page them, and the input the guest heard since.
+
+    Losing or taking control swaps the page's connection, and the new one's
+    handshake may reach the guest while this types: it is not input."""
     memory = next(iter(tab.runtime._host.instances.values())).memory
-    memory.tmp.pop(HEARD, None)
+    memory.tmp.pop(PRESSED, None)
     for letter in text:
         for kind in ("keyDown", "keyUp"):
             tab("Input.dispatchKeyEvent", type=kind, key=letter, text=letter,
                 code=f"Key{letter.upper()}")  # fmt: skip
-    tab.js("new Promise((done) => setTimeout(done, 300))")
-    return memory.tmp.get(HEARD, b"")
+    settle = "new Promise((done) => setTimeout(done, 300))"
+    tab("Runtime.evaluate", expression=settle, awaitPromise=True)
+    return memory.tmp.get(PRESSED, b"")
 
 
 def offline(tab, cut: bool) -> None:

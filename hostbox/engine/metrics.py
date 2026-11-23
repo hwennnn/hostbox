@@ -16,6 +16,7 @@ from hostbox.domain import types as t
 
 disable_created_metrics()
 BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 1800)
+STEP_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 RULES = tuple(f"I{n}" for n in range(1, 11))
 
 
@@ -33,6 +34,8 @@ class Metrics:
         self.operation = timer("hostbox_operation_seconds", "type", "outcome")
         self.create_to_ready = timer("hostbox_create_to_ready_seconds", "template")
         self.exec_overhead = timer("hostbox_exec_overhead_seconds")
+        steps = "hostbox_runtime_step_seconds"
+        self.runtime_step = timer(steps, "step", buckets=STEP_BUCKETS)
         self.execs = counter("hostbox_execs_total", "outcome")
         self.reaper_actions = counter("hostbox_reaper_actions_total", "trigger")
         self.reaper_stale_writes = counter("hostbox_reaper_stale_writes_total")
@@ -56,6 +59,10 @@ class Metrics:
         made = operation.type is t.OperationType.CREATE
         if made and machine.state is t.MachineState.RUNNING:
             self.create_to_ready.labels(machine.template_id).observe(took)
+
+    def stepped(self, steps: Iterable[tuple[str, float]]) -> None:
+        for name, seconds in steps:
+            self.runtime_step.labels(name).observe(seconds)
 
     def publish(
         self, machines: Iterable[t.Machine], slots: Collection[t.Slot],

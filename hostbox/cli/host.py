@@ -19,12 +19,14 @@ from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
 from hostbox.client.client import Client, HostboxError
 from hostbox.dirs import dirs
+from hostbox.host import debian, dirty
 from hostbox.host import install as host
 from hostbox.host import self_test as proof
 from hostbox.host.box import Box, Failed, read, strict
 from hostbox.host.checks import Report, Verdict, report, short_line
-from hostbox.host.install import TOKEN, Options
-from hostbox.host.own import HOST_SIGNERS
+from hostbox.host.install import INSTALL_ID, TOKEN, Options
+from hostbox.host.mac import NEEDS_YES
+from hostbox.host.own import HOST_SIGNERS, provisional
 from hostbox.host.plan import Pool, Refused, pool_description
 from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
@@ -232,6 +234,7 @@ def install(_: None, args) -> int:
         dedicated=args.dedicated, pool_gib=args.pool_gib,
         dirty_limits=args.dirty_limits, mem_mib=args.pool_mem_mib,
     )  # fmt: skip
+    first, done = not read(box, INSTALL_ID).strip() or provisional(box), None
     try:
         previous = host.installed_version(box)
         with checked(box, args.source, args.sha256) as (folder, _, _):
@@ -245,12 +248,19 @@ def install(_: None, args) -> int:
             or not proof.passed(box, release.version)
         ):
             tested(box, release.version, existing)
-    except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
-        return 1
+    except (*STOPPED, KeyboardInterrupt) as why:
+        print(f"hostbox: {str(why) or 'interrupted'}", file=sys.stderr)
+        stopped = first and not done
+        for line in host.part_way(box, socket.gethostname()) if stopped else ():
+            print(line, file=sys.stderr)
+        return 130 if isinstance(why, KeyboardInterrupt) else 1
     noted(report(done.facts))
     print(f"Pool: {host.saved_pool_line(box, done.facts)}.")
     print(done.statement)
+    limits = box.at(dirty.FILE)
+    kept = limits.read_text() if limits.exists() else ""
+    if line := dirty.done_line(done.facts, done.changed, kept):
+        print(line)
     for line in box.steps.table():
         print(line)
     user = os.environ.get("SUDO_USER", "root")
@@ -318,7 +328,6 @@ def uninstall(_: None, args) -> int:
         print(f"hostbox: {why}", file=sys.stderr)
         return 1
     print("hostbox is removed. Docker, Tailscale, and nftables stay.")
-    print("The dirty limits stay in force until the next boot.")
     for path in kept:
         print(f"Kept {path}: {size_of(Path(path)) // 2**20} MiB.")
     return 0
@@ -340,14 +349,18 @@ def resize_confirmed(box: Box, facts, yes: bool) -> Callable[[Pool, Pool], bool]
         )
         for note in host.resize_notes(facts, fresh, held(box)):
             print(note)
-        if yes:
-            return True
-        if not sys.stdin.isatty():
-            print("hostbox: off a terminal this needs --yes", file=sys.stderr)
-            return False
-        return asked("Apply? [y/N] ").lower() == "y"
+        return applying(yes)
 
     return confirmed
+
+
+def applying(yes: bool = False) -> bool:
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        print(f"hostbox: {NEEDS_YES}", file=sys.stderr)
+        return False
+    return asked("Apply? [y/N] ").lower() == "y"
 
 
 def resize(_: None, args) -> int:
@@ -372,13 +385,16 @@ def status(_: None, args) -> int:
     found["poolMemory"] = asdict(now) if now else None
     short = f"Memory: {short_line(now)}.\n" if now and now.short_mib else ""
     left = host.unfinished_line(found["upgrading"])
+    packages = debian.finding(box)
     said = (
         f"hostbox {found['version']}, install {found['installId']}, "
         f"runtime {found['runtime']}, "
         f"hostboxd {'running' if found['hostboxd'] else 'not running'}.\n"
         + (f"{found['why']}\n" if found["why"] else "")
         + (f"{left[0].upper()}{left[1:]}\n" if left else "")
-        + f"Pool: {host.saved_pool_line(box, facts)}.\n{short}{found['isolation']}"
+        + f"Pool: {host.saved_pool_line(box, facts)}.\n{short}"
+        + (f"Debian packages: {packages.said}.\n" if packages else "")
+        + found["isolation"]
     )
     show(args, found, said)
     return 0

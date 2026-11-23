@@ -43,7 +43,11 @@ def test_machines_running_or_stopped_give_the_same_budget(box, machine, release)
     memory = report(replace(RUNNING, mem_available_mib=2000)).findings[5]
     assert memory.check == "Memory"
     assert "MemAvailable 2000 MiB plus 1200 MiB that machines use minus" in memory.said
-    host.install(box, release, RUNNING, Options(resize=True))
+    asked, sized = [], Options(resize=True)
+    with pytest.raises(host.Refused, match="nothing is changed"):
+        host.install(box, release, RUNNING, sized, resized=lambda *p: asked.append(p))
+    assert saved_budget(machine) == 11776 and asked[0][1].mem_budget_mib == 8704
+    host.install(box, release, RUNNING, sized, resized=lambda *_: True)
     assert saved_budget(machine) == 8704
 
 

@@ -1,6 +1,7 @@
 import json
 import logging
 import secrets
+from collections import Counter
 from collections.abc import Awaitable
 from contextlib import suppress
 from dataclasses import fields, replace
@@ -33,7 +34,7 @@ from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
 from hostbox.api.files import get_files, put_file, read_content
 from hostbox.api.host import Host
-from hostbox.api.lookup import find, find_snapshot, ulid
+from hostbox.api.lookup import find, find_snapshot, shown, ulid
 from hostbox.api.pair import make_code, pair
 from hostbox.api.ports import ask_access
 from hostbox.api.secrets import delete_secret, list_secrets, put_secret
@@ -56,6 +57,11 @@ from hostbox.store.store import Transaction, fingerprint
 WAIT_POLL_SECONDS = 0.05
 NO_CAPACITY_RETRY_SECONDS = 30
 MOST_LEASES = 128
+ROOTED = "disks, snapshots, and template roots"
+ROOTS = (
+    " (hostbox template ls says what names each version, and hostbox admin gc "
+    "--templates --yes removes the older ones nothing names)"
+)
 LEASABLE = (S.CREATING, S.STARTING, S.RUNNING, S.RESUMING)
 ENDED = (t.OperationState.SUCCEEDED, t.OperationState.FAILED)
 HINTS = {
@@ -182,19 +188,36 @@ async def act(
 
 
 async def refresh_templates(state) -> tuple[t.Template, ...]:
+    at = monotonic()
     with suppress(RuntimeUnavailable):
         state.templates = tuple(await state.runtime.list_templates())
+        state.templates_at = at
     return state.templates
 
 
-def chosen(templates: tuple[t.Template, ...], ref: str) -> t.Template:
+def not_here(ref: str, kind: str) -> str:
+    """Names what makes the template on this host's runtime: only `base` is carried
+    built, the release carries the sources of hostbox's others, and on Firecracker a
+    template is a root filesystem the host's Docker exports."""
+    id = ref.partition("@")[0]
+    said = f"template {ref} is not on this host"
+    if id == "base":
+        return f"{said}; run hostbox template install base"
+    if id not in t.SOURCES:
+        return (
+            f"{said}, and hostbox has none by that name; make one on a Docker host "
+            f"with hostbox template build {id} --dockerfile PATH"
+        )
+    if kind == "firecracker":
+        return f"{said}; run sudo hostbox template build {id} on the host, with Docker"
+    return f"{said}; run hostbox template build {id} on the host"
+
+
+def chosen(templates: tuple[t.Template, ...], ref: str, kind: str) -> t.Template:
     id, _, version = ref.partition("@")
     found = [x for x in templates if x.id == id and version in ("", x.version)]
     if not found:
-        message = (
-            f"template {ref} is not on this host; run hostbox template install {id}"
-        )
-        raise ApiError(Http.NOT_FOUND, message)
+        raise ApiError(Http.NOT_FOUND, not_here(ref, kind))
     return found[-1]
 
 
@@ -244,18 +267,23 @@ def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
 
 def refuse_full_disk(state, tx, adding_gib: int) -> None:
     used, budget = state.reconciler.disk_use_bytes, state.host.disk_budget_gib
+    roots = state.reconciler.template_bytes
     if used > budget * 2**30:
-        taken = f"disks and snapshots take {used / 2**30:.1f} GiB of {budget} GiB"
+        what = ROOTED if roots else "disks and snapshots"
+        taken = f"{what} take {used / 2**30:.1f} GiB of {budget} GiB"
+        if roots:
+            taken += f", {roots / 2**30:.1f} GiB of it template roots{ROOTS}"
         raise ApiError(Http.QUOTA_EXCEEDED, f"the disk budget is spent: {taken}")
     if not state.runtime.capabilities().disk_limit:
         return
     held = sum(m.disk_gib for m in tx.live_machines())
     held += sum(s.disk_gib for s in tx.snapshots())
-    if held + adding_gib > budget:
+    if held * 2**30 + roots + adding_gib * 2**30 > budget * 2**30:
+        them = f", template roots take {roots / 2**30:.1f} GiB{ROOTS}" * bool(roots)
         raise ApiError(Http.QUOTA_EXCEEDED, (
             f"the disk budget is spent: disks and snapshots hold {held} GiB of "
-            f"{budget} GiB, and this needs {adding_gib} GiB more; delete a machine "
-            "or a snapshot, or ask for a smaller disk"
+            f"{budget} GiB{them}, and this needs {adding_gib} GiB more; delete a "
+            "machine or a snapshot, or ask for a smaller disk"
         ))  # fmt: skip
 
 
@@ -355,12 +383,16 @@ async def create_machine(request: Request) -> Response:
     refuse_secrets_off_the_allowlist(body.secrets, body.egress and body.egress.mode)
     state = request.app.state
     overhead = state.runtime.capabilities().overhead_mib
-    templates = await refresh_templates(state)
+    templates, listed_at = await refresh_templates(state), state.templates_at
 
     def read(tx, now: datetime) -> t.Machine:
         refuse_past_limit(tx)
         source = source_of(tx, body.snapshotId)
-        template = chosen(templates, template_ref(source, body))
+        ref = template_ref(source, body)
+        template = chosen(templates, ref, state.runtime.kind)
+        gone = state.reconciler.reclaiming.get((template.id, template.version), -1)
+        if listed_at < gone:  # listed before `admin gc` removed it
+            raise ApiError(Http.NOT_FOUND, not_here(ref, state.runtime.kind))
         refuse_beyond_the_template(body, template)
         if (body.memMiB or template.min_mem_mib) < template.min_mem_mib:
             said = f"memMiB: {template.id} needs at least {template.min_mem_mib}"
@@ -422,8 +454,15 @@ async def get_host(request: Request) -> Response:
 
 
 async def list_templates(request: Request) -> Response:
-    templates = await refresh_templates(request.app.state)
-    return JSONResponse({"templates": [wire.template(x) for x in templates]})
+    templates = await refresh_templates(state := request.app.state)
+    with state.store.read() as tx:
+        rows = tx.live_machines()
+        named = Counter((m.template_id, m.template_version) for m in rows)
+        saved = Counter((s.template_id, s.template_version) for s in tx.snapshots())
+    return JSONResponse({"templates": [
+        wire.template(x, named[x.id, x.version], saved[x.id, x.version])
+        for x in templates
+    ]})  # fmt: skip
 
 
 async def list_machines(request: Request) -> Response:
@@ -463,7 +502,7 @@ async def patch_machine(request: Request, id: str) -> Response:
         changed = replace(applied(machine, body, now), updated_at=now)
         if body.egress:
             ref = f"{machine.template_id}@{machine.template_version}"
-            template = chosen(templates, ref)
+            template = chosen(templates, ref, state.runtime.kind)
             refuse_beyond_the_template(body, template)
             hosts = egress_hosts(template, body.egress)
             mode = t.EgressMode(body.egress.mode)
@@ -577,21 +616,23 @@ async def fork_machine(request: Request, id: str) -> Response:
 async def list_snapshots(request: Request) -> Response:
     with request.app.state.store.read() as tx:
         gone = request.app.state.reconciler.gone
-        rows = [wire.snapshot(s, gone) for s in tx.snapshots() if sees(s)]
+        stuck = request.app.state.reconciler.stuck
+        rows = [wire.snapshot(s, gone) for s in tx.snapshots() if shown(s, stuck)]
     return JSONResponse({"snapshots": rows})
 
 
 async def get_snapshot(request: Request, id: str) -> Response:
     with request.app.state.store.read() as tx:
         gone = request.app.state.reconciler.gone
-        return JSONResponse(wire.snapshot(find_snapshot(tx, id), gone))
+        stuck = request.app.state.reconciler.stuck
+        return JSONResponse(wire.snapshot(find_snapshot(tx, id, stuck), gone))
 
 
 async def delete_snapshot(request: Request, id: str) -> Response:
     raw = await request.body()
 
     def answer(tx, _: datetime) -> tuple[t.MachineId, int, dict[str, object]]:
-        snapshot = find_snapshot(tx, id)
+        snapshot = find_snapshot(tx, id, request.app.state.reconciler.stuck)
         named = request.headers.get("x-confirm-delete")
         if named not in (snapshot.id, snapshot.name):
             message = "send X-Confirm-Delete with the snapshot's id or name"
@@ -665,7 +706,8 @@ async def listing(pending: Awaitable[dict[str, object]]) -> dict[str, object]:
 
 async def gc(request: Request) -> Response:
     body = wire.Gc.parse(await request.body())
-    sweep = request.app.state.reconciler.gc(body.disks, body.snapshots)
+    reconciler = request.app.state.reconciler
+    sweep = reconciler.gc(body.disks, body.snapshots, body.templates)
     return JSONResponse(await listing(sweep))
 
 

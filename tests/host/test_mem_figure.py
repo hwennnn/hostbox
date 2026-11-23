@@ -3,7 +3,7 @@ import tomllib
 from dataclasses import replace
 
 import pytest
-from install_fakes import FACTS, release_at
+from install_fakes import FACTS, recovered, release_at
 
 from hostbox.cli import host as cli
 from hostbox.cli import mac
@@ -12,6 +12,7 @@ from hostbox.host import install as host
 from hostbox.host.changes import taken_from_others
 from hostbox.host.install import Options
 from hostbox.host.plan import Refused, pool_line, size_pool
+from hostbox.host.recall import written
 
 BUSY = replace(
     FACTS, quota_mount=False, data_mounted=False, data_empty=True, disk_free_gib=60,
@@ -162,3 +163,70 @@ def test_the_list_says_what_a_figure_takes_from_other_work(
     above = size_pool(16384, 15300, 8, 240, overhead_mib=0, mem_mib=13056)
     assert cli.resize_confirmed(box, AFTER, True)(above, above)
     assert over in capsys.readouterr().out
+
+
+def test_a_recovery_keeps_the_budget_the_slice_applies_and_asks_nothing(
+    box, machine, release, tmp_path, capsys
+):
+    heard(box, release, BUSY, Options(mem_mib=512))
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
+    host.upgrade(box, newer, AFTER)
+    host.install(box, newer, AFTER, Options(mem_mib=4096), resized=lambda *_: True)
+    asked, err = recovered(box, machine, newer, capsys, AFTER)
+    assert not asked and pool(machine)["mem_budget_mib"] == 4096
+    assert "mem_mib" not in pool(machine)
+    assert "4096 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
+    assert "whether --pool-mem-mib chose it is not known" in err
+    unit = machine.root / "etc/systemd/system/hostbox.slice"
+    unit.write_text(re.sub(r"MemoryMax=\d+M", "MemoryMax=563M", unit.read_text()))
+    asked, err = recovered(box, machine, newer, capsys, AFTER)
+    saved = pool(machine)
+    assert not asked and saved["mem_budget_mib"] == 512 == saved["mem_mib"]
+    assert "512 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
+    assert "--pool-mem-mib chose it, as the upgrade from 0.1.0 records" in err
+
+
+def test_with_no_backup_the_slice_keeps_the_figure_but_not_that_it_was_chosen(
+    box, machine, release, capsys
+):
+    heard(box, release, BUSY, Options(mem_mib=4096))
+    asked, err = recovered(box, machine, release, capsys, TIGHT)
+    assert not asked and pool(machine)["mem_budget_mib"] == 4096
+    assert "mem_mib" not in pool(machine) and "chose it is not known" in err
+
+
+
+def test_an_upgrade_after_a_recovery_keeps_the_figure_only_where_the_slice_holds_it(
+    box, machine, release, tmp_path, capsys
+):
+    heard(box, release, BUSY, Options(mem_mib=512))
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
+    host.upgrade(box, newer, AFTER)
+    third = release_at(tmp_path / "third", "0.3.0", "cccccccccccc")
+    asked, err = recovered(box, machine, third, capsys, AFTER)
+    assert not asked and host.installed_version(box) == "0.3.0"
+    assert pool(machine)["mem_budget_mib"] == 512 == pool(machine)["mem_mib"]
+    assert "--pool-mem-mib chose it, as the upgrade from 0.1.0 records" in err
+    host.install(box, third, AFTER, Options(mem_mib=4096), resized=lambda *_: True)
+    fourth = release_at(tmp_path / "fourth", "0.4.0", "dddddddddddd")
+    asked, err = recovered(box, machine, fourth, capsys, AFTER)
+    assert not asked and host.installed_version(box) == "0.4.0"
+    assert pool(machine)["mem_budget_mib"] == 4096 and "mem_mib" not in pool(machine)
+    assert "whether --pool-mem-mib chose it is not known" in err
+
+
+def test_a_figure_given_during_a_recovery_is_the_one_written(box, machine, release):
+    heard(box, release, BUSY, Options(mem_mib=512))
+    stale = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
+    chosen = size_pool(16384, 15300, 8, 240, overhead_mib=0, mem_mib=2048)
+    assert tomllib.loads(written(stale, chosen))["pool"]["mem_mib"] == 2048
+    computed = size_pool(16384, 15300, 8, 240, overhead_mib=0)
+    assert "mem_mib" not in tomllib.loads(written(stale, computed))["pool"]
+    (machine.root / "etc/hostbox/config.toml").unlink()
+    seen = []
+    host.install(
+        box, release, AFTER, Options(mem_mib=2048),
+        resized=lambda now, new: seen.append((now.mem_chosen, new.mem_chosen)) or True,
+    )  # fmt: skip
+    assert seen == [(False, True)]
+    assert pool(machine)["mem_budget_mib"] == 2048 == pool(machine)["mem_mib"]

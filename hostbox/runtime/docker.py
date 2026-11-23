@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from hostbox.runtime.uid_claims import UidBlock, configured
 INSTALL, MACHINE, INSTANCE = "hostbox.install", "hostbox.machine", "hostbox.instance"
 GIB, ENV = "hostbox.disk_gib", "hostbox.env"
 TEMPLATE, HOLD = "hostbox.template", "hostbox.hold"
+ASIDE = "-moving"  # a holder set aside while its replacement is made
 PROCESS_1 = "/usr/local/bin/hostbox-init"
 DESKTOP, MIN_MEM, VCPUS = "hostbox.desktop", "hostbox.min_mem_mib", "hostbox.vcpus"
 UID = "hostbox.uid"
@@ -352,6 +354,12 @@ def _egress_hosts(labels: dict[str, str]) -> tuple[str, ...] | None:
     return tuple(hosts)
 
 
+def _moves(container: dict[str, Any]) -> bool:
+    """A disk's or a snapshot's holder of an install: what a removal makes again."""
+    labels = container["Labels"]
+    return INSTALL in labels and labels.get(HOLD) in ("disk", "snapshot")
+
+
 def _whole(labels: dict[str, str], name: str, unset: int) -> int | None:
     said = labels.get(name, str(unset))
     ok = said.isascii() and said.isdecimal() and int(said) >= unset
@@ -360,6 +368,7 @@ def _whole(labels: dict[str, str], name: str, unset: int) -> int | None:
 
 class DockerRuntime:
     kind = "docker"
+    templates_in_data = False
 
     def __init__(
         self,
@@ -372,13 +381,15 @@ class DockerRuntime:
         allowed: Callable[[], dict[str, list[str]]] | None = None,
         holding: Callable[[str], bool] | None = None,
         uids: UidBlock | None = None,
+        made: Callable[[], contextlib.AbstractContextManager[set[str]]] | None = None,
     ) -> None:
         """`grant` reads a secret as the proxy takes it, `authority` is the file
         that keeps the install's certificate authority, and `allowed` reads a
         machine's hosts as they are now, for every machine with an allowlist.
         With no `allowed`, a running guest's hosts cannot change. `holding` says
-        which template ids get holders, and with none no holder is made or removed."""
-        self.install_id, self.holding = install_id, holding
+        which template ids get holders, and with none no holder is made or removed.
+        `made` holds builds off and reads what this install built, all it removes."""
+        self.install_id, self.holding, self.made = install_id, holding, made
         self.uids = uids or configured({})
         self.grant, self.authority, self.allowed = grant, authority, allowed
         self.ca: dict[str, str] | None = None
@@ -426,11 +437,104 @@ class DockerRuntime:
                 id=id, version=version, digest=image["Id"],
                 desktop=image["Labels"].get(DESKTOP) == "true",
                 min_mem_mib=mem, egress_hosts=hosts, vcpus=vcpus,
+                bytes=size if isinstance(size := image.get("Size"), int) else None,
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
         listed = [template for _, template in sorted(found, key=lambda x: x[0])]
         self.newest = listed[-1].digest if listed else None
         return listed
+
+    async def remove_template(self, template_id: str, digest: str) -> int:
+        """Only the version's own tag and its holders are hostbox's to remove: a tag
+        or a container of another's keeps the image, and the log names it."""
+        if template_id == "base":
+            raise ValueError("base is removed only by an upgrade")
+        try:
+            with self.made() if self.made else contextlib.nullcontext() as made:
+                return await self._unversion(template_id, digest, made)
+        except BlockingIOError:
+            raise base.RuntimeUnavailable("a template build is tagging") from None
+
+    async def _unversion(self, template_id: str, digest: str, made: Any) -> int:
+        repo, version = f"hostbox-template-{template_id}", digest[7:19]
+        own, image = f"{repo}:{version}", await self._image(digest)
+        tags, labels = image.get("RepoTags") or [], image.get("Labels") or {}
+        if labels.get(TEMPLATE) != template_id or own not in tags or (
+            f"{repo}:latest" in tags  # the version a create by id alone gets
+        ):
+            return 0
+        if made is not None and digest not in made:
+            raise base.RuntimeUnavailable(f"{own} is not an image this install built")
+        size = await self._layers()
+        query = quote(json.dumps({"ancestor": [digest]}))
+        path = f"/containers/json?all=1&filters={query}"
+        # The engine's ancestor filter also gives containers on images built from it.
+        users = [{**c, "Labels": c.get("Labels") or {}} for c in
+                 (await self.engine.request("GET", path))[1]
+                 if c.get("ImageID") == digest]  # fmt: skip
+        if any(c["Labels"].get(INSTALL, self.install_id) != self.install_id
+               for c in users):  # fmt: skip
+            raise base.RuntimeUnavailable(f"another install's container uses {own}")
+        name = f"hostbox-hold-{template_id}-{version}"  # no other tool removed it
+        holders = [c for c in users if c["Names"] == [f"/{name}"] and INSTALL not in
+                   c["Labels"] and c["Labels"].get(HOLD) == template_id]  # fmt: skip
+        if [c for c in users if HOLD in c["Labels"] and c not in holders and (INSTALL
+                not in c["Labels"] or c["Names"][0].endswith(ASIDE))]:  # fmt: skip
+            raise base.RuntimeUnavailable(f"a holder hostbox cannot move uses {own}")
+        ours = holders + [c for c in users if _moves(c)]
+        kept = sorted(set(tags) - {own}) + [c["Names"][0][1:] for c in users
+                                            if c not in ours]  # fmt: skip
+        if kept:
+            # No untag by name: a tag moved since the checks would send it elsewhere.
+            logging.warning("kept %s: its image also serves %s", own, ", ".join(kept))
+            raise base.RuntimeUnavailable(f"{own} stays: its image serves {kept[0]}")
+        await self._move_holders(users, digest)
+        self._listed.pop(name, None)
+        self._held_last["templates"].discard(name)
+        for c in holders:
+            await self.engine.request("DELETE", f"/containers/{c['Id']}?v=1&force=1")
+        # By id, with no force: the one removal no moved tag sends to another image,
+        # and the engine refuses it for a tag or a container that came since.
+        found, said = await self.engine.request("DELETE", f"/images/{digest}")
+        if found != 200:
+            raise base.RuntimeUnavailable(f"the engine kept {own}: {said}")
+        return await self._freed(size)
+
+    async def _move_holders(self, users: list[dict[str, Any]], digest: str) -> list:
+        """A disk's or a snapshot's holder on the version is set aside, made again on
+        the newest, and goes once that is there. `hold_volumes` ends one cut short."""
+        moved = [c for c in users if _moves(c)]
+        for c in moved:
+            name, at = c["Names"][0][1:], f"/containers/{c['Id']}"
+            volumes = [m["Name"] for m in c.get("Mounts") or [] if m.get("Name")]
+            ask, aside = self.engine.request, f"{at}/rename?name={quote(name + ASIDE)}"
+            async with self.keeping:
+                if (await ask("POST", aside))[0] != 204:
+                    raise base.RuntimeUnavailable(f"cannot set {name} aside")
+                fresh = await self._keep(name, c["Labels"][HOLD], volumes)
+                found, made = await ask("GET", f"/containers/{name}/json")
+                if not fresh or found != 200 or made.get("Image") == digest:
+                    if fresh:
+                        await ask("DELETE", f"/containers/{name}?force=1")
+                    await ask("POST", f"{at}/rename?name={quote(name)}")
+                    raise base.RuntimeUnavailable(f"cannot make {name} again elsewhere")
+                await ask("DELETE", f"{at}?force=1")
+        return moved
+
+    async def _layers(self) -> int | None:
+        """What image layers take in all: a removal gave back the fall in it."""
+        found, df = await self.engine.request("GET", "/system/df?type=image")
+        size = df.get("LayersSize") if found == 200 else None
+        return size if isinstance(size, int) else None
+
+    async def _freed(self, before: int | None) -> int:
+        after = await self._layers()
+        return 0 if before is None or after is None else max(before - after, 0)
+
+    async def _image(self, digest: str) -> dict[str, Any]:
+        found, image = await self.engine.request("GET", f"/images/{digest}/json")
+        tags = {"Id": image.get("Id"), "RepoTags": image.get("RepoTags")}
+        return tags | (image.get("Config") or {}) if found == 200 else {}
 
     async def hold_templates(self) -> None:
         """Gives each listed version a holder, and removes a holder whose version is
@@ -511,11 +615,12 @@ class DockerRuntime:
                 bare = [p for p in parts if prunable(volumes.get(p))]
                 if bare:
                     wanted[holder_name(kind, id)] = kind, bare
-            for name in held.keys() - wanted.keys():
-                await self.engine.request("DELETE", f"/containers/{held[name]}?force=1")
             missing = sorted(wanted.keys() - held.keys())
             self._missed("volumes", wanted, set(missing))
             made = [n for n in missing if await self._keep(n, *wanted[n])]
+            unheld = {n + ASIDE for n in missing if n not in made}
+            for name in held.keys() - wanted.keys() - unheld:
+                await self.engine.request("DELETE", f"/containers/{held[name]}?force=1")
         if made:
             logging.warning(
                 "%d disks and snapshots had no holder, so a prune of unused volumes "

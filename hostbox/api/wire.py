@@ -205,6 +205,7 @@ class Drain(Body):
 class Gc(Body):
     disks: bool = False
     snapshots: bool = False
+    templates: bool | list[str] = False
 
 
 def lease_id(value: str) -> str:
@@ -299,12 +300,12 @@ def capabilities(caps: Capabilities) -> dict[str, bool]:
     }  # fmt: skip
 
 
-def template(x: t.Template) -> dict[str, object]:
+def template(x: t.Template, machines: int, snapshots: int) -> dict[str, object]:
     return {
         "id": x.id, "version": x.version, "digest": x.digest, "desktop": x.desktop,
         "minMemMiB": x.min_mem_mib, "vcpus": x.vcpus,
         "egressHosts": list(x.egress_hosts),
-        "built": True,
+        "built": True, "bytes": x.bytes, "machines": machines, "snapshots": snapshots,
     }  # fmt: skip
 
 
@@ -389,6 +390,7 @@ def operation(state, tx, op: t.Operation) -> dict[str, object]:
         "error": code and {"code": code, "message": op.error_message or code,
                            "retryable": code.retryable, "retryAfterSeconds": None},
         "createdAt": stamp(op.created_at), "updatedAt": stamp(op.updated_at),
+        "steps": list(op.steps),
     }  # fmt: skip
     if op.type is t.OperationType.SNAPSHOT:
         body["snapshotId"] = lifecycle.snapshot_of(op)

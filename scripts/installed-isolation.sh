@@ -39,7 +39,7 @@ install)
     vm=()
     [ "$runtime" = docker ] || vm=(HOSTBOX_KERNEL="$HOSTBOX_KERNEL" HOSTBOX_AGENT="$HOSTBOX_AGENT")
     # shellcheck disable=SC2024
-    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1 ||
+    sudo env PATH="$PATH" HOME=/root HOSTBOX_OLD_SNAPSHOT=1 HOSTBOX_RELEASE_TREE=1 "${vm[@]}" scripts/release.sh >out/release.log 2>&1 ||
         fail "the release failed: $(tail -n 5 out/release.log)"
     # A Lima VM on a Mac is a guest of Apple's hypervisor, where the installer picks Docker.
     sudo sh out/release/install.sh --from out/release/hostbox-*.tar.gz --runtime "$runtime" --yes
@@ -232,13 +232,14 @@ while :; do a=$(ask pypi.org/simple); t=$(date +%s.%N); echo "$t $a $(ask exampl
 purge)
     sudo hostbox host uninstall --purge --confirm "$(hostname)"
     for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /var/lib/hostbox-pool.img \
-        /usr/local/bin/hostbox /sys/fs/cgroup/hostbox.slice /run/hostbox; do
+        /usr/local/bin/hostbox /sys/fs/cgroup/hostbox.slice /run/hostbox \
+        /{run,etc}/systemd/system.control/hostbox.slice.d/50-{MemoryMax,AllowedCPUs}.conf; do
         [ ! -e "$path" ] || fail "purge left $path"
     done
     [ -z "$(losetup -a | grep hostbox || true)" ] || fail "purge left a loop device"
     [ -z "$(pgrep -x 'firecracker|jailer' || true)" ] || fail "purge left a Firecracker process"
     sudo rm -rf out/release
-    echo "purged: no hostbox path, loop device, or Firecracker process is left"
+    echo "purged: no hostbox path, slice drop-in, loop device, or Firecracker process is left"
     ;;
 *)
     fail "say a step: install, suite, doctor, booted, restart, proxy-restart, or purge"

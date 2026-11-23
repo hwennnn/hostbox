@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 DEFAULT_MACHINE_MEM_MIB = 512
@@ -151,6 +151,21 @@ def pick_runtime(
 
 def _slice_mib(budget: int) -> int:
     return budget * 11 // 10
+
+
+def budget_of(slice_mib: int) -> int:
+    """The budget a slice's `MemoryMax` was written from, or 0 for none."""
+    budget = -(-slice_mib * 10 // 11)
+    return budget if _slice_mib(budget) == slice_mib else 0
+
+
+def held_pool(pool: Pool, budget: int, saved: bool) -> Pool:
+    """The budget a slice holds, with a fresh pool's other limits sized to it."""
+    held = replace(pool, mem_budget_mib=budget, slice_memory_max_mib=_slice_mib(budget))
+    most = min(budget // DEFAULT_MACHINE_MEM_MIB, pool.vcpu_budget, 64)
+    return held if saved else replace(
+        held, max_instances=most, max_machine_mem_mib=min(budget, 8192)
+    )
 
 
 def mem_budget(

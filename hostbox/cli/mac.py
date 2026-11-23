@@ -14,7 +14,7 @@ from time import monotonic
 
 from hostbox.cli import connect, keep, service
 from hostbox.cli.commands import show
-from hostbox.cli.host import STOPPED, URL, asked, wait_for_hostboxd
+from hostbox.cli.host import STOPPED, URL, applying, asked, wait_for_hostboxd
 from hostbox.client import keychain
 from hostbox.client.client import HostboxError
 from hostbox.client.hosts import choosing, client_at, default, load, mark, saved
@@ -148,7 +148,7 @@ def install(
             tarball, digest = release(args.source, Path(private), args.sha256)
             ready = ready or partial(wait_for_hostboxd, URL, LOOK)
             made = partial(mac.make, taken=taken, ready=ready, flags=flags(args))
-            status = made(run, vm, tarball, digest, save or saver())
+            status = made(run, vm, tarball, digest, save or saver(), ask=applying)
         if keep.plist().exists():  # It may name a client this install removed.
             keep.add(run)
             keep.load(run)

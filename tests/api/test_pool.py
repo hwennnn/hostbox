@@ -64,7 +64,7 @@ def test_pool_counts_match_store(store):
     }  # fmt: skip
     assert answer["invariantViolations"] == 0
     assert answer["disk"].pop("measuredAt") <= answer["lastReconcileAt"]
-    assert answer["disk"] == {"usedGiB": 0, "budgetGiB": 20}
+    assert answer["disk"] == {"usedGiB": 0, "templatesGiB": 0, "budgetGiB": 20}
     assert answer["draining"] is False
     assert answer["lastReconcileAt"].endswith("Z")
     assert answer["lastLoadRun"] is None

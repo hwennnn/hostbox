@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory, mkstemp
 
 from hostbox.host.box import Box, put, read, temporary
 from hostbox.host.plan import Refused
-from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, MARK
+from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, MARK, PINNED, PINS
 
 OPT = "/opt/hostbox"
 LINK = "/usr/local/bin/hostbox"
@@ -31,6 +31,7 @@ CONFIG_DIR = "/etc/hostbox"
 CONFIG = f"{CONFIG_DIR}/config.toml"
 INSTALL_ID = f"{CONFIG_DIR}/install_id"
 ADOPTED = f"{CONFIG_DIR}/adopted"
+PROVISIONAL = f"{CONFIG_DIR}/provisional"
 TOKEN = f"{CONFIG_DIR}/token"
 HOST_SIGNERS = f"{CONFIG_DIR}/allowed_signers"
 SERVICE = "/etc/systemd/system/hostboxd.service"
@@ -40,8 +41,8 @@ POOL_UNIT = "/etc/systemd/system/hostbox-pool.service"
 POOL_IMAGE = "/var/lib/hostbox-pool.img"
 SETTINGS = (SERVICE, SLICE, SYSCTL, CONFIG, FIREWALL_PATH)
 WRITTEN = (
-    *SETTINGS, TOKEN, INSTALL_ID, ADOPTED, UPGRADING, APPLYING, f"{TEMPLATES}/*/*",
-    POOL_UNIT, POOL_IMAGE, SAVED, FOUND,
+    *SETTINGS, TOKEN, INSTALL_ID, ADOPTED, PROVISIONAL, UPGRADING, APPLYING,
+    f"{TEMPLATES}/*/*", POOL_UNIT, POOL_IMAGE, SAVED, FOUND,
 )  # fmt: skip
 MADE_MARK, DONE_MARK = "made-by-hostbox", "unpacked"
 TOKEN_FORM = r"hbo_[A-Za-z0-9_-]{43}"
@@ -92,6 +93,27 @@ def is_home(path: Path) -> bool:
     return not path.is_symlink() and any(mark.exists() for mark in marks)
 
 
+def staged(box: Box, version: str) -> tuple[Path, Path]:
+    """Where a version folder is made until its mark is in it, by a name only this
+    install's id gives, and the name it then takes, so it never stands unmarked."""
+    opt, recorded = box.at(OPT), read(box, INSTALL_ID).strip()
+    if lexists(opt):
+        return opt / f".{version}.{recorded}", opt / version
+    return opt.parent / f".hostbox.{recorded}", opt
+
+
+def unmarked(box: Box) -> list[Path]:
+    path, opt = box.at(INSTALL_ID), box.at(OPT)
+    if not shaped(ID_FORM)(box, path):
+        return []
+    recorded = path.read_text().strip()
+    named = re.compile(rf"\.[0-9][0-9A-Za-z.+-]*\.{re.escape(recorded)}")
+    inside = opt.iterdir() if folder(box, opt) else ()
+    found = [path for path in inside if named.fullmatch(path.name)]
+    found.append(opt.parent / f".hostbox.{recorded}")
+    return [path for path in found if folder(box, path)]
+
+
 def homes(box: Box) -> list[Path]:
     opt = box.at(OPT)
     ours = opt.is_dir() and not opt.is_symlink()
@@ -105,7 +127,8 @@ def foreign_in_opt(box: Box) -> list[Path]:
     if opt.is_symlink() or not opt.is_dir():
         return [opt]
     found = list(opt.iterdir())
-    return [path for path in found if not is_home(path)] if found else [opt]
+    ours = set(unmarked(box))
+    return [p for p in found if not (is_home(p) or p in ours)] if found else [opt]
 
 
 def check_home(home: Path) -> None:
@@ -239,7 +262,7 @@ def data_folder(box: Box, path: Path) -> bool:
 
 
 def config_folder(box: Box, path: Path) -> bool:
-    names = (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID, ADOPTED)
+    names = (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID, ADOPTED, PROVISIONAL)
     known = {box.at(place) for place in names}
     known |= set(map(temporary, known)) | {box.at(HOST_SIGNERS)}
     return folder(box, path) and set(path.iterdir()) <= known
@@ -250,6 +273,8 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (NEW_LINK, into_opt),
     (SERVICE, marked),
     (SLICE, marked),
+    *((pins, folder) for pins in PINS),
+    *((f"{pins}/50-{name}.conf", plain) for pins in PINS for name in PINNED),
     (SYSCTL, marked),
     (POOL_UNIT, marked),
     (POOL_IMAGE, pool_image),
@@ -259,6 +284,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (TOKEN, shaped(TOKEN_FORM)),
     (INSTALL_ID, shaped(ID_FORM)),
     (ADOPTED, shaped(r"[0-9]+\n")),
+    (PROVISIONAL, shaped(ID_FORM)),
     (DATA, data_folder),
     (UPGRADING, record),
     (APPLYING, unapplied),
@@ -270,7 +296,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (TEMPLATES, folder),
     (f"{TEMPLATES}/*", folder),
     (f"{TEMPLATES}/vmlinux-*", plain),
-    (f"{TEMPLATES}/base-*.ext4", plain),
+    (f"{TEMPLATES}/*-*.ext4", plain),
     (f"{TEMPLATES}/.*.new", plain),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
     (FOUND, found_record),
@@ -295,7 +321,7 @@ def check_data(box: Box, adopt: bool) -> None:
     recorded, found = read(box, INSTALL_ID).strip(), None
     if lexists(path):
         found = database_id(path)
-    if found is None or adopt or found == recorded:
+    if found is None or adopt or found == recorded or provisional(box):
         return
     if recorded or installed_version(box) is None:
         raise Refused(f"{path.parent} holds install {found}; --adopt takes it over")
@@ -315,6 +341,13 @@ def check_host(box: Box, adopt: bool = False) -> None:
     check_places(box, adopt)
 
 
+def provisional(box: Box) -> bool:
+    """An id a first install wrote before it saw the pool: the id of a database the
+    pool's mount shows takes its place."""
+    recorded = read(box, INSTALL_ID).strip()
+    return bool(recorded) and read(box, PROVISIONAL).strip() == recorded
+
+
 def installed_here(box: Box) -> bool:
     data = read(box, INSTALL_ID) and lexists(box.at(DATABASE))
     return bool(installed_version(box) or homes(box) or data)
@@ -330,6 +363,23 @@ def write(
 def remove(box: Box, path: str) -> None:
     claim(box, path)
     box.at(path).unlink(missing_ok=True)
+
+
+def pinned(box: Box) -> list[str]:
+    """The slice's limits `set-property` keeps; any other drop-in is the owner's."""
+    found = (f"{pins}/50-{name}.conf" for pins in PINS for name in PINNED)
+    return [path for path in found if lexists(box.at(path))]
+
+
+def unpin(box: Box) -> bool:
+    found = pinned(box)
+    for path in found:
+        remove(box, path)
+    for pins in PINS:
+        if folder(box, box.at(pins)) and not any(box.at(pins).iterdir()):
+            claim(box, pins)
+            box.at(pins).rmdir()
+    return bool(found)
 
 
 def remove_temporaries(box: Box) -> None:
@@ -362,7 +412,7 @@ def remove_tree(box: Box, path: str) -> None:
 
 
 def remove_homes(box: Box, *keep: str) -> None:
-    for home in homes(box):
+    for home in (*homes(box), *unmarked(box)):
         if home.name not in keep:
             check_home(home)
             shutil.rmtree(home)

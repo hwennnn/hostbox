@@ -1,8 +1,10 @@
 import asyncio
+import json
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -26,6 +28,7 @@ class Clock:
         self.began = self.last = perf_counter()
         self.phases: dict[str, float] = {}
         self.total: float | None = None
+        self.steps: list = []  # the runtime's, as its operation says
 
     def mark(self, name: str) -> None:
         now = perf_counter()
@@ -46,8 +49,34 @@ def runtime_view(kind: str, install_id: str, data) -> Callable[[], base.Runtime]
     if kind == "docker":
         docker = DockerRuntime(install_id)
         return lambda: docker
+    if kind == "firecracker":
+        return lambda: Folders(data / "installs" / install_id)
     caps = Capabilities(True, False, False, False, 0)
     return lambda: FakeRuntime(caps, install_id, state_dir=data / "fake")
+
+
+class Folders:
+    """The Firecracker runtime's disks and instance records, read and never written:
+    starting the runtime claims uids and wires namespaces."""
+
+    def __init__(self, install: Path) -> None:
+        self.install = install
+
+    async def list_instances(self) -> list[base.InstanceStatus]:
+        records = self.install.glob("instances/*.json")
+        found, now = [r for p in records if (r := _record(p))], datetime.now(UTC)
+        return [base.InstanceStatus(r["instance_id"], r["machine_id"], "ready", None,
+                                    now) for r in found]  # fmt: skip
+
+    async def list_disks(self) -> list[base.DiskInfo]:
+        return [base.DiskInfo(p.stem, 0) for p in self.install.glob("disks/*.ext4")]
+
+
+def _record(path: Path) -> dict | None:
+    """None for a record its runtime removed since the listing."""
+    with suppress(FileNotFoundError):
+        return json.loads(path.read_bytes())
+    return None
 
 
 async def held_by(runtime: base.Runtime, machine_id: str) -> int:
@@ -74,8 +103,12 @@ class Hostbox:
         self.prefix = f"bench-{uuid4().hex[:8]}"
         self.digest = None
 
-    def settled(self, answer: dict) -> dict:
-        final = self.client.settle(answer, SETTLE_SECONDS)
+    def settled(self, answer: dict, clock: Clock | None = None) -> dict:
+        wait = "machineId" in answer
+        final = self.client.wait(answer, SETTLE_SECONDS) if wait else answer
+        if clock:
+            clock.steps += final.get("steps") or []
+        final = final.get("machine", final)
         if "machineId" in final and final["state"] in ("queued", "running"):
             said = f"{final['type']} still {final['state']} after {SETTLE_SECONDS} s"
             raise WrongWork(said)
@@ -87,7 +120,7 @@ class Hostbox:
             body["templateId"] = self.template
         answer = self.client.create(body)
         clock.mark("accept")
-        machine = self.settled(answer)
+        machine = self.settled(answer, clock)
         clock.mark("converge")
         digest = machine["template"]["digest"]
         self.digest = self.digest or digest
@@ -98,7 +131,7 @@ class Hostbox:
     def start(self, machine: dict, clock: Clock) -> dict:
         answer = self.client.act(machine["id"], "start")
         clock.mark("accept")
-        machine = self.settled(answer)
+        machine = self.settled(answer, clock)
         clock.mark("converge")
         return machine
 

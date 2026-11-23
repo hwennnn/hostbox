@@ -127,7 +127,7 @@ def create_app(
     app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
     app.state.pairing, app.state.token = Pairing(), token
     app.state.token_file, app.state.token_seen = token_file, None
-    app.state.templates = ()
+    app.state.templates, app.state.templates_at = (), 0.0
     app.state.seats, app.state.running = Seats(), {}
     app.state.tickets, app.state.controls = {}, Controls()
     app.state.limits = limits = Limits()

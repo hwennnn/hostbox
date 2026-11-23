@@ -46,6 +46,7 @@ class FakeDocker:
         elif verb == "create":
             assert "start" not in argv and "run" not in argv
             name = f"c{len(self.calls)}"
+            name = rest[rest.index("--name") + 1] if "--name" in rest else name
             ref = rest[-1]
             self.containers[name] = ref if ref.startswith("sha256:") else self.tags[ref]
             out = f"{name}\n"
@@ -55,13 +56,16 @@ class FakeDocker:
                 raise subprocess.CalledProcessError(1, argv, b"", b"Could not find")
             out = tarred(path, *self.contents[path])
         elif verb == "rm":
-            assert rest[0] == "--volumes", "a check container keeps no volume"
-            del self.containers[rest[-1]]
+            assert "--volumes" in rest, "a check container keeps no volume"
+            if self.containers.pop(rest[-1], None) is None and "-f" not in rest:
+                raise subprocess.CalledProcessError(1, argv, "", "No such container")
         elif argv[:3] == ("image", "inspect", "--format"):
             out = f"{self.tags[argv[-1]]}\n"
         elif verb == "tag":
             self.tags[rest[1]] = rest[0]
         elif verb == "rmi":
+            if rest[0] not in self.tags:
+                raise subprocess.CalledProcessError(1, argv, "", "No such image")
             del self.tags[rest[0]]
         return subprocess.CompletedProcess(argv, 0, out, "")
 
@@ -79,6 +83,7 @@ def tarred(path, mode, data):
 @pytest.fixture
 def dockerfile(tmp_path, monkeypatch):
     monkeypatch.delenv("HOSTBOX_TOKEN", raising=False)
+    monkeypatch.setenv("HOSTBOX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HOME", "/nonexistent")
     path = tmp_path / "shop" / "Dockerfile"
     path.parent.mkdir()

@@ -66,7 +66,7 @@ class Remote:
     def waiting(self) -> list[dict]:
         return [r for r in self.rows.values() if not r["slotHeld"]]
 
-    def settle(self, answer: dict, seconds=None) -> dict:
+    def wait(self, answer: dict, seconds=None) -> dict:
         return answer["machine"]
 
     def exec(self, machine: str, body: dict) -> dict:
@@ -305,7 +305,7 @@ class Owned(Remote):
     def host(self) -> dict:
         return {"runtime": {"kind": "fake"}, "pool": {}, "installId": "in_1"}
 
-    def settle(self, answer: dict, seconds=None) -> dict:
+    def wait(self, answer: dict, seconds=None) -> dict:
         return self.machine(answer.get("machineId") or answer["machine"]["id"])
 
     def machine(self, machine: str) -> dict:

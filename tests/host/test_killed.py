@@ -216,10 +216,10 @@ def test_a_rollback_applies_what_is_unapplied(
 @pytest.mark.parametrize(
     ("n", "left"),
     [
-        (1, ".found.json.new"),
-        (2, ".bbbbbbbbbbbb.new"),
-        (3, "..0.1.0.json.new"),
-        (4, ".upgrading.json.new"),
+        (1, ".upgrading.json.new"),
+        (2, ".found.json.new"),
+        (3, ".bbbbbbbbbbbb.new"),
+        (4, "..0.1.0.json.new"),
     ],
 )
 def test_a_rerun_finishes_an_upgrade_killed_in_a_write(

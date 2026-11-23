@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -9,14 +10,16 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
+from os.path import lexists
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host import boot, checks, self_test, undo
-from hostbox.host.box import Box, Failed, fits, read
+from hostbox.host import boot, builds, checks, debian, dirty, self_test, undo
+from hostbox.host.box import Box, Failed, fits, read, temporary
 from hostbox.host.changes import listed, others, taken_from_others
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
 from hostbox.host.disk import (
+    FRESH,
     make_pool,
     mount_pool,
     owned_pool,
@@ -36,7 +39,9 @@ from hostbox.host.own import (
     LINK,
     NEW_LINK,
     OPT,
+    POOL_IMAGE,
     POOL_UNIT,
+    PROVISIONAL,
     RUN,
     SERVICE,
     SETTINGS,
@@ -52,12 +57,16 @@ from hostbox.host.own import (
     homes,
     installed_here,
     installed_version,
+    pinned,
+    provisional,
     remove,
     remove_homes,
     remove_leftovers,
     remove_temporaries,
     remove_tree,
     spare,
+    unmarked,
+    unpin,
     write,
 )
 from hostbox.host.plan import (
@@ -69,6 +78,7 @@ from hostbox.host.plan import (
     SharedKernel,
     VirtualMachine,
     budget_in,
+    held_pool,
     isolation,
     pick_runtime,
     pool_description,
@@ -76,7 +86,7 @@ from hostbox.host.plan import (
     saved_pool,
 )
 from hostbox.host.probe import PORT, HostFacts, chosen_mem
-from hostbox.host.recall import recalled, whole
+from hostbox.host.recall import Recalled, drifted, recalled, whole, written
 from hostbox.host.release import (
     Release,
     add_template,
@@ -90,6 +100,7 @@ from hostbox.host.release import (
     repo_tags,
     unhold,
     unpack,
+    unpacked,
 )
 from hostbox.host.uids import chosen, reserve
 from hostbox.host.units import FIREWALL_PATH, render_units
@@ -182,9 +193,12 @@ def wall_for(facts: HostFacts, options: Options, release: Release) -> Wall:
     return pick_runtime(None, why is None, facts.virt, *wanted, apple)
 
 
-def kept_wall(box: Box, facts: HostFacts, release: Release, options: Options) -> Wall:
+def kept_wall(
+    box: Box, facts: HostFacts, release: Release, options: Options, config=None
+) -> Wall:
     """An upgrade, a resize, and a rerun with machines keep the host's runtime."""
-    if saved_config(box).get("runtime") == "firecracker":
+    config = saved_config(box) if config is None else config
+    if config.get("runtime") == "firecracker":
         if not release.vm or options.runtime == "docker":
             why = NO_VM[0] if not release.vm else "an upgrade keeps its machines there"
             raise Refused(f"this host runs Firecracker, and {why}")
@@ -196,20 +210,22 @@ def kept_wall(box: Box, facts: HostFacts, release: Release, options: Options) ->
     return SharedKernel(*KEPT)
 
 
-def rerun_wall(box: Box, facts: HostFacts, options: Options, release: Release) -> Wall:
+def rerun_wall(
+    box: Box, facts: HostFacts, options: Options, release: Release, config: dict
+) -> Wall:
     """A rerun keeps Firecracker unless the owner asks for Docker, and any runtime while
     a machine would be left on it. Only a Docker host with no machines picks again."""
-    runtime = saved_config(box).get("runtime")
+    runtime = config.get("runtime")
     sql = "SELECT state FROM machines WHERE state <> 'deleted' LIMIT 1"
     machines = runtime and database_id(box.at(DATABASE), sql)
     if runtime == "firecracker" and (machines or options.runtime != "docker"):
-        wall = kept_wall(box, facts, release, options)
+        wall = kept_wall(box, facts, release, options, config)
         if why := boot.failure(release):
             stays = "this host runs Firecracker, and the test microVM failed"
             raise Refused(f"{stays}: {why}")
         return wall
     if machines:
-        return kept_wall(box, facts, release, options)
+        return kept_wall(box, facts, release, options, config)
     return wall_for(facts, options, release)
 
 
@@ -258,17 +274,28 @@ def add_user(box: Box) -> None:
         box.run(("useradd", "--system", "--user-group", "--shell", shell, "hostbox"))
 
 
+def first_id(box: Box) -> None:
+    """A first install writes its id before it makes anything that outlives it, so
+    an uninstall claims what a run that stopped part way made, and marks it
+    provisional until the pool's mount has shown whether a database names another."""
+    if not read(box, INSTALL_ID).strip():
+        made = f"{uuid.uuid4()}\n"
+        write(box, PROVISIONAL, made)
+        write(box, INSTALL_ID, made)
+
+
 def identity(box: Box, adopted: bool) -> str:
     database = box.at(DATABASE)
-    install_id = read(box, INSTALL_ID).strip()
-    if database.exists() and (adopted or not install_id):
+    install_id, fresh = read(box, INSTALL_ID).strip(), provisional(box)
+    if database.exists() and (adopted or fresh or not install_id):
         if (found := database_id(database)) not in (None, install_id):
             self_test.adopting(box)
-        install_id = found
+        install_id = found or install_id
     install_id = install_id or str(uuid.uuid4())
     write(box, INSTALL_ID, f"{install_id}\n")
     if not database.exists():
         seed(database, install_id)
+    remove(box, PROVISIONAL)
     return install_id
 
 
@@ -280,9 +307,13 @@ def owner_token(box: Box) -> None:
 
 
 def rendered(
-    pool: Pool, wall: Wall, facts: HostFacts, names: Sequence[str]
+    box: Box, pool: Pool, wall: Wall, facts: HostFacts, names: Sequence[str]
 ) -> dict[str, str]:
-    files = render_units(pool, wall, facts.quota_mount, facts.dirty_limits)
+    kept = read(box, SYSCTL) if box.at(SYSCTL).exists() else None
+    if kept is None and saved_config(box).get("runtime"):
+        kept = ""  # installed, and its file lost: what it replaced is unknown
+    before = dirty.recorded(kept, facts.dirty, facts.dirty_limits)
+    files = render_units(pool, wall, facts.quota_mount, facts.dirty_limits, before)
     table = said(wall, facts)
     extra = [
         "\n[isolation]",
@@ -313,10 +344,10 @@ def allowed_hosts(config: dict) -> list[str]:
     return config.get("server", {}).get("allowed_hosts", [])
 
 
-def kept_rule(box: Box, facts: HostFacts, options: Options) -> HostFacts:
+def kept_rule(box: Box, facts: HostFacts, options: Options, config=None) -> HostFacts:
     """What an install is, dedicated, its guests' uids, and the dirty limits, every
     later run keeps."""
-    config = saved_config(box)
+    config = saved_config(box) if config is None else config
     kept = config.get("pool", {}).get("dedicated") is True
     uids = facts.guest_uids
     if config.get("runtime") or "guests" in config:
@@ -355,6 +386,26 @@ def pool_for(config: dict, found: Report, resize: bool) -> Pool:
     return found.pool
 
 
+def decided(
+    config: dict, room: HostFacts, recovery: Recalled | None, sized: bool, alone: bool
+) -> tuple[Pool, Pool]:
+    """What the host applies now, and what the run applies. A recovery keeps every
+    limit the backup or the slice records, and sizes by the rule only the rest, from
+    the budget the slice holds even where it no longer fits, as doctor then says."""
+    found = report(room)
+    if recovery and recovery.memory:
+        free = (room.mem_total_mib or 0) + room.swap_used_mib
+        mem = chosen_mem(config)
+        ample = report(replace(room, mem_available_mib=free, mem_choice=mem))
+        now = held_pool(pool_for(config, ample, False), recovery.memory, whole(config))
+    else:
+        now = pool_for(config, found, False)
+    fresh = pool_for(config, found, True) if sized else now
+    if recovery and recovery.cpus:
+        now = replace(now, slice_cpus=recovery.cpus)
+    return replace(now, dedicated=alone), replace(fresh, dedicated=alone)
+
+
 def unapplied(box: Box) -> list[str]:
     text = read(box, APPLYING)
     return json.loads(text) if text else []
@@ -368,7 +419,12 @@ def owe(box: Box, paths: Sequence[str]) -> list[str]:
 
 def lay_down(box: Box, files: dict[str, str]) -> list[str]:
     files = pool_unit(box, 'runtime = "firecracker"' in files.get(CONFIG, "")) | files
-    stale = [path for path, text in files.items() if not fits(box.at(path), text)]
+    stale = [
+        path
+        for path, text in files.items()
+        if not fits(box.at(path), text)
+        or path == SLICE and (pinned(box) or drifted(box, text))
+    ]
     changed = owe(box, stale) if stale else unapplied(box)
     for path in stale:
         write(box, path, files[path])
@@ -382,13 +438,19 @@ def apply(box: Box, changed: Sequence[str], pool: Pool) -> None:
 
 def settle(box: Box, changed: Sequence[str], pool: Pool) -> None:
     if {*UNITS, POOL_UNIT} & set(changed):
+        if SLICE in changed:
+            unpin(box)
         box.run(("systemctl", "daemon-reload"))
     if SLICE in changed and box.asks("systemctl", "is-active", "--quiet", GUESTS):
+        # Applies the limits to the running slice on every systemd; the drop-ins it
+        # writes go at once, so the unit is the one source of them.
         box.run((
             "systemctl", "set-property", "--runtime", GUESTS,
             f"MemoryMax={pool.slice_memory_max_mib}M",
             f"AllowedCPUs=0-{pool.slice_cpus - 1}",
         ))  # fmt: skip
+        unpin(box)
+        box.run(("systemctl", "daemon-reload"))
     if SYSCTL in changed:
         box.run(("sysctl", "-p", str(box.at(SYSCTL))))
 
@@ -450,15 +512,17 @@ def install(
 ) -> Done:  # fmt: skip
     """`confirm` hears what a first install on a host with other work changes for the
     whole host, before anything changes, and says whether to go on. `resized` is
-    asked as `hostbox host resize` asks, when a rerun sizes the pool again."""
+    asked as `hostbox host resize` asks, when a rerun sizes the pool again, or a
+    recovery would apply limits the host does not apply now."""
     options = options or Options()
     check_host(box, options.adopt)
     remove_leftovers(box)
+    recovery = None
     if installed_version(box) and not whole(saved_config(box)):
-        text, line = recalled(box, serving)
-        write(box, CONFIG, text)
-        box.steps.say(line)
-    facts = kept_rule(box, facts, options)
+        recovery = recalled(box, serving)
+        box.steps.say(recovery.said)
+    config = recovery.config if recovery else saved_config(box)
+    facts = kept_rule(box, facts, options, config)
     size = pool_size(pool_room(box, facts), options.pool_gib)
     facts = replace(facts, pool_choice=size)
     found, old = report(pool_room(box, facts)), installed_version(box)
@@ -470,18 +534,16 @@ def install(
             f"{old} is installed, newer than {release.version}. "
             "A downgrade is a rollback: hostbox host upgrade --rollback"
         )
-    if old and (unfinished(box) or numbers(old) < numbers(release.version)):
-        if options.mem_mib:
-            raise Refused(
-                "an upgrade keeps the pool: upgrade without --pool-mem-mib, then run "
-                "the installer again with it"
-            )
-        return upgrade(box, release, facts, options=options)
-    wall = rerun_wall(box, facts, options, release)
-    config = saved_config(box)
-    sized = options.resize or bool(options.mem_mib)
-    pool = replace(pool_for(config, found, sized), dedicated=facts.dedicated)
-    if options.pool_gib:
+    upgrading = old and (unfinished(box) or numbers(old) < numbers(release.version))
+    if upgrading and options.mem_mib:
+        raise Refused(
+            "an upgrade keeps the pool: upgrade without --pool-mem-mib, then run "
+            "the installer again with it"
+        )
+    sized = (options.resize or bool(options.mem_mib)) and not upgrading
+    now, pool = decided(config, pool_room(box, facts), recovery, sized, facts.dedicated)
+    wall = None if upgrading else rerun_wall(box, facts, options, release, config)
+    if options.pool_gib and not upgrading:
         limited = facts.quota_mount or bool(pool_made(facts))
         print(f"Pool: {pool_description(pool, limited, found.pool)}.", flush=True)
     if confirm and not (existing or facts.dedicated) and others(facts):
@@ -490,19 +552,27 @@ def install(
         lines = listed(box, room, pool, vm, needed(box, facts, wall), block)
         if not confirm(lines):
             raise Refused("nothing is changed")
-    if resized and sized and "pool" in config and "limits" in config:
-        if not resized(saved_pool(config["pool"], config["limits"]), pool):
-            raise Refused("nothing is changed")
+    asks = sized and old or recovery and (
+        not recovery.memory or now != pool or recovery.differs
+    )
+    if resized and asks and not resized(now, pool):
+        raise Refused("nothing is changed")
+    text = written(config, pool) if recovery else ""
+    if upgrading:
+        return upgrade(box, release, facts, options=options, recovered=text)
+    first_id(box)
+    if text:
+        write(box, CONFIG, text)
     packages(box, facts, wall)
+    home = unpack(box, release)  # so a hostbox is here to remove the pool
     facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
     add_user(box)
-    home = unpack(box, release)
     point_link(box, release.version)
     install_id = identity(box, options.adopt)
     owner_token(box)
     reserve(box, guests(facts))
     names = allowed_hosts(config)
-    changed = lay_down(box, rendered(pool, wall, facts, names))
+    changed = lay_down(box, rendered(box, pool, wall, facts, names))
     if box.expose and options.expose and not names:
         owed = owe(box, [CONFIG])
         box.expose(box.at(CONFIG))
@@ -586,26 +656,28 @@ def upgrade_source(box: Box, release: Release) -> str:
 
 
 def check_upgrade(
-    box: Box, release: Release, facts: HostFacts, options: Options
+    box: Box, release: Release, facts: HostFacts, options: Options, recovered: str = ""
 ) -> tuple[str, Wall]:
     check_host(box, options.adopt)
     remove_leftovers(box)
     check_unpacked(box, release)
     old = upgrade_source(box, release)
-    if box.at(CONFIG).exists() and not whole(saved_config(box)):
+    config = tomllib.loads(recovered) if recovered else saved_config(box)
+    if box.at(CONFIG).exists() and not whole(config):
         raise Refused(
             f"{CONFIG} is torn: hostbox host install --from the "
             f"{release.version if unfinished(box) else old} release writes it again "
             "from what the host holds, then upgrade"
         )
-    for name in [] if unfinished(box) else SETTINGS:
-        if not box.at(name).exists():
+    backed = unfinished(box) and (box.at(BACKUPS) / f"{old}.sqlite3").exists()
+    for name in [] if backed else SETTINGS:
+        if not box.at(name).exists() and not (recovered and name == CONFIG):
             raise Refused(
                 f"{name} is missing, and a rollback to {old} needs it back. Run "
                 f"hostbox host install --from the {old} release, then upgrade"
             )
-    preflight(report(kept_rule(box, facts, options)), True, True)
-    return old, kept_wall(box, facts, release, options)
+    preflight(report(kept_rule(box, facts, options, config)), True, True)
+    return old, kept_wall(box, facts, release, options, config)
 
 
 def named_templates(database: Path) -> set[tuple[str, str]]:
@@ -690,6 +762,18 @@ def say_removed(removed: Sequence[tuple[str, int | None]]) -> None:
     print(f"Removed what nothing names any more: {each}.{tail}", flush=True)
 
 
+def agreeing(box: Box, config: dict) -> None:
+    """The slice's unit, in the form the installed version wrote it, with the limits
+    of a recovered config, so that a rollback gets back two that agree."""
+    pool = saved_pool(config["pool"], config["limits"])
+    unit = re.sub(
+        r"^MemoryMax=\d+M$", f"MemoryMax={pool.slice_memory_max_mib}M",
+        read(box, SLICE), flags=re.M,
+    )  # fmt: skip
+    cpus = f"AllowedCPUs=0-{pool.slice_cpus - 1}"
+    write(box, SLICE, re.sub(r"^AllowedCPUs=\S+$", cpus, unit, flags=re.M))
+
+
 def upgrade(
     box: Box,
     release: Release,
@@ -697,13 +781,25 @@ def upgrade(
     target: int = SCHEMA_VERSION,
     steps: Mapping[int, tuple[str, ...]] = MIGRATIONS,
     options: Options | None = None,
+    recovered: str = "",
 ) -> Done:
     options = options or Options()
-    old, wall = check_upgrade(box, release, facts, options)
+    old, wall = check_upgrade(box, release, facts, options, recovered)
+    if recovered:  # before the backup, which a rollback writes back
+        write(box, CONFIG, recovered)
+        agreeing(box, tomllib.loads(recovered))
     facts = kept_rule(box, facts, options)
     facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
-    resuming = unfinished(box) is not None
+    moving, backup = unfinished(box), box.at(BACKUPS) / f"{old}.sqlite3"
+    resuming = moving is not None and backup.exists()
     home = unpack(box, release)
+    if not moving:
+        # One an upgrade before left, rolled back or failed: a rollback of this one
+        # that found it would restore it.
+        if backup.exists():
+            remove(box, f"{BACKUPS}/{backup.name}")
+            durable.sync(backup.parent)
+        write(box, UPGRADING, json.dumps({"from": old, "to": release.version}))
     try:
         add_base(box, home, release, wall)
         if isinstance(wall, SharedKernel):
@@ -718,12 +814,13 @@ def upgrade(
         if isinstance(wall, SharedKernel) and not resuming:
             with suppress(Failed, OSError):
                 tag_latest(box, Release.at(box.at(OPT) / old / "release"))
+        if not moving:
+            remove(box, UPGRADING)
         raise
     database = box.at(DATABASE)
     try:
         if not resuming:
-            back_up(box, database, box.at(BACKUPS) / f"{old}.sqlite3")
-            write(box, UPGRADING, json.dumps({"from": old, "to": release.version}))
+            back_up(box, database, backup)
         ran = saved_config(box).get("runtime", "docker")
         migrate(database, target, steps, ran)
     except (sqlite3.Error, KeyError, OSError, Failed) as why:
@@ -740,7 +837,7 @@ def upgrade(
     pool = replace(
         saved_pool(config["pool"], config["limits"]), dedicated=facts.dedicated
     )
-    changed = lay_down(box, rendered(pool, wall, facts, allowed_hosts(config)))
+    changed = lay_down(box, rendered(box, pool, wall, facts, allowed_hosts(config)))
     before = Release.at(box.at(OPT) / old / "release")
     say_removed(prune_templates(box, release, before))
     try:
@@ -775,11 +872,15 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
         raise Refused(f"no hostbox version at {box.at(OPT) / previous}")
     check_home(box.at(OPT) / previous)
     backup, database = box.at(BACKUPS) / f"{previous}.sqlite3", box.at(DATABASE)
-    if not backup.exists():
+    # An upgrade killed before its backup had changed no row and no generated file.
+    backed = backup.exists()
+    if not (backed or moving):
         raise Refused(f"no backup at {backup}")
     current = installed_version(box)
-    files = json.loads(read(box, f"{BACKUPS}/.{previous}.json") or "{}")
-    lines = undo.notice(previous, undo.read(database, backup))
+    saved = read(box, f"{BACKUPS}/.{previous}.json") if backed else ""
+    files = json.loads(saved or "{}")
+    found = undo.read(database, backup) if backed else undo.Undone()
+    lines = undo.notice(previous, found)
     if confirm and lines and not confirm(lines):
         raise Refused("nothing is changed")
     # Between a crash and its next start systemd says activating, not active, and
@@ -787,7 +888,7 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
     state = box.run(("systemctl", "show", "-p", "ActiveState", "--value", "hostboxd"))
     running = state.strip() in ("active", "activating", "reloading")
     stop_hostboxd(box)
-    found = undo.read(database, backup)
+    found = undo.read(database, backup) if backed else found
     if confirm and (more := undo.since(lines, found, previous)) and not confirm(more):
         if running:  # as it was, which a half-done upgrade leaves stopped
             box.run(("systemctl", "start", "hostboxd"))
@@ -797,8 +898,9 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
         unhold(box)  # a release that knows no holders cannot remove a held version
     if not moving:
         write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
-    undo.carry(backup, found.revoked)
-    restore(box, backup, database)
+    if backed:
+        undo.carry(backup, found.revoked)
+        restore(box, backup, database)
     changed = lay_down(box, files) if files else unapplied(box)
     config = saved_config(box)
     try:
@@ -863,14 +965,19 @@ def uninstall(
         raise Refused(f"--purge deletes every disk; it needs the name {hostname}")
     check_host(box)
     install_id = read(box, INSTALL_ID).strip()
+    install_id = provisional(box) and database_id(box.at(DATABASE)) or install_id
     label = f"label={INSTALL_LABEL}={install_id}"
-    if purge and not install_id:
+    if purge and not install_id and installed_here(box):
         raise Refused("no install id here, so nothing says what is this install's")
-    if not installed_here(box):
+    if not (installed_here(box) or begun(box)):
         raise Refused("hostbox is not installed here, so nothing is changed")
+    if purge and (runs := builds.living(box.at(DATA))):
+        said = "wait for it or stop it, then run this again; nothing is changed"
+        raise Refused(f"a template build is running ({', '.join(runs)}): {said}")
     config, service = saved_config(box), box.at(SERVICE).exists()
+    limits = read(box, SYSCTL) if box.at(SYSCTL).exists() else None
     stop_machines()
-    docker = box.asks("docker", "version")
+    docker = bool(install_id) and box.asks("docker", "version")
     if install_id and docker:
         stop_containers(box, label)
     if service:
@@ -890,17 +997,65 @@ def uninstall(
             print("No Tailscale entry reaches hostboxd, so none is turned off.")
     for path in (*UNITS, FIREWALL_PATH, SYSCTL, UPGRADING, APPLYING, LINK, NEW_LINK):
         remove(box, path)
+    unpin(box)
     remove_temporaries(box)
     box.asks("systemctl", "daemon-reload")
     remove_homes(box)
     if box.at(OPT).exists():
         box.at(OPT).rmdir()
+    if said := dirty.put_back(box.run, limits, dirty.running(box.root)):
+        print(said)
     if purge and not docker and config.get("runtime") == "docker":
         print("Docker does not answer, so no container, volume, or image is removed.")
     if purge:
         purge_data(box, label, docker)
         return []
     return [str(box.at(path)) for path in (DATA, CONFIG_DIR) if box.at(path).exists()]
+
+
+LEFT = (POOL_IMAGE, FRESH, DATA, POOL_UNIT, SERVICE, SLICE, SYSCTL, OPT, LINK)
+
+
+def begun(box: Box) -> list[Path]:
+    """What a first install writes first, and what a kill writing it leaves."""
+    made = [box.at(path) for path in (PROVISIONAL, INSTALL_ID)]
+    return [path for path in (*made, *map(temporary, made)) if lexists(path)]
+
+
+def part_way(box: Box, hostname: str) -> list[str]:
+    """What a first install that stopped says last. Until a hostbox is unpacked to
+    remove the rest, the run made only its id and the unpack, and removes them."""
+    if not begun(box):
+        return []
+    tools = [home / "bin/hostbox" for home in homes(box) if unpacked(home)]
+    if not tools:
+        with suppress(OSError):  # what stays is said below
+            remove_homes(box)
+            if lexists(box.at(OPT)):
+                box.at(OPT).rmdir()
+            if not (lexists(box.at(OPT)) or unmarked(box)):
+                remove_temporaries(box)
+                remove(box, PROVISIONAL)
+                remove(box, INSTALL_ID)
+                box.at(CONFIG_DIR).rmdir()  # unless it holds what is not this run's
+        made = [*unmarked(box), *filter(lexists, [box.at(OPT)]), *begun(box)]
+        said = "The install stopped before it unpacked hostbox"
+        if not made:
+            return [f"{said}: removed what it made."]
+        return [
+            f"{said}, and left {', '.join(map(str, made))}.",
+            "Running the installer again carries on from here.",
+        ]
+    made = ", ".join(place for place in (*LEFT, CONFIG_DIR) if lexists(box.at(place)))
+    tool = f"/{tools[0].relative_to(box.root)}"
+    found = database_id(box.at(DATABASE)) not in (None, read(box, INSTALL_ID).strip())
+    kept = f", and keep the data it found in {DATA}" if found else ""
+    purge = "" if found else f" --purge --confirm {hostname}"
+    return [
+        f"The install stopped part way, and left {made}.",
+        "Running the installer again carries on from here.",
+        f"To remove what it made{kept}: sudo {tool} host uninstall{purge}",
+    ]
 
 
 def serving(box: Box) -> list[str]:
@@ -938,6 +1093,7 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
             box.run(("docker", *deleting, *found))
     if docker:
         unhold(box)
+        unbuilt(box)
     # A load recorded and killed before its marker is this install's too.
     loaded = set(box.at(TEMPLATES).glob("*/[!.]*")) if docker else set()
     for name, seen in found_before(box).items() if docker else ():
@@ -947,11 +1103,28 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
         for tag, image in seen["tags"].items():
             if box.asks("docker", "image", "inspect", image):
                 box.asks("docker", "tag", image, f"hostbox-template-{name}:{tag}")
+            else:
+                said = f"named {image} before the install, which is gone"
+                print(f"hostbox-template-{name}:{tag} {said}, so it goes too.")
     for marker in sorted(loaded):
         remove_template(box, marker)
     remove_pool(box)
     for place in (DATA, CONFIG_DIR, RUN):
         remove_tree(box, place)
+
+
+def unbuilt(box: Box) -> None:
+    """Before the templates: the engine keeps an image a container uses."""
+    def gone(*argv: str) -> bool:
+        try:
+            box.run(("docker", *argv))
+        except Failed as why:
+            return "No such" in str(why)
+        return True
+
+    for run in builds.sweep(box.at(DATA), gone):
+        print(f"A template build is running ({run}), so what it makes is left.")
+    builds.unbuild(box.at(DATA), lambda *argv: box.run(("docker", *argv)))
 
 
 def status(box: Box) -> dict | None:
@@ -968,6 +1141,7 @@ def status(box: Box) -> dict | None:
         "why": "" if running else why_down(box.run, os.geteuid() == 0),
         "isolation": config.get("isolation", {}).get("statement", ""),
         "upgrading": left_unfinished(box),
+        "debianSnapshot": debian.snapshot(box),
     }
 
 
@@ -1041,7 +1215,7 @@ def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) 
     installed = Release.at(box.at(OPT) / str(installed_version(box)) / "release")
     wall = kept_wall(box, facts, installed, Options())
     facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
-    changed = lay_down(box, rendered(fresh, wall, facts, allowed_hosts(config)))
+    changed = lay_down(box, rendered(box, fresh, wall, facts, allowed_hosts(config)))
     apply(box, changed, fresh)
     return True
 

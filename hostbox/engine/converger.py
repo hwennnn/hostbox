@@ -1,8 +1,8 @@
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -125,6 +125,7 @@ class Converger:
         self._tasks: dict[t.MachineId, asyncio.Task[None]] = {}
         self._images: dict[t.MachineId, asyncio.Lock] = {}
         self._diagnostics: dict[t.MachineId, tuple[str, str, set[str]]] = {}
+        self._steps: dict[t.MachineId, tuple[t.OperationId, list[list]]] = {}
         self._image_users: Counter[t.MachineId] = Counter()
         self._admitting: set[asyncio.Task[None]] = set()
         self.draining = False
@@ -174,6 +175,9 @@ class Converger:
             with self._store.read() as tx:
                 machine = tx.machine(machine_id)
                 operation = tx.active_operation(machine_id)
+            owner, _ = self._steps.get(machine_id, (None, None))
+            if owner and owner != (operation and operation.id):
+                await self._write(machine_id, owner, lambda _: None)  # it ended
             if operation is None:
                 self._diagnostics.pop(machine_id, None)
                 return
@@ -318,11 +322,13 @@ class Converger:
                     self._park(step.operation)
             case K.MAKE_DISK:
                 self._refuse_unsaved(m, step)
-                await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
+                with self._timed(step.operation, "disk"):
+                    await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
             case K.LAUNCH:
                 if why := self.unwalled():
                     raise base.RuntimeUnavailable(why)
-                status = await runtime.ensure_instance(self._spec(m))
+                with self._timed(step.operation, "launch"):
+                    status = await runtime.ensure_instance(self._spec(m))
                 if status.phase == "exited" and m.state is not S.RESUMING:
                     await runtime.destroy_instance(status.instance_id)
                 if status.phase != "ready":
@@ -343,6 +349,35 @@ class Converger:
             case Egress.SEND:
                 await runtime.update_egress(m.instance_id, network(m))
                 await self._commit(read, self._succeeded(step))
+
+    @contextmanager
+    def _timed(self, operation: t.Operation, first: str) -> Iterator[None]:
+        """A call's steps, failed or not, reach the histogram and wait in memory for
+        the next commit that writes their operation, or for the drive to see it end."""
+        try:
+            with base.timed(first) as steps:
+                yield
+        finally:
+            self.metrics.stepped(steps.taken.items())
+            owner, calls = self._steps.get(operation.machine_id, (None, []))
+            if owner != operation.id:
+                owner, calls = self._steps[operation.machine_id] = (operation.id, [])
+            calls.append(steps.said())
+
+    async def _write(self, machine_id, operation_id, step, then=None) -> None:
+        """Steps leave memory only once the write that holds them commits."""
+        owner, calls = self._steps.get(machine_id, (None, []))
+        taking = calls[:] if owner == operation_id else []
+
+        def written(tx):
+            tx.add_steps(operation_id, taking)
+            return step(tx)
+
+        await self._store.write(written, then)
+        if taking and self._steps.get(machine_id, (None,))[0] == operation_id:
+            del calls[: len(taking)]
+            if not calls:
+                del self._steps[machine_id]
 
     def _succeeded(self, step: Step) -> Step:
         ended = replace(
@@ -396,7 +431,7 @@ class Converger:
             if phase is Phase.WAITING_FOR_SLOT and step.operation.phase is not phase:
                 tx.append_event(at, "slot_wanted", {}, op.machine_id, op.id)
 
-        await self._store.write(begin)
+        await self._write(op.machine_id, op.id, begin)
 
     def admit_soon(self) -> None:
         task = asyncio.create_task(self.admit(), context=Context())
@@ -496,12 +531,12 @@ class Converger:
             if machine.state in t.RESTING_STATES:
                 self.admit_soon()
 
-        await self._store.write(commit, committed)
+        await self._write(machine.id, step.operation.id, commit, committed)
 
     def _spec(self, machine: t.Machine) -> base.InstanceSpec:
         return base.InstanceSpec(
             machine.instance_id, machine.id, self._store.meta.install_id,
             machine.run_started_at.isoformat(), machine.template_digest,
             machine.vcpus, machine.mem_mib, network(machine), dict(machine.env),
-            restore=machine.state is S.RESUMING,
+            restore=machine.state is S.RESUMING, template_id=machine.template_id,
         )  # fmt: skip

@@ -57,6 +57,9 @@ JOB_LOG_PAGE = 768 * 2**10
 FILE_TYPE, DIR_BITS = 0o100000, 0o40755
 SCREEN = "/run/hostbox-desktop/size"
 HEARD = "/run/hostbox-desktop/heard"
+# The key, pointer, clipboard, and resize messages of every connection, without the
+# handshakes.
+PRESSED = "/run/hostbox-desktop/pressed"
 PIXEL = bytes((32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0))
 PAINTED = bytes((44, 62, 80, 0))
 
@@ -188,6 +191,8 @@ class _Vnc(asyncio.Protocol):
 
     def answer(self, stage: str, message: bytes) -> None:
         w, h = map(int, self.tmp.get(SCREEN, b"0 0").split())
+        if stage == "messages" and message[0] in (4, 5, 6, 251, 255):
+            self.tmp[PRESSED] = self.tmp.get(PRESSED, b"") + message
         match stage, message[:2]:
             case "version", _:
                 self.transport.write(b"\x01\x01")
@@ -293,6 +298,7 @@ def _with_faults(cls: type) -> type:
 @_with_faults
 class FakeRuntime:
     kind = "fake"
+    templates_in_data = True
 
     def __init__(
         self,
@@ -337,6 +343,11 @@ class FakeRuntime:
 
     async def list_templates(self) -> list[Template]:
         return list(self.templates)
+
+    async def remove_template(self, template_id: str, digest: str) -> int:
+        gone = (template_id, digest)
+        self.templates = [x for x in self.templates if (x.id, x.digest) != gone]
+        return 0
 
     def lose_every_instance(self) -> None:
         for instance in self._host.instances.values():

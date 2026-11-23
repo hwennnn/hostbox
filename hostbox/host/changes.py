@@ -89,6 +89,10 @@ def listed(
         f"{pool.slice_memory_max_mib} MiB with what runs them{_figure(f, pool)}"
     )
     lines.append(f"Lets them use {pool.slice_cpus} of the {f.cpus} CPUs, shared.")
+    lines.append(
+        "Sets those two limits on hostbox.slice from its unit alone: a MemoryMax or "
+        "AllowedCPUs put on it with systemctl set-property is removed."
+    )
     if f.swap_used_mib:
         lines.append(
             f"{f.swap_used_mib} of {f.swap_total_mib} MiB of swap is in use, and the "

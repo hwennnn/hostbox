@@ -119,10 +119,10 @@ def test_records_match_domain_md():
     }
 
 
-def test_runtime_protocol_has_the_specs_23_methods():
+def test_runtime_protocol_has_the_specs_24_methods():
     block = re.search(r"class Runtime\(Protocol\):.*?```", RUNTIME, re.DOTALL).group()
     methods = re.findall(r"def (\w+)\(", block)
-    assert len(methods) == 23
+    assert len(methods) == 24
     members = inspect.getmembers(base.Runtime, inspect.isfunction)
     assert set(methods) == {name for name, _ in members if not name.startswith("_")}
 

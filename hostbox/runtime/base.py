@@ -1,8 +1,10 @@
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
+from time import perf_counter
 from typing import Literal, Protocol
 
 from hostbox.domain.capabilities import Capabilities
@@ -39,6 +41,54 @@ SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
 
 def kill_by_token(token: str) -> list[str]:
     return [*SHELL, KILL_BY_TOKEN, token]
+
+
+class Steps:
+    """Where one runtime call spent its time: a step lasts until the next begins. The
+    first named holds the time before it, and `first` names a call that names none."""
+
+    def __init__(self, first: str) -> None:
+        self.current, self.named, self.failed = first, False, None
+        self.began, self.taken = perf_counter(), {}
+
+    def begin(self, name: str) -> None:
+        if self.named:
+            self.end()
+        self.current, self.named = name, True
+
+    def end(self) -> None:
+        now = perf_counter()
+        self.taken[self.current] = self.taken.get(self.current, 0.0) + now - self.began
+        self.began = now
+
+    def said(self) -> list[dict[str, object]]:
+        failed = {self.failed: {"failed": True}}
+        return [{"step": n, "ms": round(s * 1000, 3)} | failed.get(n, {})
+                for n, s in self.taken.items()]  # fmt: skip
+
+
+STEPS: ContextVar[Steps | None] = ContextVar("steps", default=None)
+
+
+def step(name: str) -> None:
+    """Begins a step of the runtime call that `timed` wraps, if one does."""
+    if steps := STEPS.get():
+        steps.begin(name)
+
+
+@contextmanager
+def timed(first: str) -> Iterator[Steps]:
+    """Times the runtime call inside. The step it was in when it raised failed."""
+    steps = Steps(first)
+    token = STEPS.set(steps)
+    try:
+        yield steps
+    except Exception:
+        steps.failed = steps.current
+        raise
+    finally:
+        STEPS.reset(token)
+        steps.end()
 
 
 @dataclass(eq=False)
@@ -116,6 +166,7 @@ class InstanceSpec:
     network: NetworkSpec
     env: dict[str, str]
     restore: bool
+    template_id: str = "base"
 
 
 @dataclass(frozen=True)
@@ -206,10 +257,12 @@ class ExecHandle(Protocol):
 
 class Runtime(Protocol):
     kind: str
+    templates_in_data: bool
 
     def capabilities(self) -> Capabilities: ...
 
     async def list_templates(self) -> list[Template]: ...
+    async def remove_template(self, template_id: str, digest: str) -> int: ...
 
     async def ensure_disk(
         self, machine_id: str, size_gib: int, source: SnapshotRef | None

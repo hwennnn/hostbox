@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from hostbox.host.plan import Pool, SharedKernel, VirtualMachine
 
 REFUSED = 78
@@ -5,9 +7,15 @@ MARK = "# Made by hostbox. Running the installer again rewrites this file.\n"
 GUEST_INTERFACES = "hostbox-*"
 FIREWALL_PATH = "/etc/hostbox/firewall.nft"
 GUEST_SLICE = "hostbox.slice"
+# Where `systemctl set-property` keeps what it sets, which outranks the unit.
+PINS = tuple(f"/{d}/systemd/system.control/{GUEST_SLICE}.d" for d in ("run", "etc"))
+PINNED = ("MemoryMax", "AllowedCPUs")
 DISK_POOL = "/var/lib/hostbox"
 DIRTY_BYTES = 64 * 2**20
 DIRTY_BACKGROUND_BYTES = 16 * 2**20
+DIRTY = (
+    "dirty_bytes", "dirty_background_bytes", "dirty_ratio", "dirty_background_ratio"
+)  # fmt: skip
 JAIL_CONTROLLERS = (
     'ExecStartPre=/bin/sh -c \'echo "+memory +pids +cpu" > '
     "/sys/fs/cgroup/hostbox.slice/cgroup.subtree_control'\n"
@@ -113,11 +121,22 @@ disk_budget_gib = {disk_budget_gib}
 """
 
 
+def dirty_file(on: bool, replaced: Sequence[int] | None) -> str:
+    """The dirty limits, and in a comment the running values they replaced."""
+    limits = f"vm.dirty_bytes = {DIRTY_BYTES}\n"
+    limits += f"vm.dirty_background_bytes = {DIRTY_BACKGROUND_BYTES}\n"
+    if not replaced:
+        return limits * on
+    pairs = " ".join(f"{name}={v}" for name, v in zip(DIRTY, replaced, strict=True))
+    return f"# replaced: {pairs}\n" + limits * on
+
+
 def render_units(
     pool: Pool,
     wall: VirtualMachine | SharedKernel,
     disk_limit: bool = False,
     dirty_limits: bool = True,
+    replaced: Sequence[int] | None = None,
 ) -> dict[str, str]:
     jailed = JAIL_CONTROLLERS if isinstance(wall, VirtualMachine) else ""
     caps, syscalls = CAPS, " quotactl" if disk_limit else ""
@@ -148,10 +167,6 @@ def render_units(
             last_cpu=pool.slice_cpus - 1,
         ),
         FIREWALL_PATH: FIREWALL.format(guests=GUEST_INTERFACES),
-        "/etc/sysctl.d/90-hostbox.conf": (
-            f"vm.dirty_bytes = {DIRTY_BYTES}\n"
-            f"vm.dirty_background_bytes = {DIRTY_BACKGROUND_BYTES}\n"
-        )
-        * dirty_limits,
+        "/etc/sysctl.d/90-hostbox.conf": dirty_file(dirty_limits, replaced),
     }
     return {path: f"{MARK}{text}" for path, text in files.items()}

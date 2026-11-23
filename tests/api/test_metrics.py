@@ -89,6 +89,16 @@ def test_an_operation_is_timed_when_it_ends(store):
     assert seen["hostbox_create_to_ready_seconds_count", ("template", "base")] == 1
 
 
+def test_a_create_says_where_the_runtime_spent_its_time(store):
+    with serving(store) as client:
+        operation = done(client, post(client, "a"))
+        seen = scrape(client)
+    for step in ("disk", "launch"):
+        assert seen["hostbox_runtime_step_seconds_count", ("step", step)] == 1
+    assert [s["step"] for s in operation["steps"]] == ["disk", "launch"]
+    assert all(s["ms"] >= 0 and "failed" not in s for s in operation["steps"])
+
+
 def test_the_wait_in_the_queue_is_timed_when_a_slot_comes(store):
     with serving(store, slots=1) as client:
         first = post(client, "a")

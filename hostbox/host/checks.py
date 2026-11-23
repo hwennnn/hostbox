@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
+from hostbox.host import dirty
 from hostbox.host.plan import (
     DEFAULT_MACHINE_DISK_GIB,
     SIXTY_LINE,
@@ -21,8 +22,9 @@ from hostbox.host.plan import (
     size_pool,
 )
 from hostbox.host.probe import HOSTBOXD, METADATA, PORT, HostFacts
+from hostbox.host.recall import cpu_set
 from hostbox.host.uids import chosen, holders, reserved, span
-from hostbox.host.units import FIREWALL_PATH
+from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE
 from hostbox.runtime.uid_claims import configured
 
 ARCHITECTURES = ("x86_64", "aarch64")
@@ -383,6 +385,40 @@ def _firewall(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK, f"table inet hostbox is loaded as {FIREWALL_PATH} has it"
 
 
+def _slice(f: HostFacts) -> tuple[Verdict, str]:
+    """Admission counts the config's budget, and the kernel enforces the slice's."""
+    mib, cpus = f.slice_wanted
+    if not f.install_id or not mib:
+        return Verdict.OK, f"{GUEST_SLICE}: the installer writes it"
+    memory, listed = f.slice_live
+    pins = " ".join(f.slice_pins)
+    fix = f"sudo rm {pins} && sudo systemctl daemon-reload, or " if pins else ""
+    fix += "running the installer again, applies the config's"
+    outrank = f"; {pins} outrank its unit until a reboot" if pins else ""
+    if not memory:
+        found = f"{GUEST_SLICE} is not running"
+        if pins:
+            return Verdict.WARN, f"{found}{outrank}: {fix}"
+        return Verdict.OK, f"{found}; it starts with hostboxd"
+    live = int(memory) >> 20 if memory.isdigit() else 0
+    found = f"{live} MiB" if live else memory
+    known = cpu_set(listed)
+    listed = listed if known is not None else "that cannot be read"
+    said = f"the running {GUEST_SLICE} enforces MemoryMax {found} and CPUs {listed}"
+    if (live, known) == (mib, frozenset(range(cpus))) and not pins:
+        return Verdict.OK, f"{said}, as the config has them"
+    return Verdict.WARN, (
+        f"{said}, and the config {mib} MiB and 0-{cpus - 1}, so admission counts one "
+        f"limit and the kernel enforces another{outrank}: {fix}"
+    )
+
+
+def _dirty(f: HostFacts) -> tuple[Verdict, str]:
+    """A warning, not a stop: another tool may own them."""
+    holds, said = dirty.row(f.dirty_file, f.dirty, bool(f.install_id))
+    return Verdict.OK if holds else Verdict.WARN, said
+
+
 def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]]:
     return {
         "Root": _must(f.uid == "0", f"uid {f.uid}", "run as root"),
@@ -412,6 +448,8 @@ def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]
         "Guest uids": _guest_uids(f),
         "Uid claims": _uid_claims(f),
         "Firewall": _firewall(f),
+        "Slice": _slice(f),
+        "Dirty limits": _dirty(f),
     }  # fmt: skip
 
 

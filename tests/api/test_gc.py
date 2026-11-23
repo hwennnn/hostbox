@@ -29,8 +29,8 @@ def test_gc_with_no_kind_named_only_lists(served):
     answer = client.post("/v1/admin/gc", json={})
     assert answer.status_code == 200, answer.text
     assert answer.json() == {
-        "removed": {"disks": [], "snapshots": []},
-        "orphans": {"disks": ["m_gone"], "snapshots": []},
+        "removed": {"disks": [], "snapshots": [], "templates": []},
+        "orphans": {"disks": ["m_gone"], "snapshots": [], "templates": []},
     }
     assert len(asyncio.run(runtime.list_disks())) == 1
 

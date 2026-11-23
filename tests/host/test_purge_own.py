@@ -1,10 +1,13 @@
 import contextlib
+import fcntl
+import json
 import os
 import socket
 
 import pytest
 from install_fakes import FACTS, Machine, release_at
 
+from hostbox.host import builds
 from hostbox.host import install as host
 from hostbox.host.box import Box, Failed
 from hostbox.host.plan import Refused
@@ -92,12 +95,14 @@ def test_purge_keeps_an_image_that_was_there_before_through_an_upgrade(
     assert engine.ids == {"aaaaaaaaaaaa", "eeeeeeeeeeee"}
 
 
-def test_purge_goes_on_when_the_image_that_was_there_before_is_gone(machine, release):
+def test_purge_says_the_image_that_was_there_before_is_gone(machine, release, capsys):
     engine, box = holding(machine, {f"{REPO}:latest": "dddddddddddd"})
     host.install(box, release, FACTS)
     engine.ids.discard("dddddddddddd")
     purge(box)
     assert engine.tags == {} and engine.ids == set()
+    said = f"{REPO}:latest named dddddddddddd before the install, which is gone"
+    assert said in capsys.readouterr().out
     assert not (engine.root / "var/lib/hostbox").exists()
 
 
@@ -144,6 +149,68 @@ def test_an_install_killed_after_its_load_still_owns_the_image(
         host.install(box, release, FACTS)
     purge(box)
     assert engine.tags == {} and engine.ids == set()
+
+
+def test_purge_removes_what_a_dead_build_recorded_and_nothing_else(machine, release):
+    image, candidate = "cccccccccccc", "hostbox-candidate-dev:"
+    planted = [candidate + "f" * 32, f"{REPO}:mine", candidate + "2" * 32]
+    kept = dict.fromkeys(planted, image)
+    engine, box = holding(machine, kept | {candidate + "1" * 32: image})
+    host.install(box, release, FACTS)
+    (made := machine.root / "var/lib/hostbox/builds").mkdir()
+    for run in ("1" * 32, "2" * 32):
+        names = {"tags": [candidate + run], "containers": [f"hostbox-check-{run}"]}
+        (made / f"{run}.json").write_text(json.dumps(names))
+    (made / "prod.json").write_text(
+        json.dumps({"tags": ["customer-api:prod"], "containers": ["customer-prod"]})
+    )
+    other = {"tags": [f"customer-api:{'3' * 32}"], "containers": [f"db-{'3' * 32}"]}
+    (made / f"{'3' * 32}.json").write_text(json.dumps(other))
+    with (made / f"{'2' * 32}.json").open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # a build that still runs
+        with pytest.raises(Refused, match="template build is running"):
+            purge(box)
+        assert all((made / f"{run * 32}.json").exists() for run in "12")
+        assert not [argv for argv in engine.calls if argv[1:3] == ("rm", "-f")]
+    purge(box)
+    assert engine.tags == dict.fromkeys(planted[:2], image)
+    removed = [argv[-1] for argv in engine.calls if argv[1:3] == ("rm", "-f")]
+    assert sorted(removed) == [f"hostbox-check-{run * 32}" for run in "12"]
+
+
+def test_two_builds_at_once_both_keep_their_tags_for_a_purge(tmp_path):
+    import threading
+
+    reads = threading.Barrier(2, timeout=2)
+
+    def slow(tag):
+        with contextlib.suppress(threading.BrokenBarrierError):
+            reads.wait()
+        return ""
+
+    def one(name):
+        builds.note(tmp_path, [f"hostbox-template-{name}:latest"], "sha256:a", slow)
+
+    threads = [threading.Thread(target=one, args=(name,)) for name in ("dev", "shop")]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(json.loads((tmp_path / "built.json").read_text())) == 2
+
+
+def test_purge_removes_or_puts_back_the_tags_an_installs_build_gave(machine, release):
+    dev, shop, mine = "hostbox-template-dev", "hostbox-template-shop", "dddddddddddd"
+    before = {f"{dev}:mine": mine, f"{dev}:latest": mine}
+    engine, box = holding(machine, before)
+    host.install(box, release, FACTS)
+    data, made = machine.root / "var/lib/hostbox", "ffffffffffff"
+    for tags in ([f"{dev}:latest", f"{dev}:{made}"], [f"{shop}:latest"]):
+        builds.note(data, tags, made, lambda tag: engine.tags.get(tag, ""))
+        engine.ids.add(made)
+        engine.tags |= dict.fromkeys(tags, made)
+    engine.tags[f"{shop}:latest"] = mine  # the owner's since
+    purge(box)
+    assert engine.tags == before | {f"{shop}:latest": mine}
+    assert made not in engine.ids
 
 
 def run_files(root):

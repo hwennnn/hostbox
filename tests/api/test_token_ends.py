@@ -313,6 +313,8 @@ def test_a_wait_on_an_operation_ends_with_its_token(fake):
         fake.client.settle(fake.client.create({"name": f"m{n}"}))
     client = mint(fake, "a", t.TokenScope.ALL)
     id = client.create({"name": "queued"})["id"]
+    while client.request("GET", f"/v1/operations/{id}")["phase"] != "waiting_for_slot":
+        sleep(0.01)  # a wait that began before the op parked ends at its move
     with ThreadPoolExecutor(1) as pool:
         waiting = pool.submit(client._http.get, f"/v1/operations/{id}?wait=3s")
         sleep(0.3)

@@ -42,7 +42,8 @@ EVENTS_KEPT = 500_000
 EVENTS_BATCH = 1000
 OPERATIONS_KEPT = 100
 OPERATIONS_BATCH = 1000
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+STEPS_KEPT = 10  # runtime calls an operation keeps at each end of its steps
 EXECS_KEPT = 200
 CHECKPOINT_WRITES = 256
 WAL_FRAMES = 16384  # 64 MiB of 4 KiB pages
@@ -99,6 +100,7 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE tokens ADD COLUMN made_by TEXT",
     ),
     5: ("ALTER TABLE meta ADD COLUMN runtime TEXT",),
+    6: ("ALTER TABLE operations ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'",),
 }
 
 
@@ -333,7 +335,23 @@ class Transaction:
         """None means the operation had already ended and nothing changed."""
         tail = f" WHERE id = :id AND {ACTIVE}"
         self.moved.add(operation.id)
-        return self._update("operations", operation, {"id"}, tail)
+        return self._update("operations", operation, {"id", "steps"}, tail)
+
+    def add_steps(self, id: t.OperationId, calls: list[list[dict]]) -> None:
+        """Only this writes `steps`, so a stale copy of the row never undoes it."""
+        sql = "SELECT steps FROM operations WHERE id = ?"
+        if not calls or not (row := self._conn.execute(sql, (id,)).fetchone()):
+            return
+        had = [s for s in json.loads(row[0]) if "call" in s]
+        last = max((s["call"] for s in had), default=0)
+        new = [s | {"call": last + n} for n, call in enumerate(calls, 1) for s in call]
+        total, kept = last + len(calls), STEPS_KEPT
+        steps = [s for s in had + new if s["call"] <= kept]
+        if total > 2 * kept:
+            steps.append({"step": "left_out", "calls": total - 2 * kept})
+        steps += [s for s in had + new if s["call"] > max(total - kept, kept)]
+        sql = "UPDATE operations SET steps = ? WHERE id = ?"
+        self._conn.execute(sql, (json.dumps(steps), id))
 
     def submit(
         self, read: t.Machine, row: t.Machine, operation: t.Operation, *,

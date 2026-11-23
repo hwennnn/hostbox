@@ -129,3 +129,16 @@ def test_a_volume_already_gone_is_not_made_again_by_a_holder():
     del engine.volumes[disk("m1")[0]]
     asyncio.run(docker.hold_volumes())
     assert disk("m1")[0] not in engine.volumes
+
+
+def test_a_holder_set_aside_by_a_move_cut_short_goes_only_once_one_is_made_again():
+    engine = Engine()
+    docker, aside = made_and_snapshotted(engine), f"{DISK}-moving"
+    engine.containers[aside] = {**engine.containers.pop(DISK), "Id": aside,
+                                "Names": [f"/{aside}"]}  # fmt: skip
+    docker.newest, docker.list_templates = "sha256:gone", AsyncMock(return_value=[])
+    asyncio.run(docker.hold_volumes())
+    assert set(engine.containers) == {aside, SNAPSHOT}
+    docker.newest = BASE
+    asyncio.run(docker.hold_volumes())
+    assert set(engine.containers) == {DISK, SNAPSHOT}

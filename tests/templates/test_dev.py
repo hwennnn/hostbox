@@ -34,6 +34,13 @@ def test_debian_packages_use_the_shared_signed_snapshot(file):
         assert "sources.list" not in source and "snapshot.debian.org" not in source
 
 
+@pytest.mark.parametrize("folder", ["base", "export"])
+def test_packages_the_debian_image_brought_move_with_the_pin(folder):
+    text = (ROOT / folder / "Dockerfile").read_text().replace("\\\n", " ")
+    source = " ".join(text.split())
+    assert "apt-get update && apt-get upgrade -y && apt-get install" in source
+
+
 def test_kernel_build_packages_use_the_same_snapshot():
     assert "sh /snapshot.sh\n" in (ROOT / "kernel/build.sh").read_text()
     assert "templates/base/snapshot.sh:/snapshot.sh:ro" in (

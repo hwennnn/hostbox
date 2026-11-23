@@ -112,6 +112,7 @@ def test_a_download_that_is_not_the_pinned_uv_stops_the_release(tmp_path):
         (bin_dir / name).chmod(0o755)
     (tmp_path / "pyproject.toml").write_text('version = "0.0.0"\n')
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    env["HOSTBOX_RELEASE_TREE"] = "1"  # a folder that is not a checkout
     done = subprocess.run(
         ["sh", str(RELEASE)], cwd=tmp_path, env=env, capture_output=True, text=True
     )

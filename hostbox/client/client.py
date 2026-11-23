@@ -357,8 +357,8 @@ class Client:
     def reap(self) -> dict:
         return self.request("POST", "/v1/admin/reap")
 
-    def gc(self, disks: bool = False, snapshots: bool = False) -> dict:
-        body = {"disks": disks, "snapshots": snapshots}
+    def gc(self, disks: bool = False, snapshots: bool = False, templates=False) -> dict:
+        body = {"disks": disks, "snapshots": snapshots, "templates": templates}
         return self.request("POST", "/v1/admin/gc", body=body)
 
     def drain(self, resume: bool = False) -> dict:

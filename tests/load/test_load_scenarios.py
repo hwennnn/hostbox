@@ -42,6 +42,7 @@ def test_make_load_writes_one_run_and_says_a_verdict_per_target(tmp_path, name):
     assert values["errors"] == values["orphans"] == values["invariant_violations"] == 0
     assert None not in [values[measure] for measure in PROVEN[name]], values
     said = [x for x in done.stdout.splitlines() if x.startswith(f"load: {name} ")]
+    said = [x for x in said if not x.endswith("evidence with no target")]
     assert sorted(x.split()[2] for x in said) == sorted(values)
     assert done.returncode == (1 if any(x.endswith(" fail") for x in said) else 0)
     if name == "lose-instances":

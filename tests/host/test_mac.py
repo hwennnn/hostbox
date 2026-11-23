@@ -1,12 +1,21 @@
+import io
 import json
 import re
 import shlex
+from contextlib import nullcontext, redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 
 import pytest
+from install_fakes import FACTS
 
+from hostbox.cli import host as cli
+from hostbox.cli.host import applying
+from hostbox.cli.mac import flags
+from hostbox.cli.parser import build
+from hostbox.host import install as host
 from hostbox.host import mac, opt
 from hostbox.host.box import Failed
+from hostbox.host.install import Options
 from hostbox.host.mac import FORWARDS, Vm, bootstrap, handover, make, plan, template
 from hostbox.host.plan import Refused
 from hostbox.host.steps import Steps
@@ -327,3 +336,51 @@ def test_the_mac_hands_over_with_the_commands_install_sh_runs():
     lines = [shlex.split(line, comments=True) for line in text.splitlines()]
     for argv in handover("$work", "$tarball", "$digest", ("$@",)):
         assert list(argv) in lines
+
+
+
+
+@pytest.mark.parametrize("sized", [["--resize"], ["--pool-mem-mib", "2048"]])
+@pytest.mark.parametrize(
+    ("given", "terminal"), [(["--yes"], False), ([], True), ([], False)]
+)
+def test_the_installer_inside_asks_on_the_mac_or_takes_its_yes(
+    box, release, tmp_path, monkeypatch, capsys, given, terminal, sized
+):
+    """The installer in the virtual machine has no terminal, so its question is
+    asked on the Mac, after what it showed, and a yes runs it again with --yes."""
+    host.install(box, release, FACTS)
+    lima, ran, mac_stdin = Lima(tmp_path), [], io.StringIO()
+    mac_stdin.isatty = lambda: terminal
+    monkeypatch.setattr(cli, "held", lambda _: None)
+    monkeypatch.setattr(cli, "asked", lambda prompt: ran.append(prompt) or "y")
+
+    def inside(argv, heard=None):
+        if "--sha256" not in argv:
+            return lima(argv)
+        ran.append(" ".join(argv[argv.index("--sha256") + 2 :]))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), monkeypatch.context() as m:
+            m.setattr("sys.stdin", io.StringIO())
+            asks = cli.resize_confirmed(box, FACTS, "--yes" in argv)
+            mib = int(argv[argv.index(sized[0]) + 1]) if sized[1:] else None
+            options = Options(resize=not mib, mem_mib=mib)
+            with suppress(Refused):
+                host.install(box, release, FACTS, options, resized=asks)
+                return out.getvalue()
+        for line in [*err.getvalue().splitlines(), "hostbox: nothing is changed"]:
+            heard(line)
+        raise Failed(f"{argv} failed: hostbox: nothing is changed", out.getvalue())
+
+    args = build().parse_args(["host", "install", "--from", "t", *sized, *given])
+    said = " ".join(("--dedicated", *flags(args)))
+    asks = terminal and not given
+    runs = [said, "Apply? [y/N] ", f"{said} --yes"] if asks else [said]
+    monkeypatch.setattr("sys.stdin", mac_stdin)
+    refused = not (given or terminal)
+    expected = pytest.raises(Refused, match="^nothing is changed$")
+    with expected if refused else nullcontext():
+        bootstrap(inside, lima.tarball, DIGEST, flags(args), applying)
+    out, err = capsys.readouterr()
+    assert ran == runs and err.count(mac.NEEDS_YES) == refused
+    assert given or out.index("Now: ") < out.index("New: ")

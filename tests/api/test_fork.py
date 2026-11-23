@@ -112,3 +112,39 @@ def test_a_fork_whose_machines_are_deleted_while_it_saves_keeps_no_snapshot(clie
               for name in ("src", "kid-1", "kid-2")}  # fmt: skip
     assert states == {"src": "stopped", "kid-1": "deleted", "kid-2": "deleted"}
     assert snapshot_rows(client) == []
+
+
+def test_a_forks_snapshot_is_not_shown_once_its_last_create_ends(client):
+    """The removal is held back, so the listing comes before it on every host."""
+    parent = stopped_with_a_file(client)
+    client.app.state.converger.snapshot_retired = lambda: None
+    ended = settled(client, fork(client, parent, name="kid", count=2))
+    assert [op["state"] for op in ended] == ["succeeded"] * 2
+    with client.app.state.store.transaction() as tx:
+        (row,) = tx.snapshots()
+    assert (row.name, row.state) == (row.id, "deleting")
+    assert client.get("/v1/snapshots").json() == {"snapshots": []}
+    assert code(client.get(f"/v1/snapshots/{row.id}")) == (404, "not_found")
+    assert snapshot_rows(client) == []
+
+
+def test_a_forks_snapshot_that_cannot_be_removed_is_shown_again(client):
+    """It holds disk, so the owner must be able to see it and ask again."""
+    from hostbox.runtime import base
+
+    parent = stopped_with_a_file(client)
+    state = client.app.state
+    real = state.runtime.remove_snapshot
+
+    async def broken(id):
+        raise base.RuntimeUnavailable("the engine is away")
+
+    state.runtime.remove_snapshot = broken
+    settled(client, fork(client, parent, name="kid", count=1))
+    (row,) = snapshot_rows(client)
+    listed = client.get("/v1/snapshots").json()["snapshots"]
+    assert [(s["id"], s["state"]) for s in listed] == [(row.id, "deleting")]
+    assert client.get(f"/v1/snapshots/{row.id}").status_code == 200
+    state.runtime.remove_snapshot = real
+    assert snapshot_rows(client) == []
+    assert client.get("/v1/snapshots").json() == {"snapshots": []}

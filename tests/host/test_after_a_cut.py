@@ -5,13 +5,14 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
-from install_fakes import FACTS, release_at
+from install_fakes import FACTS, recovered, release_at
 
 from hostbox.cli import doctor
 from hostbox.cli import host as cli
 from hostbox.cli.main import main
 from hostbox.host import install as host
 from hostbox.host import own
+from hostbox.host.checks import Verdict, report
 from hostbox.host.install import Options
 from hostbox.host.units import MARK
 from hostbox.store.store import SCHEMA_VERSION
@@ -23,6 +24,7 @@ UNFINISHED = (
 DATA = "var/lib/hostbox"
 PROXY = "http://127.0.0.1:8817"
 CONFIG = "etc/hostbox/config.toml"
+SLICE_UNIT = "etc/systemd/system/hostbox.slice"
 
 
 def said(box, monkeypatch, capsys, *argv):
@@ -140,3 +142,158 @@ def test_an_empty_unit_does_not_make_a_disk_image_hostboxs(box, machine, release
     unit.write_bytes(b"")
     image.write_bytes(b"someone else's disk")
     assert not own.pool_image(box, image)
+
+
+def budget(machine) -> int:
+    return tomllib.loads((machine.root / CONFIG).read_text())["pool"]["mem_budget_mib"]
+
+
+def test_a_recovery_keeps_the_budget_the_slice_holds_and_asks_nothing(
+    box, machine, release, tmp_path, capsys
+):
+    host.install(box, release, FACTS)
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    host.upgrade(box, newer, FACTS, SCHEMA_VERSION)
+    host.resize(box, replace(FACTS, mem_available_mib=5500), lambda *_: True)
+    asked, err = recovered(box, machine, newer, capsys)
+    assert not asked and budget(machine) == 2048 != 11776
+    assert "2048 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
+    live = machine.root / "sys/fs/cgroup/hostbox.slice/memory.max"
+    live.parent.mkdir(parents=True)
+    live.write_text(f"{563 << 20}\n")
+    unit = machine.root / SLICE_UNIT
+    unit.write_text(unit.read_text().replace("MemoryMax=2252M\n", ""))
+    asked, err = recovered(box, machine, newer, capsys)
+    assert not asked and budget(machine) == 512
+    assert "512 MiB for machines from the MemoryMax of the running hostbox.slice" in err
+    live.unlink()
+    asked, _ = recovered(box, machine, newer, capsys, replace(FACTS, cpus=2))
+    assert not asked and budget(machine) == 512
+
+
+def test_with_no_backup_the_slice_keeps_the_budget_and_asks_to_change_its_cpus(
+    box, machine, release, capsys
+):
+    host.install(box, release, replace(FACTS, mem_available_mib=5500))
+    asked, err = recovered(box, machine, release, capsys)
+    assert not asked and budget(machine) == 2048
+    assert "--dedicated" in err
+    (machine.root / CONFIG).unlink()
+    with pytest.raises(host.Refused, match="nothing is changed"):
+        fewer = replace(FACTS, cpus=4)
+        host.install(box, release, fewer, resized=lambda *p: asked.append(p))
+    [(now, new)] = asked
+    assert (now.slice_cpus, new.slice_cpus, new.mem_budget_mib) == (7, 3, 2048)
+    assert not (machine.root / CONFIG).exists()
+
+
+def cut(*_):
+    raise OSError("cut")
+
+
+def limits(machine) -> tuple[int, int, int, int]:
+    config = tomllib.loads((machine.root / CONFIG).read_text())
+    pool, most = config["pool"], config["limits"]["max_machine_mem_mib"]
+    return pool["mem_budget_mib"], pool["max_instances"], most, pool["vcpu_budget"]
+
+
+def test_an_upgrade_after_a_recovery_applies_what_the_slice_holds_or_asks(
+    box, machine, release, tmp_path
+):
+    host.install(box, release, replace(FACTS, mem_available_mib=5500))
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    host.upgrade(box, newer, FACTS, SCHEMA_VERSION)
+    host.resize(box, FACTS, lambda *_: True)
+    (machine.root / CONFIG).unlink()
+    newest = release_at(tmp_path / "newest", "0.3.0", "cccccccccccc", b"newest")
+    live = machine.root / "sys/fs/cgroup/hostbox.slice/memory.max"
+    live.parent.mkdir(parents=True)
+    live.write_text("max\n")
+    asked = []
+    with pytest.raises(host.Refused, match="nothing is changed"):
+        host.install(box, newest, FACTS, resized=lambda *p: asked.append(p))
+    assert len(asked) == 1 and not (machine.root / CONFIG).exists()
+    assert host.installed_version(box) == "0.2.0"
+    live.unlink()
+    machine.calls.clear()
+    host.install(box, newest, FACTS, resized=lambda *p: asked.append(p))
+    assert len(asked) == 1 and host.installed_version(box) == "0.3.0"
+    assert limits(machine)[0] == 11776
+    assert "MemoryMax=12953M" in (machine.root / SLICE_UNIT).read_text()
+    assert not [call for call in machine.calls if "set-property" in call]
+
+
+def test_a_recovery_keeps_the_caps_the_backup_saved(box, machine, release, tmp_path):
+    host.install(box, release, FACTS)
+    config = machine.root / CONFIG
+    text = config.read_text().replace("max_instances = 23", "max_instances = 2")
+    config.write_text(text.replace("mem_mib = 8192", "mem_mib = 1024"))
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    host.upgrade(box, newer, FACTS, SCHEMA_VERSION)
+    config.unlink()
+    asked = []
+    host.install(box, newer, FACTS, resized=lambda *p: asked.append(p))
+    assert not asked and limits(machine) == (11776, 2, 1024, 56)
+
+
+@pytest.mark.parametrize("torn", [None, NOT_TEXT])
+def test_a_run_that_stops_before_it_is_accepted_leaves_the_config_to_recover(
+    box, machine, release, tmp_path, monkeypatch, capsys, torn
+):
+    host.install(box, release, FACTS)
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    host.upgrade(box, newer, FACTS, SCHEMA_VERSION)
+    config, unit = machine.root / CONFIG, machine.root / SLICE_UNIT
+    config.unlink() if torn is None else config.write_bytes(torn)
+    unit.unlink()
+
+    def found() -> bytes | None:
+        return config.read_bytes() if config.exists() else None
+
+    with pytest.raises(host.Refused, match="A downgrade is a rollback"):
+        host.install(box, release, FACTS, resized=lambda *_: True)
+    assert found() == torn
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "rerun_wall", cut)
+        with pytest.raises(OSError, match="cut"):
+            host.install(box, newer, FACTS, resized=lambda *_: True)
+    assert found() == torn
+    asked = []
+    with pytest.raises(host.Refused, match="nothing is changed"):
+        host.install(box, newer, FACTS, resized=lambda *p: asked.append(p))
+    assert len(asked) == 1 and found() == torn and not unit.exists()
+    assert "nothing on the host holds the memory" in capsys.readouterr().err
+    host.install(box, newer, FACTS, resized=lambda *_: True)
+    assert limits(machine)[0] == 11776 and unit.exists()
+
+
+def test_a_recovery_short_of_memory_keeps_the_held_budget_and_doctor_warns(
+    box, machine, release, capsys
+):
+    host.install(box, release, FACTS)
+    short = replace(FACTS, mem_available_mib=2000)
+    asked, _ = recovered(box, machine, release, capsys, short)
+    assert not asked and limits(machine) == (11776, 23, 8192, 56)
+    now = host.pool_memory(box, short, lambda: None)
+    [memory] = [row for row in report(short, now=now).findings if row.check == "Memory"]
+    assert memory.verdict is Verdict.WARN and "sudo hostbox host resize" in memory.said
+
+
+def test_a_rollback_after_a_recovered_upgrade_gets_a_config_and_unit_that_agree(
+    box, machine, release, tmp_path, monkeypatch
+):
+    host.install(box, release, FACTS)
+    live = machine.root / "sys/fs/cgroup/hostbox.slice/memory.max"
+    live.parent.mkdir(parents=True)
+    live.write_text(f"{12953 << 20}\n")
+    unit = machine.root / SLICE_UNIT
+    with monkeypatch.context() as patched, pytest.raises(OSError, match="cut"):
+        patched.setattr(host, "apply", cut)
+        host.resize(box, replace(FACTS, mem_available_mib=5500), lambda *_: True)
+    assert "MemoryMax=2252M" in unit.read_text()
+    (machine.root / CONFIG).unlink()
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
+    host.install(box, newer, FACTS, resized=lambda *_: True)
+    host.rollback(box, lambda *_: True)
+    assert host.installed_version(box) == "0.1.0" and limits(machine)[0] == 2048
+    assert "MemoryMax=2252M" in unit.read_text()

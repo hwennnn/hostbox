@@ -1,12 +1,14 @@
 import pytest
 
-from hostbox.bench.report import summarize
+from hostbox.bench.report import Sample, summarize
 from hostbox.bench.scenarios import (
     burst,
     create_exec,
     exec_,
     one_create,
     one_exec,
+    running,
+    split,
     start_exec,
     warmed,
 )
@@ -163,7 +165,7 @@ class Stuck:
     def create(self, body):
         return {"id": "op", "machineId": "m", "state": "queued"}
 
-    def settle(self, answer, seconds=None):
+    def wait(self, answer, seconds=None):
         assert seconds is not None, "a sample must not wait for ever"
         return self.finals.pop(0)
 
@@ -196,3 +198,31 @@ def test_a_create_can_name_its_template():
     client = Told(built("sha256:a"))
     Hostbox(client, None, "private").create(Clock(), "n")
     assert client.body["templateId"] == "private"
+
+
+class Unreadable(Side):
+    def create(self, clock, nonce):
+        clock.mark("accept")
+        clock.steps += [{"step": "launch", "ms": "soon"}]
+        return "m"
+
+
+def test_steps_that_cannot_be_read_never_keep_a_machine():
+    side = Unreadable()
+    sample = one_create(side)
+    assert (side.deleted, sample.error, sample.steps) == (1, None, None)
+    with running(side, []):
+        pass
+    assert side.deleted == 2
+
+
+def test_every_attempt_of_the_operation_counts_in_its_split():
+    attempts = [{"step": "boot", "ms": 99, "failed": True}, {"step": "boot", "ms": 101}]
+    assert split({"converge": 250}, attempts) == {"boot": 200, "rest": 50}
+
+
+def test_steps_that_outrun_their_converge_are_not_trusted():
+    assert split({"converge": 110}, [{"step": "launch", "ms": 100}] * 2) is None
+    trusted = Sample("hostbox", 2, {}, None, {"launch": 1, "rest": 1})
+    untrusted = Sample("hostbox", 2, {}, None, None)
+    assert summarize([trusted, untrusted])["steps"] is None

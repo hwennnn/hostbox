@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from itertools import chain
+from math import inf
 from time import monotonic
 from typing import NamedTuple
 from uuid import uuid4
@@ -140,7 +141,9 @@ class Reconciler:
         self.measured_at: datetime | None = None
         self.disk_use: dict[str, int] = {}
         self.snapshot_use: dict[str, int] = {}
+        self.template_use: dict[str, int] = {}
         self._removed: set[str] = set()
+        self.stuck: set[str] = set()  # snapshots whose removal failed
         converger.disk_removed = self._forget
         converger.snapshot_retired = self._sweep_soon
         self._sweeps: set[asyncio.Task[None]] = set()
@@ -152,16 +155,23 @@ class Reconciler:
         self.unlisted: str | None = None
         self._give_up, self._unrepaired = 0.0, False
         self._went: set[t.InstanceId] = set()
+        self.reclaiming: dict[tuple[str, str], float] = {}
 
     @property
     def disk_use_bytes(self) -> int:
-        return sum(self.disk_use.values()) + sum(self.snapshot_use.values())
+        kept = self.disk_use, self.snapshot_use, self.template_use
+        return sum(sum(use.values()) for use in kept)
+
+    @property
+    def template_bytes(self) -> int:
+        return sum(self.template_use.values())
 
     def _forget(self, id: str) -> None:
         """A listing or a measurement under way can still name what this removed."""
         self._removed.add(id)
         self.disk_use.pop(id, None)
         self.snapshot_use.pop(id, None)
+        self.template_use.pop(id, None)
 
     def _read(self) -> _Read:
         with self._store.read() as tx:
@@ -214,6 +224,7 @@ class Reconciler:
             repairs = await self._repair_machines(seen)
             # Requests wait while a row still says what the host no longer has,
             # but not for ever: after the wait, the next ticks finish the repair.
+            await self._count_templates()
             self._give_up = self._give_up or monotonic() + FIRST_LOOK_WAIT_SECONDS
             if not self._unrepaired or monotonic() >= self._give_up:
                 self.first_look.set()
@@ -249,10 +260,15 @@ class Reconciler:
         if doomed := sorted(deleting - self._converger.saving):
             await self._store.flush()  # The order outlives a power loss.
         for id in doomed:
-            with suppress(base.DiskBusy, base.RuntimeUnavailable):
+            try:
                 await self._runtime.remove_snapshot(id)
-                self._forget(id)
-                await self._store.write(lambda tx, id=id: tx.drop_snapshot(id))
+            except (base.DiskBusy, base.RuntimeUnavailable):
+                self.stuck.add(id)
+                continue
+            self._forget(id)
+            await self._store.write(lambda tx, id=id: tx.drop_snapshot(id))
+            self.stuck.discard(id)
+        self.stuck &= deleting
 
     async def _measure(self, seen: _Tick, asked: bool, looked: datetime) -> None:
         """Snapshot sizes are the tick's listing, so the measurement began then."""
@@ -273,6 +289,15 @@ class Reconciler:
             if over and machine.last_error_code is not Why.DISK_OVER_LIMIT:
                 row = with_error(machine, Why.DISK_OVER_LIMIT, now)
                 await self._store.write(lambda tx, row=row: tx.write_machine(row))
+
+    async def _count_templates(self) -> None:
+        """Every tick, since a build adds a root between measurements."""
+        if not self._runtime.templates_in_data:
+            return
+        listed = await self._runtime.list_templates()
+        roots = {f"{x.id}@{x.version}": x.bytes for x in listed if x.id != "base"}
+        gone = self._removed
+        self.template_use = {k: v for k, v in roots.items() if v and k not in gone}
 
     async def _ready(self) -> list[t.InstanceId]:
         guests = await self._runtime.list_instances()
@@ -309,9 +334,12 @@ class Reconciler:
             return f"cannot renew the lease: {why}"
         return None
 
-    async def gc(self, disks: bool, snapshots: bool) -> dict[str, object]:
+    async def gc(
+        self, disks: bool, snapshots: bool, templates: bool | list[str] = False
+    ) -> dict[str, object]:
         """The owner's act. A kind that is not named is listed and left."""
         async with self._ticking:
+            gone = await self._reclaim(templates) if templates else []
             orphans = (await self._look()).orphans()
             removed = {
                 "disks": await self._sweep(
@@ -328,7 +356,52 @@ class Reconciler:
             left = (await self._look()).orphans()
             for id in {*chain(*orphans.values())} - {*chain(*left.values())}:
                 self._forget(id)
+            unnamed = [f"{x.id}@{x.version}" for x in await self._unnamed(True)]
+            removed["templates"], left["templates"] = gone, unnamed
             return {"removed": removed, "orphans": left}
+
+    async def _unnamed(
+        self, ids: bool | list[str], removing: bool = False
+    ) -> list[t.Template]:
+        """Read in a write when removing, so a create committed before is seen, and
+        one after, from a listing taken before the removal ended, is refused."""
+        listed = await self._runtime.list_templates()
+        newest = {x.id: x for x in listed}
+
+        def unnamed(tx) -> list[t.Template]:
+            rows = [m for m in tx.machines() if m.state is not S.DELETED]
+            named = {(x.template_id, x.template_version) for x in rows}
+            named |= {(x.template_id, x.template_version) for x in tx.snapshots()}
+            found = [
+                x for x in listed
+                if x.id != "base" and newest[x.id] is not x
+                and (x.id, x.version) not in named and (ids is True or x.id in ids)
+            ]  # fmt: skip
+            if removing:
+                self.reclaiming |= {(x.id, x.version): inf for x in found}
+            return found
+
+        if removing:
+            return await self._store.write(unnamed)
+        with self._store.read() as tx:
+            return unnamed(tx)
+
+    async def _reclaim(self, ids: bool | list[str]) -> list[dict[str, object]]:
+        found, removed = await self._unnamed(ids, removing=True), []
+        try:
+            for x in found:
+                with suppress(base.Unsupported, base.RuntimeUnavailable):
+                    size = await self._runtime.remove_template(x.id, x.digest)
+                    removed.append({"id": x.id, "version": x.version, "bytes": size})
+                    self._forget(f"{x.id}@{x.version}")
+        finally:
+            for x in found:
+                self.reclaiming[x.id, x.version] = monotonic()
+        if removed:
+            at = self._now()
+            gone = {"templates": removed}
+            await self._store.write(lambda tx: tx.append_event(at, "gc", gone))
+        return removed
 
     async def _sweep(
         self, ids: list[str], remove: Callable[[str], Awaitable[None]]

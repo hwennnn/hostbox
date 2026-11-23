@@ -114,6 +114,24 @@ def test_a_vmm_forked_after_the_first_read_is_adjusted_too(
     assert (tmp_path / "proc" / "78" / "oom_score_adj").read_text() == "500"
 
 
+def test_a_launch_names_each_step_it_took(given):
+    with base.timed("launch") as steps:
+        _restore(given)
+    assert list(steps.taken) == ["claim", "jail", "jailer", "load"]
+    assert steps.failed is None and all(s >= 0 for s in steps.taken.values())
+
+
+def test_a_launch_that_fails_names_the_step_it_failed_in(given, monkeypatch):
+    def refused(*argv):
+        if argv[0] == given.jailer:
+            raise base.RuntimeUnavailable("the jailer refused")
+
+    monkeypatch.setattr(fc, "_run", refused)
+    with pytest.raises(base.RuntimeUnavailable), base.timed("launch") as steps:
+        _restore(given)
+    assert (list(steps.taken), steps.failed) == (["claim", "jail", "jailer"], "jailer")
+
+
 def test_a_symlink_where_an_image_file_should_be_is_refused(given, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text("host")

@@ -111,3 +111,13 @@ def test_an_upgrade_killed_while_it_removes_removes_the_rest_when_run_again(
     assert host.installed_version(box) == "0.2.0"
     assert f"base-{NOTHING}.ext4" not in names(templates)
     assert {f"base-{MACHINE}.ext4", f"base-{SNAPSHOT}.ext4"} <= names(templates)
+
+
+def test_a_built_root_outlives_an_upgrade_and_a_rollback(box, templates, newer):
+    built = {f"dev-{NOTHING}.ext4", f"desktop-{DELETED}.ext4"}
+    for name in built:
+        (templates / name).write_bytes(b"x" * 2**20)
+    host.upgrade(box, newer, FACTS)
+    assert built <= names(templates)
+    assert host.rollback(box) == "0.1.0"
+    assert built <= names(templates)

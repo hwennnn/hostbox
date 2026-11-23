@@ -178,6 +178,25 @@ def test_every_template_version_on_the_host_is_listed_newest_last(tmp_path):
     assert listed == [("base", "b" * 12), ("base", "a" * 12)]
 
 
+def test_removing_a_template_removes_exactly_its_root_and_never_base(tmp_path):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime.templates.mkdir()
+    digest = "sha256:" + "a" * 64
+    for name in ("base", "dev", "other"):
+        (runtime.templates / f"{name}-{'a' * 64}.ext4").write_bytes(bytes(2**16))
+    taken = (runtime.templates / f"dev-{'a' * 64}.ext4").stat().st_blocks * 512
+    assert asyncio.run(runtime.remove_template("dev", digest)) == taken > 0
+    left = sorted(p.name for p in runtime.templates.iterdir())
+    assert left == [f"base-{'a' * 64}.ext4", f"other-{'a' * 64}.ext4"]
+    assert asyncio.run(runtime.remove_template("dev", digest)) == 0
+    with pytest.raises(ValueError, match="base"):
+        asyncio.run(runtime.remove_template("base", digest))
+    assert sorted(p.name for p in runtime.templates.iterdir()) == left
+    assert runtime._rootfs("other", digest).name == left[1]
+    with pytest.raises(base.RuntimeUnavailable, match="no template"):
+        runtime._rootfs("dev", digest)
+
+
 def test_a_rootfs_says_its_desktop_memory_and_vcpus_in_its_volume_name(tmp_path):
     runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
     runtime.templates.mkdir()
@@ -194,6 +213,9 @@ def test_a_rootfs_says_its_desktop_memory_and_vcpus_in_its_volume_name(tmp_path)
         "base": (False, 256, 1), "desktop": (True, 2048, 2), "old": (True, 2048, 1),
         "dev": (False, 1024, 1), "big": (False, 1024, 4),
     }  # fmt: skip
+    for x in listed:
+        root = runtime.templates / f"{x.id}-{'a' * 64}.ext4"
+        assert x.bytes == root.stat().st_blocks * 512
 
 
 @pytest.mark.parametrize(("labels", "name"), [
