@@ -2,7 +2,9 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -134,3 +136,28 @@ def test_the_base_template_builds_on_a_distribution_engine():
     assert "--chmod" not in (TEMPLATE / "Dockerfile").read_text()
     for name in ("hostbox-init", "hostbox-job"):
         assert os.access(TEMPLATE / name, os.X_OK)
+
+
+@pytest.mark.parametrize("ending", [signal.SIGHUP, signal.SIGTERM])
+def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, ending):
+    tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
+    tarball.write_bytes(b"release")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
+    (tmp_path / "bin").mkdir()
+    stub = STUB_TAR.replace('echo "$@" >"%s"', 'echo "$0" >"%s"; exec sleep 30')
+    (tmp_path / "bin/tar").write_text(stub % (tmp_path / "running"))
+    (tmp_path / "bin/tar").chmod(0o755)
+    given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
+             "platform": "Linux"}  # fmt: skip
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    script = ["sh", "-c", without_the_preflight(**given)]
+    run = subprocess.Popen(script, env=env, start_new_session=True)
+    running = tmp_path / "running"
+    while not (running.exists() and running.read_text().strip()):
+        time.sleep(0.05)
+    work = Path(running.read_text().strip()).parents[2]
+    assert (work / "uv").is_file()
+    os.killpg(run.pid, ending)
+    run.wait(timeout=10)
+    assert not work.exists()

@@ -47,7 +47,7 @@ def test_the_flag_sets_them_with_their_cost_and_every_later_run_keeps_them(
     said = heard(box, release, BUSY, Options(dirty_limits=True))
     assert "vm.dirty_bytes from 20 percent of available memory to 64 MiB" in said
     assert "vm.dirty_background_bytes from 10 percent of available memory to 16" in said
-    assert "19 percent fewer transactions" in said and "--no-dirty-limits" in said
+    assert "14 to 33 percent fewer transactions" in said and "--no-dirty-limits" in said
     sysctl, config = files(machine)
     assert sysctl.endswith(LIMITS) and "dirty_limits" not in config["pool"]
     host.install(box, release, AFTER)

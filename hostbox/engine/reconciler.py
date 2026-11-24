@@ -30,6 +30,7 @@ TICK_SECONDS = 15
 FIRST_LOOK_RETRY_SECONDS = 1
 FIRST_LOOK_WAIT_SECONDS = 25
 MEASURE_EVERY = timedelta(minutes=5)
+MOVE_AGAIN = timedelta(hours=1)  # after a move into the pool failed
 HOLDS_NO_SLOT = t.RESTING_STATES - {S.RUNNING}
 HAS_A_DISK = (S.RUNNING, S.STOPPED, S.SUSPENDED)
 HAD_A_GUEST = (S.RUNNING, S.STOPPING, S.SUSPENDING)
@@ -91,12 +92,20 @@ class _Tick(NamedTuple):
             "snapshots": sorted({s.snapshot_id for s in self.listed.snapshots} - rows),
         }
 
+    def held_by(self, orphans: dict, use: dict[str, int]) -> dict[str, int]:
+        """A snapshot's bytes from the listing, a disk's as last measured."""
+        sizes = {s.snapshot_id: s.size_bytes for s in self.listed.snapshots}
+        held = {id: use.get(id, 0) for id in orphans["disks"]}
+        return held | {id: sizes[id] for id in orphans["snapshots"]}
+
     def gone(self) -> set[t.SnapshotId]:
-        """Ready at both reads and not listed between them: removed outside hostbox."""
+        """Ready at both reads and not listed whole between them: removed outside
+        hostbox. A removal cut short leaves a seal, listed as an orphan or a row in
+        deleting, which the sweep retries; neither is ready, so neither is gone."""
         was, now = self.before.snapshots, self.after.snapshots
         ready = t.SnapshotState.READY
         kept = {id for id, state in was.items() if state is now.get(id) is ready}
-        return kept - {s.snapshot_id for s in self.listed.snapshots}
+        return kept - {s.snapshot_id for s in self.listed.snapshots if s.complete}
 
     def _holds_a_disk(self, id: t.MachineId) -> bool:
         return any(row.state is not S.DELETED for row in self.rows_of(id))
@@ -149,13 +158,16 @@ class Reconciler:
         self._sweeps: set[asyncio.Task[None]] = set()
         self.ticked_at: datetime | None = None
         self.violations: Counter[str] = Counter()
-        self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0}
+        self.orphans = {"disks": 0, "snapshots": 0, "foreign": 0, "bytes": 0}
         self.gone: set[t.SnapshotId] = set()
+        self.freed: set[t.SnapshotId] = set()  # gone, and the host holds none of it
         self.first_look = asyncio.Event()
         self.unlisted: str | None = None
         self._give_up, self._unrepaired = 0.0, False
         self._went: set[t.InstanceId] = set()
         self.reclaiming: dict[tuple[str, str], float] = {}
+        self.moving: asyncio.Task[None] | None = None
+        self.unmoved: dict[str, tuple[datetime, str]] = {}  # when to try again, why
 
     @property
     def disk_use_bytes(self) -> int:
@@ -218,6 +230,8 @@ class Reconciler:
             looked = self._now()
             seen = await self._look()
             self.gone = seen.gone()
+            held = {s.snapshot_id: s.size_bytes for s in seen.listed.snapshots}
+            self.freed = {id for id in self.gone if not held.get(id)}
             self.violations = seen.violations()
             destroyed = await self._destroy_orphans(seen)
             await self._drop_stray_slots(seen)
@@ -230,11 +244,13 @@ class Reconciler:
                 self.first_look.set()
             repairs += await self._drop_stray_images(seen)
             await self.sweep_snapshots()
+            self._move_soon(seen)
             await self._measure(seen, measure, looked)
             orphans = seen.orphans()
             await self._log_once(orphans, seen.listed.foreign)
             counts = {kind: len(names) for kind, names in orphans.items()}
-            self.orphans = counts | {"foreign": len(seen.listed.foreign)}
+            held = sum(seen.held_by(orphans, self.disk_use).values())
+            self.orphans = counts | {"foreign": len(seen.listed.foreign), "bytes": held}
             self.ticked_at = self._now()
             self._converger.metrics.reconcile.observe(monotonic() - began)
             foreign = [
@@ -269,6 +285,33 @@ class Reconciler:
             await self._store.write(lambda tx, id=id: tx.drop_snapshot(id))
             self.stuck.discard(id)
         self.stuck &= deleting
+
+    def _move_soon(self, seen: _Tick) -> None:
+        busy = self.moving and not self.moving.done()
+        if busy or not hasattr(self._runtime, "pool_snapshot"):
+            return
+        now, ready = self._now(), t.SnapshotState.READY
+        rows = {id for id, state in seen.after.snapshots.items() if state is ready}
+        whole = {s.snapshot_id for s in seen.listed.snapshots if s.complete}
+        due = {id for id in rows & whole if self.unmoved.get(id, (now,))[0] <= now}
+        if due:
+            self.moving = asyncio.create_task(self._move(due))
+
+    async def _move(self, due: set[str]) -> None:
+        try:
+            unpooled = await self._runtime.unpooled()
+        except base.RuntimeUnavailable as why:
+            return logging.warning("cannot list snapshots outside the pool: %s", why)
+        self.unmoved = {id: kept for id, kept in self.unmoved.items() if id in unpooled}
+        for id in sorted(due.intersection(unpooled)):
+            try:
+                await self._runtime.pool_snapshot(id)
+            except (base.DiskBusy, base.RuntimeUnavailable, OSError) as why:
+                self.unmoved[id] = (self._now() + MOVE_AGAIN, str(why))
+                said = "snapshot %s stays out of the pool, where a prune can take it"
+                logging.warning(f"{said}, and is tried in an hour: %s", id, why)
+            else:
+                self.unmoved.pop(id, None)
 
     async def _measure(self, seen: _Tick, asked: bool, looked: datetime) -> None:
         """Snapshot sizes are the tick's listing, so the measurement began then."""
@@ -339,26 +382,30 @@ class Reconciler:
     ) -> dict[str, object]:
         """The owner's act. A kind that is not named is listed and left."""
         async with self._ticking:
-            gone = await self._reclaim(templates) if templates else []
+            gone, kept = await self._reclaim(templates) if templates else ([], [])
             orphans = (await self._look()).orphans()
             removed = {
                 "disks": await self._sweep(
-                    orphans["disks"] if disks else [], self._runtime.remove_disk
+                    orphans["disks"] if disks else [], self._runtime.remove_disk, kept
                 ),
                 "snapshots": await self._sweep(
                     orphans["snapshots"] if snapshots else [],
                     self._runtime.remove_snapshot,
+                    kept,
                 ),
             }
             if any(removed.values()):
                 at = self._now()
                 await self._store.write(lambda tx: tx.append_event(at, "gc", removed))
-            left = (await self._look()).orphans()
+            left = (seen := await self._look()).orphans()
             for id in {*chain(*orphans.values())} - {*chain(*left.values())}:
                 self._forget(id)
+            held = seen.held_by(left, self.disk_use)
             unnamed = [f"{x.id}@{x.version}" for x in await self._unnamed(True)]
             removed["templates"], left["templates"] = gone, unnamed
-            return {"removed": removed, "orphans": left}
+            return {
+                "removed": removed, "orphans": left, "orphanBytes": held, "kept": kept
+            }
 
     async def _unnamed(
         self, ids: bool | list[str], removing: bool = False
@@ -374,7 +421,7 @@ class Reconciler:
             named |= {(x.template_id, x.template_version) for x in tx.snapshots()}
             found = [
                 x for x in listed
-                if x.id != "base" and newest[x.id] is not x
+                if x.id != "base" and newest[x.id] is not x and not x.before_install
                 and (x.id, x.version) not in named and (ids is True or x.id in ids)
             ]  # fmt: skip
             if removing:
@@ -386,14 +433,19 @@ class Reconciler:
         with self._store.read() as tx:
             return unnamed(tx)
 
-    async def _reclaim(self, ids: bool | list[str]) -> list[dict[str, object]]:
-        found, removed = await self._unnamed(ids, removing=True), []
+    async def _reclaim(self, ids: bool | list[str]) -> tuple[list, list]:
+        found, removed, kept = await self._unnamed(ids, removing=True), [], []
         try:
             for x in found:
-                with suppress(base.Unsupported, base.RuntimeUnavailable):
+                try:
                     size = await self._runtime.remove_template(x.id, x.digest)
-                    removed.append({"id": x.id, "version": x.version, "bytes": size})
-                    self._forget(f"{x.id}@{x.version}")
+                except base.Unsupported:
+                    continue
+                except base.RuntimeUnavailable as why:
+                    kept.append({"id": x.id, "version": x.version, "reason": str(why)})
+                    continue
+                removed.append({"id": x.id, "version": x.version, "bytes": size})
+                self._forget(f"{x.id}@{x.version}")
         finally:
             for x in found:
                 self.reclaiming[x.id, x.version] = monotonic()
@@ -401,19 +453,23 @@ class Reconciler:
             at = self._now()
             gone = {"templates": removed}
             await self._store.write(lambda tx: tx.append_event(at, "gc", gone))
-        return removed
+        return removed, kept
 
     async def _sweep(
-        self, ids: list[str], remove: Callable[[str], Awaitable[None]]
+        self, ids: list[str], remove: Callable[[str], Awaitable[None]], kept: list
     ) -> list[str]:
         removed = []
         if ids:
             await self._store.flush()  # No row a power loss brings back names them.
         for id in ids:
-            with suppress(base.DiskBusy, base.RuntimeUnavailable):
+            try:
                 await remove(id)
-                self._forget(id)
-                removed.append(id)
+            except (base.DiskBusy, base.RuntimeUnavailable) as why:
+                said = str(why) if isinstance(why, base.RuntimeUnavailable) else ""
+                kept.append({"id": id, "reason": said or "it is in use"})
+                continue
+            self._forget(id)
+            removed.append(id)
         return removed
 
     async def _log_once(

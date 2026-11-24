@@ -183,9 +183,11 @@ def test_set_body_can_clear_a_delete_deadline():
     assert settings(args) == {"deleteAfterSeconds": 0, "priority": "batch"}
 
 
-def test_template_and_snapshot_are_one_or_the_other(capsys):
+def test_a_create_from_a_snapshot_may_name_another_template():
+    args = build().parse_args(["create", "--template", "a", "--snapshot", "b"])
+    assert create_body(args) == {"templateId": "a", "snapshotId": "b"}
     with pytest.raises(SystemExit) as caught:
-        build().parse_args(["create", "--template", "a", "--snapshot", "b"])
+        build().parse_args(["run", "--template", "a", "--snapshot", "b", "--", "x"])
     assert caught.value.code == 2
 
 

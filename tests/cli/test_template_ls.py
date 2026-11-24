@@ -12,6 +12,8 @@ LISTING = {"templates": [
      "machines": 0, "snapshots": 0},
     {"id": "own", "version": "cccccccccccc", "minMemMiB": 512, "bytes": None,
      "machines": 1, "snapshots": 0},
+    {"id": "dev", "version": "dddddddddddd", "minMemMiB": 1024, "bytes": 2254857830,
+     "machines": 0, "snapshots": 0, "beforeInstall": True},
 ]}  # fmt: skip
 
 
@@ -36,6 +38,7 @@ def test_each_version_has_its_size_memory_and_users(monkeypatch, capsys):
         "base  aaaaaaaaaaaa  600 MiB  256 MiB min  used by 2 machines, 1 snapshot",
         "dev   bbbbbbbbbbbb  2.1 GiB  1024 MiB min  unused",
         "own   cccccccccccc  size unknown  512 MiB min  used by 1 machine, 0 snapshots",
+        "dev   dddddddddddd  2.1 GiB  1024 MiB min  unused  before this install",
     ]
 
 

@@ -115,3 +115,28 @@ def test_a_create_that_names_a_version_being_removed_is_refused(served):
     assert refused.status_code == 404, refused.text
     assert "dev@d1" in refused.json()["error"]["message"]
     assert client.get("/v1/machines").json()["machines"] == []
+
+
+EARLIER = [
+    *TEMPLATES[:3],
+    Template(id="dev", version="e1", digest="sha256:e1", desktop=False,
+             min_mem_mib=256, before_install=True),
+    *TEMPLATES[3:],
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("served", [EARLIER], indirect=True)
+def test_a_version_from_before_the_install_is_listed_marked_and_never_offered(served):
+    client, runtime = served
+    marked = {
+        x["version"]: x["beforeInstall"]
+        for x in client.get("/v1/templates").json()["templates"]
+    }  # fmt: skip
+    assert marked["e1"] is True and marked["d1"] is False
+    assert "dev@e1" not in client.post("/v1/admin/gc", json={}).json()["orphans"][
+        "templates"
+    ]
+    got = client.post("/v1/admin/gc", json={"templates": True}).json()
+    assert "e1" not in [x["version"] for x in got["removed"]["templates"]]
+    assert ("dev", "e1") in listed(runtime)
+    made(client, "dev@e1", "stopped", "a")  # still usable by its version

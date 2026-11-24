@@ -1,11 +1,24 @@
 import asyncio
 import os
 import shutil
+from contextlib import suppress
 from pathlib import Path
 
 from hostbox.runtime.base import RuntimeUnavailable
 
 INODES_PER_GIB = 65_536
+SETTLED_SECONDS = 15  # a reconciler tick
+
+
+def used(folder: Path) -> tuple[int, float]:
+    """The bytes a folder holds, links not followed, and its newest mtime within."""
+    total, newest = 0, folder.lstat().st_mtime
+    for top, folders, files in os.walk(folder):
+        for name in (*folders, *files):
+            with suppress(FileNotFoundError):
+                seen = os.lstat(os.path.join(top, name))
+                total, newest = total + seen.st_blocks * 512, max(newest, seen.st_mtime)
+    return total, newest
 
 
 def whole_disk(block: Path) -> str:
@@ -24,6 +37,17 @@ class DiskPool:
         folder = self.root / "snapshots" / snapshot_id
         folder.mkdir(parents=True, exist_ok=True)
         return {"type": "none", "o": "bind", "device": str(folder)}
+
+    def holds(self, snapshot_id: str) -> bool:
+        return (self.root / "snapshots" / snapshot_id).is_dir()
+
+    def folders(self, kind: str) -> set[str]:
+        with suppress(FileNotFoundError), os.scandir(self.root / kind) as found:
+            return {e.name for e in found if e.is_dir(follow_symlinks=False)}
+        return set()
+
+    def free(self) -> int:
+        return shutil.disk_usage(self.root).free
 
     def device(self) -> str:
         found = os.stat(self.root).st_dev

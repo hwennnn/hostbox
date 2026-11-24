@@ -279,13 +279,36 @@ def test_a_disk_smaller_than_the_snapshot_is_refused(client):
     assert "small" not in names
 
 
-def test_a_snapshot_whose_copy_is_gone_says_so_until_it_is_listed_again(client):
+def take_copy(runtime, saved, how):
+    """Another tool removed the copy and the seal, or the copy alone."""
+    if how == "copy":
+        runtime._host.hollow[saved] = 0
+        return lambda: runtime._host.hollow.pop(saved)
+    copy = runtime._host.snapshots.pop(saved)
+    return lambda: runtime._host.snapshots.setdefault(saved, copy)
+
+
+@pytest.mark.parametrize("how", ["copy", "both"])
+def test_a_snapshot_whose_copy_is_gone_says_so_until_it_is_listed_again(client, how):
     saved = save(client, stopped_with_a_file(client))
-    copies = client.app.state.runtime._host.snapshots
-    copy = copies.pop(saved)  # another tool removed it
+    put_back = take_copy(client.app.state.runtime, saved, how)
     assert client.post("/v1/admin/reap").status_code == 200
     assert client.get(f"/v1/snapshots/{saved}").json()["state"] == "missing"
     assert client.get("/v1/snapshots").json()["snapshots"][0]["state"] == "missing"
-    copies[saved] = copy
+    put_back()
     assert client.post("/v1/admin/reap").status_code == 200
     assert client.get(f"/v1/snapshots/{saved}").json()["state"] == "ready"
+
+
+def test_a_listing_that_fails_keeps_what_the_last_tick_found(client):
+    runtime = client.app.state.runtime
+    saved = save(client, stopped_with_a_file(client))
+    put_back = take_copy(runtime, saved, "copy")
+    steps = ((lambda: None, "ready", "missing"), (put_back, "missing", "ready"))
+    for change, kept, found in steps:
+        change()
+        runtime.faults.fail_next.add("list_snapshots")
+        assert client.post("/v1/admin/reap").status_code == 503
+        assert client.get(f"/v1/snapshots/{saved}").json()["state"] == kept
+        assert client.post("/v1/admin/reap").status_code == 200
+        assert client.get(f"/v1/snapshots/{saved}").json()["state"] == found

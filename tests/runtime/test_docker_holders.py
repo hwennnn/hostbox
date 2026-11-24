@@ -113,3 +113,37 @@ def test_a_holder_name_another_container_has_is_said_and_not_tried_by_id(caplog)
         f"cannot hold hostbox-hold-base-{NEW}: 409 "
         f"{{'message': 'the name /hostbox-hold-base-{NEW} is already in use'}}"
     ]
+
+
+def test_a_version_from_before_the_install_is_held_only_while_this_install_names_it():
+    old, new = image("dev", OLD, OLD), image("dev", NEW, "latest", NEW)
+    named: set[tuple[str, str]] = set()
+    engine = Engine(old, new)
+    runtime = DockerRuntime(
+        "ours", Mock(request=engine.request), holding=lambda template_id: True,
+        before=frozenset({old["Id"]}), named=lambda: named,
+    )  # fmt: skip
+    listed = asyncio.run(runtime.list_templates())
+    assert [(t.version, t.before_install) for t in listed] == [
+        (OLD, True), (NEW, False)
+    ]  # fmt: skip
+    asyncio.run(runtime.hold_templates())
+    assert set(engine.containers) == {f"hostbox-hold-dev-{NEW}"}
+    named.add(("dev", OLD))  # a machine of this install made from it
+    asyncio.run(runtime.hold_templates())
+    assert set(engine.containers) == {f"hostbox-hold-dev-{v}" for v in (OLD, NEW)}
+    named.clear()
+    real = engine.request
+
+    async def late(method, path, body=None, **kw):
+        if method == "GET" and path.startswith("/containers/json"):
+            named.add(("dev", OLD))  # a create commits while the pass lists holders
+        return await real(method, path, body, **kw)
+
+    runtime.engine = Mock(request=late)
+    asyncio.run(runtime.hold_templates())
+    assert f"hostbox-hold-dev-{OLD}" in engine.containers
+    runtime.engine = Mock(request=real)
+    named.clear()
+    asyncio.run(runtime.hold_templates())
+    assert set(engine.containers) == {f"hostbox-hold-dev-{NEW}"}

@@ -171,6 +171,30 @@ def test_with_disk_limits_a_snapshot_holds_its_disk_size(limited):
     assert sized(limited, 3, "e").status_code == 202
 
 
+@pytest.mark.parametrize("how", ["copy", "folder", "both"])
+def test_a_missing_snapshot_holds_the_budget_while_the_host_holds_its_bytes(
+    limited, how
+):
+    made = sized(limited, 3, "a").json()
+    poll(limited, made["id"], lambda op: op["state"] == "succeeded")
+    machine = made["machineId"]
+    saved = limited.post(
+        f"/v1/machines/{machine}/snapshots", json={"name": "s"}, headers=key("b")
+    )
+    poll(limited, saved.json()["id"], lambda op: op["state"] == "succeeded")
+    assert sized(limited, 3, "c").status_code == 429
+    runtime, id = limited.app.state.runtime, saved.json()["snapshotId"]
+    if how == "both":
+        del runtime._host.snapshots[id]
+    else:  # the copy's record is gone and its folder holds the bytes, or not
+        runtime._host.hollow[id] = 7 if how == "copy" else 0
+    measure(limited)
+    assert limited.get(f"/v1/snapshots/{id}").json()["state"] == "missing"
+    use = limited.app.state.reconciler.snapshot_use
+    assert use.get(id) == (7 if how == "copy" else None if how == "both" else 0)
+    assert sized(limited, 3, "d").status_code == (429 if how == "copy" else 202)
+
+
 def test_the_pool_says_when_the_disk_was_measured_and_a_reap_measures_now(served):
     client, runtime = served
     client.app.state.reconciler.measured_at = None

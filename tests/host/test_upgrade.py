@@ -988,3 +988,25 @@ def test_an_overlap_stops_every_run_before_it_changes_anything(
         step(box, newer, taken)
     assert tree(machine.root) == before
     assert machine.changing() == []
+
+
+@pytest.mark.parametrize("command", ["upgrade", "rollback", "purge"])
+def test_only_this_installs_holders_and_the_versions_go_before_images_change(
+    box, machine, installed, newer, command
+):
+    """Another install on the engine keeps its disks' and snapshots' holders: with
+    none, its stopped machines' disks are plain unused volumes a prune deletes."""
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
+    if command == "rollback":
+        host.upgrade(box, newer, FACTS)
+    mine = {"hostbox-keep-disk-m_1", "hostbox-keep-snapshot-sn_1-moving"}
+    theirs = {"hostbox-keep-disk-m_2", "hostbox-keep-snapshot-sn_2"}
+    machine.containers |= mine | theirs | {"hostbox-hold-base-aaaaaaaaaaaa"}
+    machine.owners |= dict.fromkeys(mine, ours) | dict.fromkeys(theirs, "another")
+    if command == "upgrade":
+        host.upgrade(box, newer, FACTS)
+    elif command == "rollback":
+        host.rollback(box)
+    else:
+        host.uninstall(box, lambda: None, "host", True, "host")
+    assert machine.containers == theirs

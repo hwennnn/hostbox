@@ -203,11 +203,11 @@ def test_exported_base_boots_and_answers_an_exec(tmp_path):
 def test_the_export_tools_are_not_listed_as_a_template(monkeypatch):
     calls = []
 
-    def docker(argv, **_):
+    def docker(*argv, text=True, step=None):
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, "sha256:tools\n")
 
-    monkeypatch.setattr("hostbox.cli.template.subprocess.run", docker)
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
     assert template.tools() == "sha256:tools"
     words = [word for argv in calls for word in argv]
     assert "hostbox-template-export" not in words

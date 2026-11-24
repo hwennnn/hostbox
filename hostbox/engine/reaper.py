@@ -101,8 +101,8 @@ class Reaper:
         await self._store.write(purge)
 
     async def trim(self) -> int:
-        """Retention of `events` and `operations`, a batch a commit, so no commit
-        holds the loop long."""
+        """Retention of `events`, `operations`, and `tokens`, a batch a commit, so
+        no commit holds the loop long."""
         gone = 0
         for _ in range(TRIM_BATCHES):
             trim = partial(Transaction.trim_events, now=self._now())
@@ -117,6 +117,14 @@ class Reaper:
             went, self._operations_after = await self._store.write(trim)
             gone += went
             if not self._operations_after:
+                break
+            await asyncio.sleep(0)
+        for _ in range(TRIM_BATCHES):
+            went = await self._store.write(
+                partial(Transaction.trim_tokens, now=self._now())
+            )
+            gone += went
+            if not went:
                 break
             await asyncio.sleep(0)
         return gone

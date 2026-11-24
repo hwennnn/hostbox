@@ -15,7 +15,8 @@ TOOL_SETS = {
 }  # fmt: skip
 ARGUMENTS = {name for tool in TOOLS for name in tool.properties}
 MESSAGES = (
-    "said", "no snapshot x", "no operation x", "no job x", "no file x", "no secret x",
+    "said", "snapshot x is missing", "no snapshot x", "no operation x", "no job x",
+    "no file x", "no secret x",
     "template t is not on this host; run hostbox template install t",
 )  # fmt: skip
 
@@ -64,6 +65,13 @@ def test_not_found_names_the_list_tool_for_the_kind_in_the_message():
     template = "template dev is not on this host; run hostbox template build dev"
     step = next_step("create_machine", made_here("not_found", template, False), every)
     assert "hostbox command in the message" in step and "person" in step
+
+
+def test_a_snapshot_that_cannot_be_used_says_to_delete_a_missing_one():
+    said = made_here("operation_conflict", "snapshot s is missing: delete it", False)
+    step = next_step("create_machine", said, offered(admin=True))
+    assert "delete_snapshot" in step and "get_machine" not in step
+    assert "list_snapshots" in next_step("create_machine", said, for_scope("own", None))
 
 
 @pytest.mark.parametrize("name", TOOL_SETS)

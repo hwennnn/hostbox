@@ -209,6 +209,7 @@ def second_schema(path, machines=(), keys=()):
             for key in keys:
                 Transaction(db).remember(replace(idempotency(key), response=key))
         db.execute("ALTER TABLE machines DROP COLUMN start_on_boot")
+        db.execute("DROP INDEX tokens_made_by")
         db.execute("ALTER TABLE tokens DROP COLUMN made_by")
         db.execute("ALTER TABLE meta DROP COLUMN runtime")
         db.execute("ALTER TABLE operations DROP COLUMN steps")

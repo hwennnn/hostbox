@@ -485,7 +485,8 @@ TOOLS = (
         "list_machines",
         "List the machines on this host, by labels or state. Use get_machine when you "
         "know the name. Returns machines and nextCursor; pass nextCursor back as "
-        "cursor until it is null. It only reads.",
+        "cursor until it is null. A machine whose template.newerVersion is set runs "
+        "an older version of its template. It only reads.",
         list_machines,
         {
             "metadata": arg("object", "Only machines with all these labels."),
@@ -1083,6 +1084,13 @@ UNSUPPORTED_BY_TOOL = {
         "Do not retry: call {stop_machine} instead and accept that the processes end.",
     ),
 }
+UNUSABLE = (
+    "That snapshot cannot be used: call {list_snapshots}, call {delete_snapshot} on "
+    "it if it is missing, and call {tool} with another snapshotId or none.",
+    "That snapshot cannot be used: call {list_snapshots}, and call {tool} with "
+    "another snapshotId or none.",
+    "That snapshot cannot be used: call {tool} with another snapshotId or none.",
+)
 LISTS = (
     ("no job", "list_jobs"), ("no snapshot", "list_snapshots"),
     ("no operation", "list_operations"), ("no file", "list_files"),
@@ -1124,6 +1132,10 @@ def next_step(tool: str, error: dict, tools: Collection[str]) -> str:
         steps = not_found(error["message"])
     elif code == "host_unavailable" and UP in error["message"]:
         steps = TELL.format(said="hostbox up starts the host")
+    elif code == "operation_conflict" and not error["retryable"] and error[
+        "message"
+    ].startswith("snapshot "):
+        steps = UNUSABLE
     elif code in BY_RETRYABLE:
         steps = BY_RETRYABLE[code][bool(error["retryable"])]
     elif code == "unsupported_on_runtime":

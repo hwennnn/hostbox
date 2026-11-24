@@ -2,7 +2,7 @@ import json
 import logging
 import secrets
 from collections import Counter
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from contextlib import suppress
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
@@ -190,8 +190,9 @@ async def act(
 async def refresh_templates(state) -> tuple[t.Template, ...]:
     at = monotonic()
     with suppress(RuntimeUnavailable):
-        state.templates = tuple(await state.runtime.list_templates())
-        state.templates_at = at
+        listed = tuple(await state.runtime.list_templates())
+        if at >= state.templates_at:  # a listing begun later has the say
+            state.templates, state.templates_at = listed, at
     return state.templates
 
 
@@ -277,7 +278,8 @@ def refuse_full_disk(state, tx, adding_gib: int) -> None:
     if not state.runtime.capabilities().disk_limit:
         return
     held = sum(m.disk_gib for m in tx.live_machines())
-    held += sum(s.disk_gib for s in tx.snapshots())
+    freed = state.reconciler.freed
+    held += sum(s.disk_gib for s in tx.snapshots() if s.id not in freed)
     if held * 2**30 + roots + adding_gib * 2**30 > budget * 2**30:
         them = f", template roots take {roots / 2**30:.1f} GiB{ROOTS}" * bool(roots)
         raise ApiError(Http.QUOTA_EXCEEDED, (
@@ -301,12 +303,18 @@ def saving(tx, snapshot: t.Snapshot) -> t.Operation | None:
     return None
 
 
-def source_of(tx, ref: str | None) -> t.Snapshot | None:
+def source_of(tx, ref: str | None, gone: Collection[str]) -> t.Snapshot | None:
     if ref is None:
         return None
     snapshot = find_snapshot(tx, ref)
     if snapshot.state is not t.SnapshotState.READY:
         raise busy(snapshot, saving(tx, snapshot))
+    if snapshot.id in gone:
+        raise ApiError(Http.OPERATION_CONFLICT, (
+            f"snapshot {snapshot.name} is missing: the host no longer has its copy, "
+            "as when another tool removed its volumes or its folder, and nothing can "
+            f"be made from it; delete it with hostbox snapshot rm {snapshot.name}"
+        ))  # fmt: skip
     return snapshot
 
 
@@ -387,7 +395,7 @@ async def create_machine(request: Request) -> Response:
 
     def read(tx, now: datetime) -> t.Machine:
         refuse_past_limit(tx)
-        source = source_of(tx, body.snapshotId)
+        source = source_of(tx, body.snapshotId, state.reconciler.gone)
         ref = template_ref(source, body)
         template = chosen(templates, ref, state.runtime.kind)
         gone = state.reconciler.reclaiming.get((template.id, template.version), -1)

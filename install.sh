@@ -73,6 +73,9 @@ esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# dash runs no EXIT trap when a signal ends it, as a dropped session's SIGHUP does.
+trap 'exit 129' HUP
+trap 'exit 143' TERM
 echo "$SHA256  $sums" | check
 digest=$(listed "$tarball")
 echo "$digest  $tarball" | check

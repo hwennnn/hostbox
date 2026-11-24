@@ -19,13 +19,16 @@
 #     finishes it, or a rollback returns to OLD. finish kills at stopped, starting and
 #     started in turn; rollback rolls back after stopped, which runs OLD's own rollback,
 #     with no --yes and nothing on stdin, then kills at starting and rolls back, so
-#     OLD must be a release that rolls back an upgrade killed before its backup.
-#   purge: removes hostbox with --purge.
+#     OLD must be a release that rolls back an upgrade killed before its backup, or
+#     one from before that, which must refuse it with "no backup at" and change nothing.
+#   purge: removes hostbox with --purge, and the engine and the dirty limits must be as
+#     build found them.
 # A check that fails prints FAIL and the step exits 1 after the rest have run.
 set -u
 
 old=${OLD:-../old}
 state=$old/../state
+before=$old/../engine.before
 runtime=${HOSTBOX_UPGRADE_RUNTIME:-firecracker}
 fails=0
 vms=1
@@ -53,6 +56,15 @@ rootfs_of() {
     # shellcheck disable=SC2046
     tar -xzOf $(tarball "$1") --wildcards '*/manifest.json' |
         python3 -c "import json,sys; print(json.load(sys.stdin)['vm']['rootfs']['sha256'])"
+}
+# What a purge must leave as it found it: the engine's objects and the dirty limits.
+images() { sudo docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | sort; }
+engine() {
+    images
+    sudo docker ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.Image}} {{.State}}' | sort
+    sudo docker volume ls -q | sort
+    sudo docker network ls --format '{{.ID}} {{.Name}}' | sort
+    sysctl vm.dirty_bytes vm.dirty_background_bytes vm.dirty_ratio vm.dirty_background_ratio
 }
 container() { sudo docker inspect -f '{{.Id}} {{.State.StartedAt}}' "hostbox-$(field "$1" "['id']")"; }
 build() {
@@ -197,6 +209,10 @@ checks() {
     after=$(substituted run)
     check "the proxy still substitutes run's secret" \
         "$([ "${after:-0}" -gt "${count:-0}" ] && echo ok || echo "count ${count:-none} to ${after:-none}")"
+    hb fork held --name forked >/dev/null 2>"$state/said"
+    check "a fork of the stopped held has its file" \
+        "$(out=$(in_guest forked 'cat /data/home/kept'); [ "$out" = kept ] && echo ok || echo "$(cat "$state/said") $out")"
+    deletes forked
     hb start held >/dev/null 2>"$state/said"
     check "held starts and has its file" \
         "$(out=$(in_guest held 'cat /data/home/kept'); [ "$out" = kept ] && echo ok || echo "$(cat "$state/said") $out")"
@@ -210,7 +226,7 @@ checks() {
     hb create --name copy --snapshot held-saved >/dev/null 2>"$state/said"
     check "a disk made from the snapshot has the file" \
         "$(out=$(in_guest copy 'cat /data/home/kept'); [ "$out" = kept ] && echo ok || echo "$(cat "$state/said")")"
-    hb create --name fresh >/dev/null 2>"$state/said"
+    hb create --name fresh --disk-gib 2 >/dev/null 2>"$state/said"
     out=$(in_guest fresh 'echo new')
     if [ "$runtime" = docker ]; then
         check "held's base $(base_of "$old") is still on the host" \
@@ -223,6 +239,29 @@ checks() {
         "$([ "$out" = new ] && [ "$removed" = yes ] && gone fresh && echo ok || echo "$(cat "$state/said") $out")"
     check "host status names $want" "$(hb host status | grep -q "$want" && echo ok ||
         hb host status | head -n 1)"
+    hb doctor >"$state/doctor" 2>&1
+    code=$?
+    grep '^warn\|^fail' "$state/doctor"
+    check "doctor exits 0" "$([ "$code" = 0 ] && echo ok || echo "exit $code")"
+    check "template ls names the new base" "$(hb template ls | grep -q "$(base_of .)" && echo ok || echo no)"
+    hb token create upgraded >"$state/token" 2>&1
+    token=$(grep -o 'hba_[A-Za-z0-9_-]*' "$state/token" | head -n 1)
+    url=http://127.0.0.1:8817/v1/machines
+    before=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $url)
+    hb token revoke upgraded >/dev/null 2>&1
+    after=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $url)
+    check "a token made after the upgrade works, and not once revoked" \
+        "$([ "$before $after" = "200 401" ] && echo ok || echo "$before then $after")"
+    if [ "$runtime" = docker ]; then
+        budget=$(sudo sed -n 's/^mem_budget_mib = //p' /etc/hostbox/config.toml)
+        max=$(systemctl show -p MemoryMax --value hostbox.slice)
+        # shellcheck disable=SC2017 # the installer rounds the MiB down, as here
+        check "the slice enforces MemoryMax 110 percent of the config's $budget MiB" \
+            "$([ "$max" = $((budget * 11 / 10 * 1048576)) ] && echo ok || echo "$max")"
+        cpus=$(systemctl show -p AllowedCPUs --value hostbox.slice)
+        check "the slice enforces the CPUs its unit names" "$(systemctl cat hostbox.slice |
+            grep -qx "AllowedCPUs=$cpus" && echo ok || echo "$cpus")"
+    fi
     deletes run held nap copy
     journal
 }
@@ -379,6 +418,18 @@ rolled_back() {
     deletes back
 }
 
+# OLD from before the record checks only for the backup, so it refuses a rollback after
+# a kill before it and changes nothing; the upgrade again, the kill at starting, goes on.
+refused() {
+    sudo hostbox host upgrade --rollback </dev/null >"$state/rollback.$1.log" 2>&1
+    done=$?
+    cat "$state/rollback.$1.log"
+    check "OLD, from before the record, refuses the rollback after $1 with no backup at" \
+        "$([ "$done" = 1 ] && grep -q 'no backup at' "$state/rollback.$1.log" && echo ok || echo "exit $done")"
+    check "and changes nothing" "$(hb host status 2>&1 | cmp -s - "$state/status.$1" &&
+        ! systemctl -q is-active hostboxd && echo ok || hb host status | head -n 3)"
+}
+
 killed() {
     field run "['id']" >"$state/run.id"
     date '+%Y-%m-%d %H:%M:%S' >"$state/since"
@@ -389,7 +440,11 @@ killed() {
         return
     fi
     killed_at stopped
-    rolled_back stopped
+    if grep -q '^    if not backup.exists():' "$old/hostbox/host/install.py"; then
+        refused stopped
+    else
+        rolled_back stopped
+    fi
     killed_at starting
     rolled_back starting --yes
     deletes run held nap
@@ -402,6 +457,7 @@ build)
     next=$(echo "$from" | awk -F. '{ $NF = $NF + 1 } 1' OFS=.)
     sed -i "0,/^version = \".*\"/s//version = \"$next\"/" pyproject.toml
     [ "$runtime" = firecracker ] || echo 'LABEL hostbox.upgrade=1' >>templates/base/Dockerfile
+    [ -e /var/lib/hostbox ] || { engine >"$before" && images >"$before.images"; }
     build "$old" && build .
     echo "built $from from $old and $next here"
     if [ "$runtime" = docker ]; then
@@ -409,8 +465,15 @@ build)
         echo "base $(base_of "$old") in $from, $(base_of .) in $next"
     fi
     # A release built before builds removed what they made leaves its base in this
-    # engine, where a real host has only what its tarball loads.
-    sudo docker image rm -f "$(base_of "$old")" >/dev/null 2>&1 || true
+    # engine, where a real host has only what its tarball loads. Only a tag the builds
+    # made goes: the engine's other images are the owner's, a release's base among them.
+    images | comm -13 "$before.images" - | while read -r tag id; do
+        case "$tag" in
+        *'<none>'*) sudo docker image rm "$id" ;;
+        *) sudo docker image rm "$tag" ;;
+        esac
+    done >/dev/null
+    engine | diff "$before" - || fail "the builds left the engine changed"
     ;;
 killed)
     install
@@ -443,7 +506,15 @@ purge)
         echo "nothing to purge" && exit 0
     fi
     id=$(cat "$state/install_id")
-    [ ! -e /opt/hostbox ] || sudo hostbox host uninstall --purge --confirm "$(hostname)"
+    if [ -e /opt/hostbox ]; then
+        sudo hostbox host uninstall --purge --confirm "$(hostname)" >"$state/purge.log" 2>&1
+        cat "$state/purge.log"
+    fi
+    touch "$state/purge.log"
+    # Where what the dirty limits replaced is unknown, as a release that recorded none
+    # leaves it, the purge names the command that puts back the kernel's, as an owner would.
+    put=$(tr -s ' \n' ' ' <"$state/purge.log" | sed -n 's/.*\(sudo sysctl -w [^ ]* [^ ]*\) puts back now.*/\1/p')
+    [ -z "$put" ] || { echo "as the purge says: $put" && $put >/dev/null; }
     for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox /run/hostbox \
         /{run,etc}/systemd/system.control/hostbox.slice.d/50-{MemoryMax,AllowedCPUs}.conf; do
         [ ! -e "$path" ] || fail "purge left $path"
@@ -451,9 +522,9 @@ purge)
     [ -z "$(pgrep -x 'firecracker|jailer' || true)" ] || fail "purge left a Firecracker process"
     sudo docker version >/dev/null 2>&1 || fail "the engine does not answer, so what the purge left is unknown"
     left=$(sudo docker ps -aq --filter "label=hostbox.install=$id"
-        sudo docker volume ls -q --filter "label=hostbox.install=$id"
-        for v in "$(base_of "$old")" "$(base_of .)"; do sudo docker image inspect "$v" >/dev/null 2>&1 && echo "$v"; done)
+        sudo docker volume ls -q --filter "label=hostbox.install=$id")
     [ -z "$left" ] || fail "purge left Docker objects: $left"
+    engine | diff "$before" - || fail "the engine or the dirty limits are not as build found them"
     rm -f "$state/ours"
     echo "purged"
     ;;

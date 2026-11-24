@@ -209,3 +209,26 @@ def test_a_removal_leaves_a_copy_still_running_alone(docker_runtimes):
         assert await once(runtime, "m-b", "cat /data/file") == b"kept"
 
     asyncio.run(asyncio.wait_for(run(), 60))
+
+
+FILLED = "chmod 711 . && mkdir d && echo hi > d/f && chown 1000 d/f && ln -s f d/l"
+FILLED += " && mkfifo p && head -c 32768 /dev/zero > z"  # and the root's mode
+CHANGES = "find . -mindepth 1 -delete", "chmod 600 d/f", "chown 0 d/f", "echo ho > d/f"
+
+
+def test_a_copy_is_compared_by_every_path_and_byte(docker_runtimes):
+    async def run():
+        runtime = docker_runtimes()
+        one, two = (f"hostbox-{runtime.install_id}-{n}" for n in (1, 2))
+        for name in (one, two):
+            await runtime._create_volume(name, Labels={})
+        await runtime._same(two, one)
+        await runtime._helper(one, one, (0, 0), f"cd /to && {FILLED}")
+        for change in (*CHANGES, "ln -sfn z d/l", "rm p", "mkdir e"):
+            await runtime._copy(one, two, (0, 0))
+            await runtime._same(one, two)
+            await runtime._helper(one, two, (0, 0), f"cd /to && {change}")
+            with pytest.raises(base.RuntimeUnavailable, match="differs"):
+                await runtime._same(one, two)
+
+    asyncio.run(asyncio.wait_for(run(), 120))

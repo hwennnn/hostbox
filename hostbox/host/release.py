@@ -9,16 +9,21 @@ from os.path import lexists
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
+from hostbox.host import builds
 from hostbox.host.box import Box, Failed, read
 from hostbox.host.own import (
+    DATABASE,
     DONE_MARK,
     FOUND,
+    INSTALL_ID,
+    LABELLED,
     LINK,
     MADE_MARK,
     NEW_LINK,
     OPT,
     TEMPLATES,
     claim,
+    database_id,
     foreign,
     remove,
     staged,
@@ -169,11 +174,20 @@ def point_link(box: Box, version: str) -> None:
 
 
 def unhold(box: Box) -> None:
-    """Removes every holder, by its label. hostboxd alone makes them, and the engine
+    """Removes this install's holders of disks and snapshots, and each version's
+    holder, which no install's label names. hostboxd alone makes them, and the engine
     refuses to remove an image a holder uses, so whatever changes images here, or
-    hands the engine to another release, calls this first."""
-    listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold")
-    if found := box.run((*listing, "--format", "{{.Names}}")).split():
+    hands the engine to another release, calls this first. Another install's stay:
+    without them its disks and snapshots are unused volumes that a prune deletes."""
+    path = box.at(DATABASE)
+    ids = read(box, INSTALL_ID).strip(), path.is_file() and database_id(path)
+    ours = set(filter(None, ids))
+    listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold", "--format",
+               '{{.Names}}\t{{.Label "hostbox.install"}}')  # fmt: skip
+    rows = (row.partition("\t") for row in box.run(listing).splitlines())
+    found = [name for name, _, owner in rows if owner in ours
+             or not owner and name.startswith("hostbox-hold-")]  # fmt: skip
+    if found:
         box.run(("docker", "rm", "--volumes", *found))
 
 
@@ -210,6 +224,23 @@ def kept_before(box: Box, template_id: str) -> tuple[dict[str, str], set[str]]:
     seen = found_before(box).get(template_id, {"tags": {}, "images": {}})
     held = {image for image, there in seen["images"].items() if there}
     return seen["tags"], held | set(seen["tags"].values())
+
+
+def note_engine(box: Box) -> None:
+    """Before this install's first load, the images with hostbox's label that the
+    engine holds, written once. One whose first load came first never has it."""
+    loaded = lexists(box.at(FOUND)) or any(box.at(TEMPLATES).glob("*/[!.]*"))
+    if loaded or lexists(box.at(LABELLED)):
+        return
+    rows = box.run(("docker", *builds.LISTED)).splitlines()
+    images = sorted({row.split()[0] for row in rows if row.strip()})
+    write(box, LABELLED, json.dumps({"images": images}))
+
+
+def labelled_before(box: Box) -> set[str] | None:
+    """What `note_engine` found, or None where no record says."""
+    record = json.loads(read(box, LABELLED) or "null")
+    return None if record is None else set(record["images"])
 
 
 def note_found(box: Box, template_id: str, version: str) -> None:
@@ -252,6 +283,7 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     # A load moves the tag `latest`, and a version with no tag left is not listed,
     # and on the containerd image store is gone, while a machine or snapshot names it.
     repo = f"hostbox-template-{template_id}"
+    note_engine(box)
     note_found(box, template_id, entry["version"])
     keep_tags(box, template_id)
     box.run(("docker", "load", "-i", str(source)))

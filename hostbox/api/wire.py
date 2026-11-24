@@ -306,6 +306,7 @@ def template(x: t.Template, machines: int, snapshots: int) -> dict[str, object]:
         "minMemMiB": x.min_mem_mib, "vcpus": x.vcpus,
         "egressHosts": list(x.egress_hosts),
         "built": True, "bytes": x.bytes, "machines": machines, "snapshots": snapshots,
+        "beforeInstall": x.before_install,
     }  # fmt: skip
 
 
@@ -335,6 +336,17 @@ def has_desktop(state, m: t.Machine) -> bool:
     )  # fmt: skip
 
 
+def newer_version(state, m: t.Machine) -> str | None:
+    """The version a create by id alone gets, when the machine runs an older one the
+    runtime lists. One from before this install is another's to keep, and one no
+    longer listed is gone rather than older, so neither is marked."""
+    versions = [x for x in state.templates if x.id == m.template_id]
+    mine = [x for x in versions if x.version == m.template_version]
+    if not mine or mine[0].before_install or versions[-1] in mine:
+        return None
+    return versions[-1].version
+
+
 def machine(state, tx, m: t.Machine) -> dict[str, object]:
     caps, active = state.runtime.capabilities(), tx.active_operation(m.id)
     error = m.last_error_code
@@ -344,7 +356,8 @@ def machine(state, tx, m: t.Machine) -> dict[str, object]:
         "id": m.id, "name": m.name, "state": m.state, "desiredState": m.desired_state,
         "revision": m.revision, "operationId": active and active.id,
         "template": {"id": m.template_id, "version": m.template_version,
-                     "digest": m.template_digest},
+                     "digest": m.template_digest,
+                     "newerVersion": newer_version(state, m)},
         "spec": {"vcpus": m.vcpus, "memMiB": m.mem_mib,
                  "persistentDiskGiB": m.disk_gib},
         "storage": {"mountPath": "/data", "persistent": True,

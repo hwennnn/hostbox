@@ -104,7 +104,7 @@ def listed(
             "Sets how much written data every program here may keep in memory "
             f"before it goes to disk: vm.dirty_bytes from {before(f, 0)} to 64 MiB, "
             f"and vm.dirty_background_bytes from {before(f, 1)} to 16 MiB. A database "
-            "measured under write load beside hostbox ran 14 to 19 percent fewer "
+            "measured under write load beside hostbox ran 14 to 33 percent fewer "
             "transactions with them, at 1.5 to 1.6 times the p99 latency; "
             "--no-dirty-limits leaves them as they are."
         )

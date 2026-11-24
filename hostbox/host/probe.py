@@ -26,6 +26,10 @@ LISTEN = "0A"
 DIRTY = ("bytes", "background_bytes", "ratio", "background_ratio")
 TABLE = ("nft", "list", "table", "inet", "hostbox")
 SCRATCH = ("unshare", "--net", "sh", "-c", f'nft -f "$0" && {" ".join(TABLE)}')
+LABELS = ("hostbox.install", "hostbox.helper", "hostbox.hold")
+CONTAINERS = ("docker", "ps", "--format", "\t".join(
+    ["{{.Names}}", *(f'{{{{.Label "{label}"}}}}' for label in LABELS)]
+))  # fmt: skip
 APPLE_VM = ("Apple Inc.", "Apple Virtualization Generic Platform")
 
 
@@ -132,7 +136,7 @@ def probe(
         port_holder=holder,
         install_id=install_id.strip(),
         metadata_reachable=_connects(metadata),
-        containers=tuple(run(("docker", "ps", "--format", "{{.Names}}")).split()),
+        containers=_others(run(CONTAINERS), install_id.strip()),
         memory_users=_memory_users(proc),
         docker_denied=_denied(root / "var/run/docker.sock"),
         quota_mount=limits_disks(_text(proc / "self/mountinfo")),
@@ -281,6 +285,18 @@ def _empty(folder: Path) -> bool:
         return not folder.exists() or not any(folder.iterdir())
     except OSError:
         return False
+
+
+def _others(listed: str, install_id: str) -> tuple[str, ...]:
+    """Not this install's machines, proxies, helpers, and holders: a version's holder
+    carries no install's label, and another install's machines are other work."""
+    found = []
+    for row in listed.splitlines():
+        name, mine, helper, hold = (row.split("\t") + ["", "", ""])[:4]
+        ours = install_id and install_id in (mine, helper)
+        if name and not (ours or (hold and not mine)):
+            found.append(name)
+    return tuple(found)
 
 
 def _denied(path: Path) -> bool:

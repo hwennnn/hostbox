@@ -311,11 +311,11 @@ def test_template_is_the_newest_unless_a_version_is_named(client):
         machine = finish(client, client.post("/v1/machines", json=body))
         return machine["template"], machine["spec"]["memMiB"]
 
-    newest = {"id": "base", "version": "2", "digest": "sha256:c"}
+    newest = {"id": "base", "version": "2", "digest": "sha256:c", "newerVersion": None}
     assert template_of({}) == (newest, 512)
-    older = {"id": "base", "version": "1", "digest": "sha256:b"}
+    older = {"id": "base", "version": "1", "digest": "sha256:b", "newerVersion": "2"}
     assert template_of({"templateId": "base@1"}) == (older, 512)
-    big = {"id": "big", "version": "1", "digest": "sha256:d"}
+    big = {"id": "big", "version": "1", "digest": "sha256:d", "newerVersion": None}
     assert template_of({"templateId": "big"}) == (big, 1024)
 
 
@@ -579,7 +579,7 @@ def test_templates_are_listed(client):
     assert listed[2] == {
         "id": "big", "version": "1", "digest": "sha256:d", "desktop": True,
         "minMemMiB": 1024, "vcpus": 1, "egressHosts": [], "built": True,
-        "bytes": None, "machines": 0, "snapshots": 0,
+        "bytes": None, "machines": 0, "snapshots": 0, "beforeInstall": False,
     }  # fmt: skip
     assert len(listed) == 3
 

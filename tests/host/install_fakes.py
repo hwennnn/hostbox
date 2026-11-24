@@ -39,6 +39,7 @@ class Machine:
         self.users, self.images, self.running = set(), set(), False
         self.state = ""  # what systemd says of hostboxd, when a test sets it
         self.groups, self.containers = set(), set()
+        self.owners = {}  # a container's `hostbox.install` label, where it has one
 
     def gid(self, group):
         self.groups.add(group)
@@ -75,7 +76,8 @@ class Machine:
         elif argv[:3] == ("docker", "rm", "--volumes"):
             self.containers -= set(argv[3:])
         elif said.startswith("docker ps -a --filter label=hostbox.hold "):
-            return "\n".join(sorted(self.containers))
+            rows = (f"{n}\t{self.owners.get(n, '')}\n" for n in sorted(self.containers))
+            return "".join(rows)
         elif argv[:2] == ("docker", "rmi") and any(
             name.endswith(f"-{argv[2]}") for name in self.containers
         ):

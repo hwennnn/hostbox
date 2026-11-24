@@ -158,10 +158,27 @@ def test_isolation_skips_a_row_that_reads_the_hosts_processes_without_root(monke
 
 def test_doctor_warns_when_hostboxd_had_to_put_back_holders(monkeypatch, capsys):
     for answer, warned in (({"holdersPutBack": 3}, True), ({}, False), (None, False)):
-        monkeypatch.setattr(doctor, "pool_answer", lambda box, answer=answer: answer)
+        pool = {"/v1/pool": answer}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=pool: a.get(path))
         doctor.run(None, Namespace(isolation=False, json=False))
         said = capsys.readouterr().out
         assert ("put back 3" in said and "label!=hostbox.hold" in said) is warned
+
+
+def test_doctor_counts_missing_snapshots_and_says_to_delete_them(monkeypatch, capsys):
+    listed = [{"name": n, "state": s} for n, s in (("a", "missing"), ("b", "ready"))]
+    for snapshots, said_it in ((listed, "1 snapshot is missing"), (listed * 2, "2")):
+        answers = {"/v1/snapshots": {"snapshots": snapshots}}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        row = next(f for f in found if f["check"] == "Snapshots")
+        assert row["verdict"] == "warn" and said_it in row["said"]
+        assert "hostbox snapshot rm a" in row["said"] and "rm b" not in row["said"]
+    monkeypatch.setattr(doctor, "answer", lambda box, path: None)
+    doctor.run(None, Namespace(isolation=False, json=True))
+    found = json.loads(capsys.readouterr().out)["findings"]
+    assert all(f["check"] != "Snapshots" for f in found)
 
 
 class NetworkedLab(ScriptedLab):
@@ -205,3 +222,18 @@ def test_a_held_row_8_says_what_it_tested_and_that_harm_is_shown_elsewhere():
     row = contained(client(), {"io": held}, ScriptedLab)["rows"][0]
     assert (row["verdict"], row["said"]) == ("held", unchecked)
     assert "not slowed" in unchecked and "the suite's control, not here" in unchecked
+
+
+def test_doctor_counts_orphans_and_the_bytes_they_hold(monkeypatch, capsys):
+    orphans = {"disks": 1, "snapshots": 4, "foreign": 0, "bytes": 2**30}
+    said = "1 orphan disk and 4 orphan snapshots that nothing of this install names "
+    none = orphans | {"disks": 0, "snapshots": 0}
+    for found, warns in ((orphans, True), (none, False), (None, False)):
+        answers = {"/v1/pool": found and {"orphans": found}}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        rows = [f for f in found if f["check"] == "Orphans"]
+        warned = [f["said"] for f in rows if f["verdict"] == "warn"]
+        assert len(rows) == len(warned) == warns
+        assert all(w.startswith(said + "hold 1.0 GiB") and "gc" in w for w in warned)

@@ -189,6 +189,7 @@ class DiskInfo:
 class SnapshotInfo:
     snapshot_id: str
     size_bytes: int
+    complete: bool = True
 
 
 @dataclass(frozen=True)

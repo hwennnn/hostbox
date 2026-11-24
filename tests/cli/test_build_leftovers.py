@@ -21,7 +21,7 @@ class Killed(BaseException):
 def killing(docker, at, data):  # from the record on: calls before it only read
     seen = []
 
-    def call(*argv, text=True):
+    def call(*argv, text=True, step=None):
         seen.extend([argv] * any(data.glob("builds/*.json")))
         if len(seen) > at:
             raise Killed
@@ -81,7 +81,8 @@ def test_a_build_that_still_runs_is_left_alone(dockerfile, monkeypatch, tmp_path
         fcntl.flock(held, fcntl.LOCK_EX)  # as the running build holds it
         assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 0
     assert record.exists() and tag in docker.tags
-    assert "--force-rm" in docker.calls[0]  # no intermediate container is left
+    built = [argv[:2] for argv in docker.calls]
+    assert ("build", "--force-rm") in built  # no intermediate container is left
 
 
 def test_an_installs_build_records_the_tags_it_gives(release, tmp_path, capsys):  # noqa: F811

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from hostbox.cli import acting
 from hostbox.cli.terminal import inert, legible
-from hostbox.client.client import Client
+from hostbox.client.client import Client, HostboxError
 
 
 def show(args, value: object, text: str) -> None:
@@ -61,6 +61,20 @@ def template(machine: dict) -> str:
     return f"{machine['template']['id']}@{machine['template']['version']}"
 
 
+OLDER = (
+    "(older): a newer version of its template is on this host, and the machine "
+    "keeps the one it was made from; hostbox doctor says how to move one."
+)
+
+
+def marked(machine: dict) -> str:
+    return template(machine) + (" (older)" if older(machine) else "")
+
+
+def older(machine: dict) -> bool:
+    return bool(machine["template"].get("newerVersion"))
+
+
 ALL = "lists every machine"
 
 
@@ -78,11 +92,13 @@ def ls(client: Client, args) -> None:
     machines = client.machines(args.state, args.meta or (), last)
     rows = [("NAME", "STATE", "TEMPLATE", "VCPUS", "MEM MIB", "DISK GIB", "ID")]
     rows += [
-        (m["name"], m["state"], template(m), str(m["spec"]["vcpus"]),
+        (m["name"], m["state"], marked(m), str(m["spec"]["vcpus"]),
          str(m["spec"]["memMiB"]), str(m["spec"]["persistentDiskGiB"]), m["id"])
         for m in machines
     ]  # fmt: skip
     text = table(rows) if machines else "No machines. Run hostbox create to make one."
+    if any(older(m) for m in machines):
+        text += "\n\n" + legible(OLDER)
     # An own token sees only what it made, and the host says so on the list.
     said, owner = "", client.sent == "owner" or (client.token or "").startswith("hbo_")
     if last.get("scope") == "own":
@@ -234,9 +250,11 @@ def reap(client: Client, args) -> None:
     show(args, answer, "\n".join(map(inert, lines)) or "Nothing to reap.")
 
 
-def orphan_lines(orphans: dict) -> list[str]:
+def orphan_lines(orphans: dict, held: dict[str, int] | None = None) -> list[str]:
+    from hostbox.cli.template import size  # it imports this module
     return [
         f"orphan {kind.removesuffix('s')} {name}"
+        + (f" ({size(held[name])})" if held and name in held else "")
         for kind, names in orphans.items() for name in names
     ]  # fmt: skip
 
@@ -250,7 +268,10 @@ def gc(client: Client, args) -> None:
         f"removed {kind.removesuffix('s')} {name}"
         for kind in ("disks", "snapshots") for name in removed[kind]
     ] + freed(removed["templates"])  # fmt: skip
-    left = orphan_lines(answer["orphans"])
+    gone += staying(client, answer, None) if kinds[2] else []
+    orphans = [x for x in answer["kept"] if "version" not in x]
+    gone += [f"kept {x['id']}: {x['reason']}" for x in orphans]
+    left = orphan_lines(answer["orphans"], answer.get("orphanBytes"))
     hint = ["Nothing removed: name --disks, --snapshots, or --templates, and --yes."]
     lines = gone + left + (hint if left and not gone else [])
     show(args, answer, "\n".join(map(inert, lines)) or "No orphans.")
@@ -264,6 +285,34 @@ def freed(templates: list[dict]) -> list[str]:
     ]  # fmt: skip
     total = sum(x["bytes"] for x in templates) / 2**30
     return lines + [f"That gave back {total:.2f} GiB."] * bool(templates)
+
+
+def counted(n: int, what: str) -> str:
+    return f"{n} {what}{'s' * (n != 1)}"
+
+
+def staying(client: Client, answer: dict, ids: list[str] | None) -> list[str]:
+    """Each older version a removal left, and why: the runtime's reason, or what
+    names it, which the listing counts. Each id's newest is listed last."""
+    kept = [x for x in answer.get("kept", []) if "version" in x]
+    said = [f"Kept template {x['id']} {x['version']}: {x['reason']}." for x in kept]
+    try:  # what was removed is said all the same
+        listed = client.request("GET", "/v1/templates")["templates"]
+    except (HostboxError, OSError):
+        listed = []
+    newest = {x["id"]: x["version"] for x in listed}
+    for x in listed:
+        if (ids is not None and x["id"] not in ids) or newest[x["id"]] == x["version"]:
+            continue
+        if (x["id"], x["version"]) in {(k["id"], k["version"]) for k in kept}:
+            continue
+        why = f"used by {counted(x['machines'], 'machine')}, " + counted(
+            x["snapshots"], "snapshot"
+        )
+        if not x["machines"] + x["snapshots"]:
+            why = "only an upgrade removes a version of base" * (x["id"] == "base")
+        said += [f"Kept template {x['id']} {x['version']}: {why}."] * bool(why)
+    return said
 
 
 def drain(client: Client, args) -> None:

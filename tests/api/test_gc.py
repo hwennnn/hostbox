@@ -31,6 +31,8 @@ def test_gc_with_no_kind_named_only_lists(served):
     assert answer.json() == {
         "removed": {"disks": [], "snapshots": [], "templates": []},
         "orphans": {"disks": ["m_gone"], "snapshots": [], "templates": []},
+        "orphanBytes": {"m_gone": 0},
+        "kept": [],
     }
     assert len(asyncio.run(runtime.list_disks())) == 1
 

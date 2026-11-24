@@ -34,7 +34,7 @@ class FakeDocker:
     def __init__(self, contents):
         self.contents, self.tags, self.containers, self.calls = contents, {}, {}, []
 
-    def __call__(self, *argv, text=True):
+    def __call__(self, *argv, text=True, step=None):
         self.calls.append(argv)
         verb, rest = argv[0], argv[1:]
         out: str | bytes = ""
@@ -97,7 +97,7 @@ def test_an_owners_dockerfile_becomes_a_template(dockerfile, monkeypatch, capsys
     argv = ["template", "build", "shop", "--dockerfile", str(dockerfile)]
     assert main(argv) == 0
     digest = capsys.readouterr().out.strip()
-    build = docker.calls[0]
+    [build] = [argv for argv in docker.calls if argv[0] == "build"]
     assert build[-1] == str(dockerfile.parent)
     assert "hostbox.template=shop" in build and "--pull" not in build
     assert docker.tags == {
@@ -112,7 +112,7 @@ def test_the_version_is_the_id_the_engine_gives_the_image(dockerfile, monkeypatc
     of the image's config, which is not the image's id."""
     docker, config = FakeDocker(GOOD), "sha256:" + "c" * 64
 
-    def build_prints_the_config(*argv, text=True):
+    def build_prints_the_config(*argv, text=True, step=None):
         done = docker(*argv, text=text)
         if argv[0] == "build":
             done.stdout = f"{config}\n"
@@ -175,7 +175,7 @@ def test_two_builds_of_one_id_each_publish_only_what_they_checked(
     }
     turn = {name: threading.Event() for name in ("bad", "good", "done")}
 
-    def racing(*argv, text=True):
+    def racing(*argv, text=True, step=None):
         me, verb = threading.current_thread().name, argv[0]
         if verb == "build":  # bad builds, then good builds, then bad checks
             out = docker(*argv, text=text)
@@ -225,7 +225,7 @@ def test_the_export_tools_build_from_the_repo_with_no_local_base(monkeypatch):
     docker = FakeDocker({})
     monkeypatch.setattr("hostbox.cli.template.docker", docker)
     template.tools()
-    build = docker.calls[0]
+    [build] = [argv for argv in docker.calls if argv[0] == "build"]
     context, file = Path(build[-1]), Path(build[build.index("-f") + 1])
     source = file.read_text()
     assert "hostbox-template-base" not in source

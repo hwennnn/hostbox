@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -127,3 +128,152 @@ def now(docker: Callable[..., str], ref: str) -> str:
         return docker("image", "inspect", "--format", "{{.Id}}", ref).strip()
     except Failed:
         return ""
+
+
+def before(data: Path, key: str, listed: list[str]) -> set[str]:
+    """The images the engine held before this install's first build of `key`, which
+    are not this install's, kept so a rerun knows what a killed build made."""
+    with tagging(data):
+        record = durable.read_json(data / "images.json") or {}
+        if key not in (first := record.setdefault("before", {})):
+            first[key] = listed
+            durable.write(data / "images.json", json.dumps(record).encode())
+        return set(first[key])
+
+
+def made(data: Path, image: str) -> None:
+    """An image this install's build made, by id, recorded as it is made."""
+    with tagging(data):
+        record = durable.read_json(data / "images.json") or {}
+        if image not in (found := record.setdefault("images", [])):
+            found.append(image)
+            durable.write(data / "images.json", json.dumps(record).encode())
+
+
+COUNT = "{{len .RepoTags}}"
+
+
+def unmade(data: Path, docker: Callable[..., str]) -> list[str]:
+    """What builds made goes by id, without force, each child before its parent and
+    no parent with it, while no tag and no container holds it: what stays is named."""
+    record = durable.read_json(data / "images.json") or {}
+    left = record.get("images", [])
+    said: dict[str, str] = {}
+    while True:
+        kept = []
+        for image in left:
+            try:
+                tags = docker("image", "inspect", "--format", COUNT, image)
+                if tags.strip() != "0":
+                    said[image] = "it carries a tag."
+                else:
+                    docker("rmi", "--no-prune", image)
+                    continue
+            except Failed as why:
+                if "No such image" in str(why):
+                    continue
+                said[image] = str(why).split(" failed: ", 1)[-1]
+            kept.append(image)
+        if len(kept) == len(left):
+            break
+        left = kept
+    if (data / "images.json").exists():
+        record["images"] = left
+        durable.write(data / "images.json", json.dumps(record).encode())
+    return [f"Image {image} stays: {said[image]}" for image in left]
+
+
+def kept_since(
+    data: Path, docker: Callable[..., str], by: str, older: str
+) -> list[str]:
+    """After a rollback: the step images nothing holds go, and what builds of `by`
+    made and the engine keeps is named, since the older release may not read it."""
+    unmade(data, docker)
+    left = (durable.read_json(data / "images.json") or {}).get("images", [])
+    tags: dict[str, list[str]] = {image: [] for image in left}
+    for tag, seen in (durable.read_json(data / "built.json") or {}).items():
+        if now(docker, tag) == seen["gave"]:
+            tags.setdefault(seen["gave"], []).append(tag)
+    said = []
+    for image, names in tags.items():
+        repo = names[0].partition(":")[0] if names else ""
+        what = f"template {repo.removeprefix('hostbox-template-')}" if repo else "image"
+        said.append(
+            f"Built by {by}, and kept: {what} {image[7:19]}. The machines of {older} "
+            f"may use it, and a purge by {older} may leave it; once nothing uses it: "
+            f"docker rmi {' '.join(names or [image])}"
+        )
+    return said
+
+
+LISTED = ("image", "ls", "-a", "--no-trunc", "--filter", "label=hostbox.template",
+          "--format", "{{.ID}} {{.Repository}}:{{.Tag}}")  # fmt: skip
+
+
+BEFORE = "it was on the engine before this install"
+SINCE = "made since this install began, and no record says it made it"
+UNPLACED = "no record says whether it was on the engine before this install"
+CREATED = "docker image inspect -f '{{.Created}}' <id>"
+
+
+def labelled(
+    docker: Callable[..., str], named: set[str], before: set[str] | None
+) -> list[str]:
+    """Each image with hostbox's label a purge leaves, but those `named` already, with
+    why, and the one command that removes those made since the install that nothing
+    else holds, newest first. With no record of what was `before`, none is offered."""
+    tags: dict[str, list[str]] = {}
+    try:
+        for row in docker(*LISTED).splitlines():
+            image, _, tag = row.partition(" ")
+            if image and image not in named:
+                tags.setdefault(image, []).extend([tag] * (tag != "<none>:<none>"))
+    except Failed:
+        ask = "docker image ls -a --filter label=hostbox.template"
+        return [f"The engine did not answer, so which of hostbox's images stay: {ask}"]
+    try:
+        users = docker("ps", "-a", "--format", "{{.Names}} {{.Image}}").splitlines()
+    except Failed:
+        users = None
+    rows, removable = [], []
+    for image, names in tags.items():
+        theirs = [tag for tag in names if not tag.startswith("hostbox-template-")]
+        found = (row.partition(" ") for row in users or ())
+        using = [name for name, _, ref in found if ref and used(image, names, ref)]
+        if before is not None and image in before:
+            why = BEFORE
+        elif users is None and not theirs:
+            why = "whether a container uses it is unknown, as the engine did not say"
+        elif theirs or using:
+            why = f"it carries the tag {theirs[0]}" if theirs else ""
+            why = why or f"the container {using[0]} uses it"
+        else:
+            why = UNPLACED if before is None else SINCE
+            removable += [] if before is None else names or [image]
+        rows.append((image, names, why))
+    loose = Counter(why for _, names, why in rows if not names)
+    said: list[str] = []
+    for image, names, why in rows:
+        if names or loose[why] <= 10:
+            said.append(f"  {image[7:19]} {' '.join(names) or 'untagged'}: {why}.")
+        elif (count := f"  {loose[why]} untagged images: {why}.") not in said:
+            said.append(count)
+    head = ["These images with hostbox's label stay on the engine:"] * bool(said)
+    if removable:
+        rmi = f"docker rmi {' '.join(removable)}"
+        said.append("hostbox cannot say who made those made since. If none is "
+                    f"another checkout's or install's: {rmi}")  # fmt: skip
+    if any(why == UNPLACED for _, _, why in rows):
+        said.append(
+            "This install began on a release that recorded none of the images on the "
+            "engine before it, so none is offered for removal; to see when each was "
+            f"made: {CREATED}"
+        )
+    return head + said
+
+
+def used(image: str, tags: list[str], ref: str) -> bool:
+    """A container names its image as it was made from it, or by a short id."""
+    return (ref if ":" in ref else f"{ref}:latest") in tags or image[7:].startswith(
+        ref.removeprefix("sha256:")
+    )

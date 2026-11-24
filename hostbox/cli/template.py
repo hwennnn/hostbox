@@ -1,8 +1,10 @@
+import ctypes
 import hashlib
 import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
@@ -12,9 +14,9 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
-from hostbox.cli.commands import freed, show
+from hostbox.cli.commands import counted, freed, show, staying
 from hostbox.cli.host import STOPPED, as_root, owner, target
 from hostbox.client.client import Client, HostboxError
 from hostbox.dirs import dirs
@@ -49,11 +51,36 @@ TEMPLATES = Path(__file__).parents[2] / "templates"
 RELEASE = Path(sys.prefix) / "release"
 
 
-def docker(*argv: str, text: bool = True) -> subprocess.CompletedProcess:
+def docker(*argv: str, text: bool = True, step=None) -> subprocess.CompletedProcess:
+    """With `step`, each image id the legacy builder prints goes there as it prints it,
+    once the step's image is made; BuildKit makes no image for a step."""
     env = os.environ | {"BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
-    return subprocess.run(
-        ["docker", *argv], check=True, capture_output=True, text=text, env=env
-    )
+    if step is None:
+        return subprocess.run(
+            ["docker", *argv], check=True, capture_output=True, text=text, env=env
+        )
+    with TemporaryFile() as said:
+        pipe = subprocess.PIPE
+        with subprocess.Popen(["docker", *argv], stdout=pipe, stderr=said, env=env,
+                              text=True, preexec_fn=dies_with_us) as child:  # fmt: skip
+            for line in child.stdout:
+                if found := STEP.fullmatch(line.rstrip()):
+                    step(found[1])
+        said.seek(0)
+        err = said.read().decode(errors="replace")
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, child.args, "", err)
+    return subprocess.CompletedProcess(child.args, 0, "", err)
+
+
+STEP = re.compile(r" ---> ([0-9a-f]{12})")
+
+
+def dies_with_us() -> None:
+    """A client killed with us has the engine end the build; one left running would
+    make the step's image after no one is there to record it."""
+    with suppress(AttributeError, OSError):
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # Linux only
 
 
 def image(
@@ -65,11 +92,48 @@ def image(
 ) -> str:
     file = dockerfile or TEMPLATES / folder / "Dockerfile"
     # BuildKit runs no container of the engine's, and takes --force-rm as a no-op.
-    argv = ["build", "-q", "--force-rm", "-t", tag, "--label", label, "-f", str(file)]
-    docker(*argv, str(context or file.parent))
+    argv = ["build", "--force-rm", "-t", tag, "--label", label, "-f", str(file)]
+    listed = docker("images", "-a", "-q", "--no-trunc").stdout.split()
+    data, install = dirs().data, (RELEASE / "manifest.json").is_file()
+    theirs = builds.before(data, label, listed) if install else set(listed)
+    chain: set[str] = set()
+
+    def made(image: str) -> None:  # on an install, for its purge
+        if image and image not in theirs and install:
+            builds.made(data, image)
+
+    def step(short: str) -> None:
+        """A printed id is only a claim, which a RUN can make: the engine must say the
+        image's parent is a FROM image or an image already in this build's chain."""
+        try:  # an image with no parent has no such field, so the engine refuses
+            said = docker("image", "inspect", "--format", "{{.Id}} {{.Parent}}", short)
+            made_id, parent = said.stdout.split()
+        except (subprocess.CalledProcessError, ValueError):
+            return
+        roots = bases(file)
+        if (parent in chain or parent in roots) and made_id not in roots:
+            chain.add(made_id)
+            made(made_id)
+
+    docker(*argv, str(context or file.parent), step=step)
     # Not what the build prints: with no attestation, buildx on the containerd image
     # store prints the digest of the image's config, which is not its id.
-    return docker("image", "inspect", "--format", "{{.Id}}", tag).stdout.strip()
+    digest = docker("image", "inspect", "--format", "{{.Id}}", tag).stdout.strip()
+    made(digest)
+    return digest
+
+
+FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.I | re.M)
+
+
+def bases(file: Path) -> set[str]:
+    """The images a Dockerfile's FROM lines name, by id, but not its own stages."""
+    stages, found = set(), set()
+    for ref, stage in FROM.findall(file.read_text()):
+        if ref.lower() not in stages:
+            found.add(image_id(ref))
+        stages.add(stage.lower())
+    return found - {""}
 
 
 def copied(container: str, path: str) -> tuple[int, bytes] | None:
@@ -239,10 +303,6 @@ def size(bytes: int | None) -> str:
     return f"{bytes / 2**30:.1f} GiB" if bytes >= 2**30 else f"{bytes / 2**20:.0f} MiB"
 
 
-def counted(n: int, what: str) -> str:
-    return f"{n} {what}{'s' * (n != 1)}"
-
-
 def listed(args) -> None:
     with closing(Client.from_env()) as client:
         answer = client.request("GET", "/v1/templates")
@@ -251,6 +311,7 @@ def listed(args) -> None:
         "unused" if not x["machines"] + x["snapshots"] else
         f"used by {counted(x['machines'], 'machine')}, "
         f"{counted(x['snapshots'], 'snapshot')}",
+        *["before this install"] * bool(x.get("beforeInstall")),
     ) for x in answer["templates"]]  # fmt: skip
     wide = max((len(row[0]) for row in rows), default=0)
     lines = ["  ".join((row[0].ljust(wide), *row[1:])) for row in rows]
@@ -384,20 +445,23 @@ def rooted(
     return f"sha256:{digest}"
 
 
-def reclaim(box: Box, template_id: str) -> None:
-    """The older roots of this template that nothing names go, through hostboxd,
+def reclaim(box: Box, template_id: str, what: str = "root") -> None:
+    """The older versions of this template that nothing names go, through hostboxd,
     which alone knows what a create is about to name."""
     try:
         with closing(owner(box)) as client:
-            gone = client.gc(templates=[template_id])["removed"]["templates"]
-    except HostboxError as why:
+            answer = client.gc(templates=[template_id])
+            kept = staying(client, answer, [template_id])
+    except (HostboxError, OSError) as why:
         print(
-            f"Removed no older root of {template_id}, since {why.message}. Once "
-            "hostboxd runs, sudo hostbox admin gc --templates --yes removes each "
-            "that no machine and no snapshot names.", file=sys.stderr,
+            f"Removed no older {what} of {template_id}, since "
+            f"{getattr(why, 'message', why)}. Once hostboxd runs, sudo hostbox admin "
+            "gc --templates --yes removes each that no machine and no snapshot names.",
+            file=sys.stderr,
         )  # fmt: skip
         return
-    print("\n".join(freed(gone) or ["No older root to remove."]), file=sys.stderr)
+    gone = freed(answer["removed"]["templates"]) + kept
+    print("\n".join(gone or [f"No older {what} to remove."]), file=sys.stderr)
 
 
 def built(template_id: str, dockerfile: Path | None) -> int:
@@ -411,6 +475,8 @@ def built(template_id: str, dockerfile: Path | None) -> int:
             else carried(template_id, vm_host)
         ) as file, builds.recorded(dirs().data, template_id, gone) as run:  # fmt: skip
             print(make(template_id, dockerfile=file, run=run))
+        if not vm_host and (RELEASE / "manifest.json").is_file():
+            reclaim(target(), template_id, "version")
     except OSError as why:  # with no Docker, or a data directory it cannot write
         said = NO_DOCKER.format(template_id) if why.filename == "docker" else why
         print(f"hostbox: {said}", file=sys.stderr)

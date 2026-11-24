@@ -32,7 +32,7 @@ from hostbox.engine.firewall import Firewall
 from hostbox.engine.holders import keep_held
 from hostbox.engine.orphans import kill_orphans
 from hostbox.engine.reaper import Reaper
-from hostbox.engine.reconciler import Reconciler
+from hostbox.engine.reconciler import TICK_SECONDS, Reconciler
 from hostbox.engine.sampler import Sampler
 from hostbox.store.store import WROTE, Refused
 
@@ -78,6 +78,14 @@ class Durable:
             WROTE.reset(reset)
 
 
+async def keep_listing(state) -> None:
+    """A read of machines answers from the listing held, so a build made while
+    hostboxd runs counts within a tick and an engine that hangs stalls no read."""
+    while True:
+        await asyncio.sleep(TICK_SECONDS)
+        await refresh_templates(state)
+
+
 def create_app(
     store, runtime, host: Host, token: str,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -99,7 +107,7 @@ def create_app(
         converger.recover()
         await refresh_templates(app.state)
         tasks = (
-            reaper.run(), reconciler.run(), sampler.run(),
+            reaper.run(), reconciler.run(), sampler.run(), keep_listing(app.state),
             kill_orphans(store, runtime, orphans),
         )  # fmt: skip
         if hasattr(runtime, "hold_volumes"):  # Docker's alone

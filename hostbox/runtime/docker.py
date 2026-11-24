@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import tarfile
+import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
@@ -20,7 +22,7 @@ from hostbox.domain.capabilities import DOCKER, Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress import docker as egress
 from hostbox.runtime import base, uid_claims
-from hostbox.runtime.disk_pool import DiskPool
+from hostbox.runtime.disk_pool import SETTLED_SECONDS, DiskPool, used
 from hostbox.runtime.docker_socket import Engine, frames
 from hostbox.runtime.held_output import HeldOutput
 from hostbox.runtime.uid_claims import UidBlock, configured
@@ -36,17 +38,33 @@ USERS = {"agent": 0, "init": 1, "desktop": 2}
 HOMES = (("home", "agent", 0o755), ("desktop", "desktop", 0o700))
 SNAPSHOT, SNAPSHOT_BYTES = "hostbox.snapshot", "hostbox.snapshot_bytes"
 HELPER = "hostbox.helper"
+MOVING = "hostbox.moving"  # the copy of a snapshot on its way into the pool
 GONE = (
     "is gone from the Docker engine: another tool on this host removed it, most "
     "likely a prune of unused Docker volumes"
 )
 DISK_GONE = f"the machine's disk {GONE}; delete the machine, or make it from a snapshot"
 SNAPSHOT_GONE = f"the snapshot's copy {GONE}; delete the snapshot: it cannot come back"
+SAID = logging.getLogger("uvicorn.error")  # hostboxd prints none of the root's INFO
+# Linux clears setuid, and setgid on a group-executable file, at any chown, so a
+# file with either bit is given back the mode it had before its chown.
+KEEP_MODE = (
+    'for f; do m=$(stat -c %a "$f") && chown "$0:$0" "$f" && chmod "$m" "$f" '
+    "|| exit 1; done"
+)
 COPY = (
     "find /to -mindepth 1 -delete && cp -a /from/. /to/ && "
-    "for user in 0 1 2; do find /to -uid $(($1 + user)) "
-    "-exec chown -h $(($2 + user)):$(($2 + user)) {} + || exit 1; done && "
+    '{ [ "$1" = "$2" ] || for user in 0 1 2; do to=$(($2 + user)); '
+    f"find /to -uid $(($1 + user)) \\( -type f -perm /6000 -exec sh -c '{KEEP_MODE}' "
+    '"$to" {} + -o -exec chown -h "$to:$to" {} + \\) || exit 1; done; } && '
     "du -sB1 /to | cut -f1"
+)
+SAME = (  # every path's type, mode, and owner, a file's size, and its bytes
+    'list() { cd "$1" && { find . -type d -exec stat -c "%F %a %u:%g %n" {} + && '
+    'find . ! -type d -exec stat -c "%F %a %u:%g %s %N" {} + && '
+    'find . -type f -exec sha256sum {} + || echo unread "$1"; } | LC_ALL=C sort | '
+    'sha256sum; }; from=$(list /from) && [ "$from" = "$(list /to)" ] || '
+    "{ echo the copy differs from its source; exit 1; }"
 )
 COPY_CAPS = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID"]
 MIN_MEM_MIB = 256
@@ -91,9 +109,28 @@ def snapshot_volumes(snapshot_id: str) -> tuple[str, str]:
     return f"hostbox-copy-{snapshot_id}", f"hostbox-snapshot-{snapshot_id}"
 
 
+def moving_volumes(snapshot_id: str) -> tuple[str, str]:
+    return f"hostbox-moving-{snapshot_id}", f"hostbox-moved-{snapshot_id}"
+
+
 def disk_options(upper: str, work: str, lower: str) -> dict[str, str]:
     layers = f"lowerdir={lower},upperdir={upper},workdir={work}"
     return {"type": "overlay", "device": "overlay", "o": f"{layers},nosuid,nodev"}
+
+
+def _snapshot_info(seal: dict[str, Any], found: dict[str, Any]) -> base.SnapshotInfo:
+    """Whole while its copy is there, and on a pool its folder too, which still
+    holds the copy's bytes when the copy's volume is gone; a seal holds none."""
+    id, size = seal["Labels"][SNAPSHOT], int(seal["Labels"][SNAPSHOT_BYTES])
+    moving, moved = moving_volumes(id)
+    copy = moving if seal["Name"] == moved else snapshot_volumes(id)[0]
+    device = (seal.get("Options") or {}).get("device")
+    if device and not Path(device).parent.is_dir():
+        said = f"cannot see {Path(device).parent}: is the disk pool mounted?"
+        raise base.RuntimeUnavailable(said)
+    held = Path(device).is_dir() if device else copy in found
+    whole = held and copy in found
+    return base.SnapshotInfo(id, size * held, whole)
 
 
 def _disk_info(
@@ -204,15 +241,16 @@ def copy_body(
     install_id: str,
     cgroup_parent: str | None,
     uids: tuple[int, int],
+    sh: str = COPY,
 ) -> dict[str, Any]:
     parent = {"CgroupParent": cgroup_parent} if cgroup_parent else {}
     mounts = [
         {"Type": "volume", "Source": source, "Target": "/from", "ReadOnly": True},
-        {"Type": "volume", "Source": target, "Target": "/to"},
+        {"Type": "volume", "Source": target, "Target": "/to", "ReadOnly": sh == SAME},
     ]
     return {
         "Image": image, "User": "0",
-        "Entrypoint": ["/bin/sh", "-c", COPY, "copy", *map(str, uids)],
+        "Entrypoint": ["/bin/sh", "-c", sh, "copy", *map(str, uids)],
         "Labels": {HELPER: install_id},
         "HostConfig": {
             "NetworkMode": "none", "ReadonlyRootfs": True, "Mounts": mounts,
@@ -382,14 +420,19 @@ class DockerRuntime:
         holding: Callable[[str], bool] | None = None,
         uids: UidBlock | None = None,
         made: Callable[[], contextlib.AbstractContextManager[set[str]]] | None = None,
+        before: frozenset[str] = frozenset(),
+        named: Callable[[], set[tuple[str, str]]] = set,
     ) -> None:
         """`grant` reads a secret as the proxy takes it, `authority` is the file
         that keeps the install's certificate authority, and `allowed` reads a
         machine's hosts as they are now, for every machine with an allowlist.
         With no `allowed`, a running guest's hosts cannot change. `holding` says
         which template ids get holders, and with none no holder is made or removed.
-        `made` holds builds off and reads what this install built, all it removes."""
+        `made` holds builds off and reads what this install built, all it removes.
+        A version in `before` was on the engine before this install, and is held
+        only while `named` says a machine or snapshot names it."""
         self.install_id, self.holding, self.made = install_id, holding, made
+        self.before, self.named = before, named
         self.uids = uids or configured({})
         self.grant, self.authority, self.allowed = grant, authority, allowed
         self.ca: dict[str, str] | None = None
@@ -399,6 +442,8 @@ class DockerRuntime:
         self.picking_uid = asyncio.Lock()
         self.held_uids: set[int] = set()
         self._copying: set[str] = set()
+        self._moves: dict[str, asyncio.Event] = {}
+        self._reading: Counter[str] = Counter()
         self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
         self.building, self.keeping = asyncio.Lock(), asyncio.Lock()
         self.newest: str | None = None
@@ -438,6 +483,7 @@ class DockerRuntime:
                 desktop=image["Labels"].get(DESKTOP) == "true",
                 min_mem_mib=mem, egress_hosts=hosts, vcpus=vcpus,
                 bytes=size if isinstance(size := image.get("Size"), int) else None,
+                before_install=image["Id"] in self.before,
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
         listed = [template for _, template in sorted(found, key=lambda x: x[0])]
@@ -497,6 +543,7 @@ class DockerRuntime:
         # and the engine refuses it for a tag or a container that came since.
         found, said = await self.engine.request("DELETE", f"/images/{digest}")
         if found != 200:
+            said = said.get("message", said) if isinstance(said, dict) else said
             raise base.RuntimeUnavailable(f"the engine kept {own}: {said}")
         return await self._freed(size)
 
@@ -551,7 +598,10 @@ class DockerRuntime:
             for c in await self._labelled("containers/json", HOLD)
             if INSTALL not in c["Labels"] and self.holding(c["Labels"][HOLD])
         }
-        for name in held.keys() - listed.keys():
+        gone = held.keys() - listed.keys()
+        # Read again, with no wait before the removal: a create may have named one.
+        named = {f"hostbox-hold-{i}-{v}" for i, v in self.named()} if gone else set()
+        for name in gone - named:
             await self.engine.request("DELETE", f"/containers/{held[name]}?v=1&force=1")
         self._missed("templates", listed, listed.keys() - held.keys())
         for name in listed.keys() - held.keys():
@@ -564,7 +614,11 @@ class DockerRuntime:
 
     async def _held_templates(self) -> dict[str, Template]:
         listed, held = await self.list_templates(), self.holding or (lambda _: False)
-        return {f"hostbox-hold-{t.id}-{t.version}": t for t in listed if held(t.id)}
+        named = self.named() if any(t.before_install for t in listed) else set()
+        return {
+            f"hostbox-hold-{t.id}-{t.version}": t for t in listed if held(t.id)
+            and (not t.before_install or (t.id, t.version) in named)
+        }  # fmt: skip
 
     async def _retag(self, template: Template) -> bool:
         """An image prune on the containerd image store takes every tag off an image
@@ -666,6 +720,14 @@ class DockerRuntime:
         _, found = await self.engine.request("GET", f"/{kind}?all=1&filters={query}")
         return (found["Volumes"] or []) if kind == "volumes" else found
 
+    async def _all_volumes(self) -> list[dict[str, Any]]:
+        """Of every install, or RuntimeUnavailable: a listing that failed or came with
+        warnings may leave out a volume on a pool folder."""
+        status, found = await self.engine.request("GET", "/volumes?filters=%7B%7D")
+        if status != 200 or found.get("Warnings"):
+            raise base.RuntimeUnavailable(f"the engine listed volumes in part: {found}")
+        return found["Volumes"] or []
+
     async def _volume_labels(self, volume_name: str) -> dict[str, str] | None:
         found, volume = await self.engine.request("GET", f"/volumes/{volume_name}")
         return None if found == 404 else volume["Labels"] or {}
@@ -686,6 +748,12 @@ class DockerRuntime:
         return (await self.engine.request("POST", "/volumes/create", body))[1]
 
     async def _copy(self, source: str, target: str, uids: tuple[int, int]) -> int:
+        return int((await self._helper(source, target, uids, COPY)).split()[-1])
+
+    async def _same(self, source: str, target: str) -> None:
+        await self._helper(source, target, (0, 0), SAME)
+
+    async def _helper(self, source, target, uids, script) -> bytes:
         """The engine makes a volume it is asked to mount, so the caller checks
         source first. A helper left by a dead hostboxd goes first: it would write
         the target."""
@@ -696,7 +764,7 @@ class DockerRuntime:
         path = f"/containers/{name}"
         await request("DELETE", f"{path}?force=1")
         image, parent = templates[0].digest, self.cgroup_parent
-        body = copy_body(image, source, target, self.install_id, parent, uids)
+        body = copy_body(image, source, target, self.install_id, parent, uids, script)
         self._copying.add(name)
         try:
             await request("POST", f"/containers/create?name={name}", body)
@@ -711,7 +779,7 @@ class DockerRuntime:
             await request("DELETE", f"{path}?force=1")
         if ended is None or ended["StatusCode"]:
             raise base.RuntimeUnavailable(f"{name} failed: {said[-200:]!r}")
-        return int(said.split()[-1])
+        return said
 
     async def ensure_disk(self, machine_id, size_gib, source) -> None:
         *layers, disk = self._volumes(machine_id)
@@ -721,8 +789,8 @@ class DockerRuntime:
         if await self._owner(disk) is not None:
             return
         if source is not None:
-            parts = {await self._owner(name) for name in snapshot_volumes(source)}
-            if parts != {self.install_id}:
+            whole = {s.snapshot_id for s in await self.list_snapshots() if s.complete}
+            if source not in whole:
                 raise base.DiskMissing(machine_id, SNAPSHOT_GONE)
         labels = {MACHINE: machine_id}
         made = [await self._create_volume(n, Labels=labels) for n in layers]
@@ -760,7 +828,17 @@ class DockerRuntime:
         if self.pool:
             labels = {MACHINE: machine_id}
             await self._create_volume(target, Labels=labels, DriverOpts=options)
-        await self._copy(snapshot_volumes(source)[0], target, (self.uids.first, uid))
+        while moved := self._moves.get(source):
+            await moved.wait()
+        async with self.keeping:
+            self._reading[source] += 1
+        try:
+            moving, sealed = moving_volumes(source)
+            copy = snapshot_volumes(source)[0]
+            copy = moving if await self._owner(sealed) == self.install_id else copy
+            await self._copy(copy, target, (self.uids.first, uid))
+        finally:
+            self._reading[source] -= 1
 
     async def _free_uid(self) -> int:
         volumes = await self._labelled("volumes", UID)
@@ -813,6 +891,8 @@ class DockerRuntime:
             if labels is not None and self.install_id not in owners:
                 return
             raise base.DiskBusy(machine_id)
+        if self.pool and not owners:
+            return await self._remove_stray(self.pool, "disks", machine_id)
         await self._unkeep(holder_name("disk", machine_id))
         if self.pool:
             for name in volumes:
@@ -828,7 +908,7 @@ class DockerRuntime:
 
     async def save_snapshot(self, machine_id: str, snapshot_id: str) -> int:
         files, seal = snapshot_volumes(snapshot_id)
-        saved = {s.snapshot_id: s.size_bytes for s in await self.list_snapshots()}
+        saved = {s.snapshot_id: s.size_bytes for s in await self._sealed()}
         if snapshot_id in saved:
             return saved[snapshot_id]
         owners = await self._disk_owners(machine_id)
@@ -840,8 +920,10 @@ class DockerRuntime:
         if running or owners != {self.install_id} or taken - {None, self.install_id}:
             raise base.DiskBusy(machine_id)
         uid = await self._disk_uid(machine_id)
-        pooled = {"DriverOpts": self.pool.snapshot(snapshot_id)} if self.pool else {}
-        await self._create_volume(files, Labels={}, **pooled)
+        async with self.keeping:  # a pool folder is named as it is made
+            pool = self.pool
+            pooled = {"DriverOpts": pool.snapshot(snapshot_id)} if pool else {}
+            await self._create_volume(files, Labels={}, **pooled)
         upper = self._volumes(machine_id)[0]
         size = await self._copy(upper, files, (uid, self.uids.first))
         labels = {SNAPSHOT: snapshot_id, SNAPSHOT_BYTES: str(size)}
@@ -852,29 +934,172 @@ class DockerRuntime:
         return size
 
     async def remove_snapshot(self, snapshot_id: str) -> None:
+        if snapshot_id in self._moves:
+            raise base.DiskBusy(snapshot_id)
+        files, seal = snapshot_volumes(snapshot_id)
+        named = [files, *moving_volumes(snapshot_id), seal]
         async with self.keeping:
+            owners = {await self._owner(name) for name in named}
+            if self.pool and self.install_id not in owners:
+                return await self._remove_stray(self.pool, "snapshots", snapshot_id)
             await self._unkeep(holder_name("snapshot", snapshot_id))
-            await self._remove_volumes(snapshot_id, snapshot_volumes(snapshot_id))
-            if self.pool:
+            if self.pool:  # first: the seal lists it until its folder is gone
                 await self.pool.remove(snapshot_id, "snapshots")
+            await self._remove_volumes(snapshot_id, named)
+
+    async def unpooled(self) -> list[str]:
+        found = {v["Name"]: v for v in await self._list("volumes")} if self.pool else {}
+        ids = {v["Labels"].get(MOVING) for v in found.values()}
+        plain = {v["Labels"].get(SNAPSHOT) for v in found.values() if prunable(v)}
+        ids |= {id for id in plain if snapshot_volumes(id)[0] in found}
+        return sorted(ids - {None})
+
+    async def pool_snapshot(self, snapshot_id: str) -> None:
+        if not self.pool or self._reading[snapshot_id] or snapshot_id in self._moves:
+            return
+        self._moves[snapshot_id] = asyncio.Event()
+        try:
+            await self._pool_snapshot(snapshot_id, self.pool)
+        finally:
+            self._moves.pop(snapshot_id).set()
+
+    async def _pool_snapshot(self, id: str, pool: DiskPool) -> None:
+        (files, seal), (moving, moved) = snapshot_volumes(id), moving_volumes(id)
+        started = time.monotonic()
+        async with self.keeping:
+            found = {v["Name"]: v for v in await self._list("volumes")}
+        if moved in found and pool.holds(id) and moving in found:
+            size, options = found[moved]["Labels"][SNAPSHOT_BYTES], pool.snapshot(id)
+            await self._bind(moving, {MOVING: id}, options, found[moving])
+            await self._bind(moved, {SNAPSHOT: id}, options, found[moved])
+            again = prunable(found.get(files))  # a cut left it: compared again
+        elif seal in found and not prunable(found[seal]):
+            return await self._remove_volumes(id, [moving])  # moved: a cut left it
+        elif prunable(found.get(seal)) and prunable(found.get(files)):
+            size, options = found[seal]["Labels"][SNAPSHOT_BYTES], pool.snapshot(id)
+            if moved not in found:  # a copy cut short, unsealed: it and its bytes go
+                if moving in found:
+                    await self._bind(moving, {MOVING: id}, options, found[moving])
+                await self._remove_volumes(id, [moving])
+                await pool.remove(id, "snapshots")
+            if (free := pool.free()) < int(size):
+                said = f"the disk pool has no room for it: it takes {size} bytes"
+                raise base.RuntimeUnavailable(f"{said}, and {free} are free")
+            options, again = pool.snapshot(id), False
+            await self._bind(moving, {MOVING: id}, options)
+            try:
+                if await self._owner(files) != self.install_id:
+                    raise base.RuntimeUnavailable(f"{files} {GONE}")
+                await self._copy(files, moving, (self.uids.first, self.uids.first))
+                if await self._owner(files) != self.install_id:  # made anew, empty
+                    raise base.RuntimeUnavailable(f"{files} {GONE}")
+                await self._same(files, moving)
+            except BaseException:
+                await self._remove_volumes(id, [moving])
+                await pool.remove(id, "snapshots")
+                raise
+            await self._bind(moved, {SNAPSHOT: id, SNAPSHOT_BYTES: size}, options)
+        else:
+            return
+        try:
+            if not pool.holds(id):
+                raise base.RuntimeUnavailable(f"the pool folder of {id} went")
+            if again and await self._owner(files) == self.install_id:
+                await self._same(files, moving)
+        except base.RuntimeUnavailable:
+            plain = await self._owner(files) if prunable(found.get(files)) else None
+            if plain == self.install_id:  # so the next move copies again
+                await self._remove_volumes(id, [moved])
+            raise
+        async with self.keeping:
+            plain = [name for name in (seal, files) if prunable(found.get(name))]
+            await self._unkeep(holder_name("snapshot", id))
+            await self._remove_volumes(id, plain)  # the seal first: it lists the copy
+            await self._bind(files, {}, options)
+            await self._bind(seal, {SNAPSHOT: id, SNAPSHOT_BYTES: size}, options)
+            await self._remove_volumes(id, [moved, moving])
+        took, said = time.monotonic() - started, "moved snapshot %s into the pool: %s"
+        SAID.info(f"{said} bytes in %.1f s", id, size, took)
+
+    async def _bind(self, name: str, labels: dict, options: dict, made=None) -> None:
+        if made is None:
+            await self._create_volume(name, Labels=labels, DriverOpts=options)
+            made = (await self.engine.request("GET", f"/volumes/{name}"))[1] or {}
+        wanted, has = {INSTALL: self.install_id} | labels, made.get("Labels") or {}
+        if made.get("Options") != options or wanted.items() - has.items():
+            said = f"{name} is another's, or not on {options['device']}"
+            raise base.RuntimeUnavailable(f"{said}: it and the snapshot are left as is")
 
     async def list_snapshots(self) -> list[base.SnapshotInfo]:
-        return [
-            base.SnapshotInfo(v["Labels"][SNAPSHOT], int(v["Labels"][SNAPSHOT_BYTES]))
-            for v in await self._list("volumes", SNAPSHOT)
-        ]
+        sealed = await self._sealed()
+        strays = await self._strays("snapshots", [s.snapshot_id for s in sealed])
+        return sealed + [base.SnapshotInfo(id, n, False) for id, n in strays.items()]
+
+    async def _sealed(self) -> list[base.SnapshotInfo]:
+        """Listed by the seal, or a move's while that is gone, so a cut stays listed."""
+        found = {v["Name"]: v for v in await self._list("volumes")}
+        seals = [v for v in found.values() if SNAPSHOT in v["Labels"]]
+        seals.sort(key=lambda v: v["Name"].startswith("hostbox-snapshot-"))
+        once = {seal["Labels"][SNAPSHOT]: seal for seal in seals}
+        return [_snapshot_info(seal, found) for seal in once.values()]
 
     async def list_disks(self) -> list[base.DiskInfo]:
         found = {v["Name"]: v["Labels"] for v in await self._list("volumes", MACHINE)}
         machines = sorted({labels[MACHINE] for labels in found.values()})
-        return [_disk_info(m, self._volumes(m), found) for m in machines]
+        strays = await self._strays("disks", machines)
+        disks = [_disk_info(m, self._volumes(m), found) for m in machines]
+        return disks + [base.DiskInfo(id, n, False) for id, n in strays.items()]
+
+    async def _strays(self, kind: str, listed: list[str]) -> dict[str, int]:
+        """The pool's folders of the kind that only `_stray` keeps, with their bytes."""
+        if not self.pool or not (found := sorted(self.pool.folders(kind) - {*listed})):
+            return {}
+        try:
+            volumes = await self._all_volumes()
+        except base.RuntimeUnavailable as why:
+            logging.warning("no pool folder is listed as an orphan: %s", why)
+            return {}
+        strays = {}
+        for id in found:
+            with suppress(base.RuntimeUnavailable, FileNotFoundError):
+                strays[id] = await self._stray(self.pool.root / kind / id, volumes)
+        return strays
+
+    async def _stray(self, folder: Path, volumes: list[dict[str, Any]]) -> int:
+        """The bytes of a pool folder that nothing names and in which nothing changed
+        for a tick, or RuntimeUnavailable saying what keeps it."""
+        id, kind = folder.name, folder.parent.name
+        names = [*snapshot_volumes(id), *moving_volumes(id)]
+        names = names if kind == "snapshots" else disk_volumes(id)
+        named = {v["Name"] for v in volumes}
+        named |= {(v.get("Options") or {}).get("device") for v in volumes}
+        if id in self._moves or self._reading[id]:
+            why = "a move or a restore of this hostboxd is using its folder"
+        elif str(folder) in named or named.intersection(names):
+            why = "a volume, of this install or not, names its folder"
+        elif await self._labelled("containers/json", volume=names):
+            why = "a container mounts a volume of it"
+        else:
+            size, newest = await asyncio.to_thread(used, folder)
+            if newest < time.time() - SETTLED_SECONDS:
+                return size
+            why = f"its folder changed less than {SETTLED_SECONDS} seconds ago"
+        raise base.RuntimeUnavailable(f"{why}: it is left as is")
+
+    async def _remove_stray(self, pool: DiskPool, kind: str, id: str) -> None:
+        """Under keeping, from listings taken now. Another install takes no lock of
+        this one, so for its objects this recheck before the removal is the guard."""
+        with suppress(FileNotFoundError):
+            await self._stray(pool.root / kind / id, await self._all_volumes())
+            await pool.remove(id, kind)
 
     async def measure_disks(self) -> dict[str, int]:
         if self.pool:
             taken = await self.pool.taken()
             disks = [v["Labels"] for v in await self._list("volumes", UID)]
             project = self.uids.project
-            return {d[MACHINE]: taken.get(project(int(d[UID])), 0) for d in disks}
+            use = {d[MACHINE]: taken.get(project(int(d[UID])), 0) for d in disks}
+            return (await self._strays("disks", [*use])) | use
         path = "/system/df?type=volume"
         _, df = await self.engine.request("GET", path, timeout=120)
         use: dict[str, int] = {}

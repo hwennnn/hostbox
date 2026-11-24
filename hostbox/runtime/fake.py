@@ -261,6 +261,7 @@ class FakeHost:
     instances: dict[str, _Instance] = field(default_factory=dict)
     images: dict[str, _Instance] = field(default_factory=dict)
     snapshots: dict[str, _Disk] = field(default_factory=dict)
+    hollow: dict[str, int] = field(default_factory=dict)  # copy gone: bytes held
 
 
 def _with_faults(cls: type) -> type:
@@ -375,7 +376,8 @@ class FakeRuntime:
     ) -> None:
         self._refuse_foreign(machine_id)
         saved = self._mine(self._host.snapshots)
-        if source and source not in saved and machine_id not in self._host.disks:
+        lost = source not in saved or source in self._host.hollow
+        if source and lost and machine_id not in self._host.disks:
             raise base.DiskMissing(machine_id)
         new = deepcopy(saved.get(source, _Disk(self.install_id, size_gib)))
         self._host.disks.setdefault(machine_id, replace(new, size_gib=size_gib))
@@ -412,10 +414,15 @@ class FakeRuntime:
     async def remove_snapshot(self, snapshot_id: str) -> None:
         if snapshot_id in self._mine(self._host.snapshots):
             del self._host.snapshots[snapshot_id]
+            self._host.hollow.pop(snapshot_id, None)
 
     async def list_snapshots(self) -> list[base.SnapshotInfo]:
         mine = self._mine(self._host.snapshots).items()
-        return [base.SnapshotInfo(id, _written(d)) for id, d in mine]
+        hollow = self._host.hollow
+        return [
+            base.SnapshotInfo(id, hollow.get(id, _written(d)), id not in hollow)
+            for id, d in mine
+        ]
 
     async def ensure_instance(self, spec: base.InstanceSpec) -> base.InstanceStatus:
         instances = self._host.instances

@@ -65,6 +65,7 @@ class Template:
     egress_hosts: tuple[str, ...] = ()
     vcpus: int = 1
     bytes: int | None = None
+    before_install: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

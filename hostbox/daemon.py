@@ -11,6 +11,7 @@ from pathlib import Path
 
 import uvicorn
 
+from hostbox import durable
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
 from hostbox.api.linger import Lingering
@@ -199,9 +200,20 @@ def allowing(store: Store):
     return allowed
 
 
+def naming(store: Store):
+    """The template versions this install's machines and snapshots name."""
+
+    def named() -> set[tuple[str, str]]:
+        with store.read() as tx:
+            rows = [*tx.live_machines(), *tx.snapshots()]
+        return {(x.template_id, x.template_version) for x in rows}
+
+    return named
+
+
 def started_runtime(
     kind: str, config: dict, install_id: str, grant=lambda name: None,
-    allowed=None, installed: bool = False,
+    allowed=None, installed: bool = False, named=set,
 ) -> tuple[Runtime, dict]:  # fmt: skip
     if kind == "fake":
         capabilities = Capabilities(True, False, False, False, 0)
@@ -227,11 +239,13 @@ def started_runtime(
         return runtime, {"runtime_version": version, **wall}
     pool = DiskPool(Path(config["disk_pool"])) if "disk_pool" in config else None
     parent = config.get("cgroup_parent")
+    found = installed and durable.read_json(dirs().data / "labelled.json") or {}
     runtime = DockerRuntime(
         install_id, cgroup_parent=parent, pool=pool, grant=grant, allowed=allowed,
         authority=dirs().data / "egress-authority.json",
         holding=(lambda template_id: True) if installed else None, uids=uids,
         made=lambda: builds.tagging(dirs().data, wait=False),
+        before=frozenset(found.get("images", ())), named=named,
     )  # fmt: skip
     try:
         version = asyncio.run(runtime.version())
@@ -313,7 +327,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
     store = Store(where.data / "hostbox.sqlite3")
     runtime, facts = started_runtime(
         kind, config, store.meta.install_id, granting(store), allowing(store),
-        installed=where.config == INSTALL.config,
+        installed=where.config == INSTALL.config, named=naming(store),
     )  # fmt: skip
     adopted(store, runtime, kind, how)
     host = host_from(config, **facts)

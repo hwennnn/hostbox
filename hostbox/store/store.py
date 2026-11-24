@@ -42,6 +42,7 @@ EVENTS_KEPT = 500_000
 EVENTS_BATCH = 1000
 OPERATIONS_KEPT = 100
 OPERATIONS_BATCH = 1000
+TOKENS_BATCH = 100
 SCHEMA_VERSION = 7
 STEPS_KEPT = 10  # runtime calls an operation keeps at each end of its steps
 EXECS_KEPT = 200
@@ -648,6 +649,23 @@ class Transaction:
         args = (after, last, week, OPERATIONS_KEPT - 1)
         gone = self._conn.execute(sql, args).rowcount if seen else 0
         return gone, last if seen == OPERATIONS_BATCH else 0
+
+    def trim_tokens(self, now: datetime) -> int:
+        """Removes up to TOKENS_BATCH tokens that ended more than KEPT_FOR ago and
+        that nothing kept names. The names are read before any row goes, so a
+        maker goes a commit after the last token it made."""
+        sql = f"""DELETE FROM tokens WHERE rowid IN (SELECT rowid FROM tokens x
+            WHERE min(coalesce(revoked, expires), coalesce(expires, revoked)) < ?1
+            AND NOT EXISTS (SELECT 1 FROM tokens made WHERE made.made_by = x.id)
+            AND id NOT IN (
+                SELECT token_id FROM machines
+                WHERE state <> 'deleted' AND token_id IS NOT NULL
+                UNION SELECT token_id FROM snapshots WHERE token_id IS NOT NULL
+                UNION SELECT token_id FROM operations
+                WHERE {ACTIVE} AND token_id IS NOT NULL)
+            ORDER BY rowid LIMIT ?2)"""
+        args = (_encode(now - KEPT_FOR), TOKENS_BATCH)
+        return self._conn.execute(sql, args).rowcount
 
     def first_event(self) -> int:
         sql = "SELECT coalesce(min(seq), 1) FROM events"

@@ -95,6 +95,7 @@ from hostbox.host.release import (
     found_before,
     keep_tags,
     kept_before,
+    labelled_before,
     numbers,
     point_link,
     repo_tags,
@@ -917,6 +918,9 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
     on_disk(box)
     for line in undo.left(found):
         print(line)
+    if config.get("runtime") == "docker":
+        for line in builds.kept_since(box.at(DATA), engine(box), current, previous):
+            print(line)
     return previous
 
 
@@ -1108,6 +1112,11 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
                 print(f"hostbox-template-{name}:{tag} {said}, so it goes too.")
     for marker in sorted(loaded):
         remove_template(box, marker)
+    if docker:  # each recorded one that stays is named already
+        named = (durable.read_json(box.at(DATA) / "images.json") or {}).get("images")
+        before = labelled_before(box)
+        for line in builds.labelled(engine(box), set(named or ()), before):
+            print(line)
     remove_pool(box)
     for place in (DATA, CONFIG_DIR, RUN):
         remove_tree(box, place)
@@ -1124,7 +1133,13 @@ def unbuilt(box: Box) -> None:
 
     for run in builds.sweep(box.at(DATA), gone):
         print(f"A template build is running ({run}), so what it makes is left.")
-    builds.unbuild(box.at(DATA), lambda *argv: box.run(("docker", *argv)))
+    builds.unbuild(box.at(DATA), engine(box))
+    for said in builds.unmade(box.at(DATA), engine(box)):
+        print(said)
+
+
+def engine(box: Box) -> Callable[..., str]:
+    return lambda *argv: box.run(("docker", *argv))
 
 
 def status(box: Box) -> dict | None:

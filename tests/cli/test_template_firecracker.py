@@ -82,6 +82,8 @@ HOSTBOXD = {"answer": None, "sent": []}
 
 def answering(request):
     """Ends every request a build sends, so no test reaches a real hostboxd."""
+    if request.method == "GET":  # the listing that names what stays, and why
+        return httpx.Response(200, json={"templates": HOSTBOXD.get("templates", [])})
     said = request.url, request.headers.get("authorization")
     HOSTBOXD["sent"].append((str(said[0]), said[1], json.loads(request.content)))
     if HOSTBOXD["answer"] is None:
@@ -106,7 +108,7 @@ def test_a_build_on_firecracker_gives_a_root_the_runtime_lists(host, capsys):
     assert loaded == ["base"] and exports == ["dev"]
     assert root.stat().st_mode & 0o777 == 0o644
     assert not [tag for tag in docker.tags if "dev" in tag or "export" in tag]
-    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".")]
+    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".export-")]
 
 
 def test_a_build_moves_or_removes_no_tag_it_did_not_make(host, capsys):
@@ -136,7 +138,7 @@ def test_a_failed_build_leaves_every_tag_as_it_was(host, point, monkeypatch, cap
     docker.tags |= {f"hostbox-template-dev:{tag}": MOVED for tag in ("latest", "b")}
     before, seen = dict(docker.tags), []
 
-    def failing(*argv, text=True):
+    def failing(*argv, text=True, step=None):
         seen.append(argv[0])
         if FAILS.get(point) == (argv[0], seen.count(argv[0])):
             raise subprocess.CalledProcessError(1, argv, "", "it failed")
@@ -150,7 +152,7 @@ def test_a_failed_build_leaves_every_tag_as_it_was(host, point, monkeypatch, cap
     monkeypatch.setattr(template, "export" if point == "export" else "add_rootfs", stop)
     assert main(["template", "build", "dev"]) == 1
     assert docker.tags == before
-    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".")]
+    assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".export-")]
 
 
 @pytest.mark.parametrize("name", ["agent", "tools", ""])

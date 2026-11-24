@@ -20,7 +20,7 @@ NAMED = {"manifest.json", "repositories", "index.json"}
 
 
 class SavingDocker(FakeDocker):
-    def __call__(self, *argv, text=True):
+    def __call__(self, *argv, text=True, step=None):
         if argv[0] == "save":  # as `docker save` lays an image out, under its ref
             ref, image = argv[-1], self.tags[argv[-1]][7:]
             repo, tag = ref.rsplit(":", 1)
@@ -85,7 +85,7 @@ def test_the_release_moves_no_tag_and_leaves_nothing(engine, tmp_path):
 def test_a_failed_save_removes_what_the_build_made(engine, tmp_path, monkeypatch):
     docker, folder, _ = engine
 
-    def failing(*argv, text=True):
+    def failing(*argv, text=True, step=None):
         if argv[0] == "save":
             raise subprocess.CalledProcessError(1, argv, "", "no space left on device")
         return docker(*argv, text=text)

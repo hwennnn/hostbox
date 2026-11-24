@@ -9,7 +9,6 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from typing import TextIO
 from uuid import uuid4
@@ -32,6 +31,8 @@ from hostbox.host.probe import PORT, probe
 from hostbox.host.release import Release, unpack
 from hostbox.host.signed import kept, verify
 from hostbox.host.units import REFUSED
+from hostbox.host.working import left as work_left
+from hostbox.host.working import sweep, working
 from hostbox.store.evidence import SELF_TEST_PREFIX
 from hostbox.store.store import Store
 
@@ -172,21 +173,15 @@ def tested(box: Box, version: str, existing: bool) -> None:
 
 
 @contextmanager
-def opened(source: Path) -> Iterator[Path]:
-    with TemporaryDirectory() as folder, tarfile.open(source) as tarball:
-        tarball.extractall(folder, filter="data")
-        yield next(Path(folder).glob("**/manifest.json")).parent
-
-
-@contextmanager
 def checked(
     box: Box, source: Path, given: str | None
 ) -> Iterator[tuple[Path, Path, str]]:
-    with TemporaryDirectory() as private:
-        tarball = kept(source, Path(private))
+    with working(box, source) as private:
+        tarball = kept(source, private)
         digest = verify(tarball, given, host=box.at(HOST_SIGNERS))
-        with opened(tarball) as folder:
-            yield folder, tarball, digest
+        with tarfile.open(tarball) as packed:
+            packed.extractall(private / "tree", filter="data")
+        yield next((private / "tree").glob("**/manifest.json")).parent, tarball, digest
 
 
 def address() -> str:
@@ -277,6 +272,7 @@ def upgrade(_: None, args) -> int:
     try:
         as_root()
         if args.rollback:
+            sweep(box)
             print(f"Back on {host.rollback(box, agreed(args.yes))}.")
             return 0
         if args.source is None:
@@ -323,6 +319,7 @@ def uninstall(_: None, args) -> int:
 
     try:
         as_root()
+        sweep(box)
         kept = host.uninstall(box, stop_machines, name, args.purge, confirm)
     except STOPPED as why:
         print(f"hostbox: {why}", file=sys.stderr)
@@ -392,6 +389,7 @@ def status(_: None, args) -> int:
         f"hostboxd {'running' if found['hostboxd'] else 'not running'}.\n"
         + (f"{found['why']}\n" if found["why"] else "")
         + (f"{left[0].upper()}{left[1:]}\n" if left else "")
+        + (f"{copies[0].upper()}{copies[1:]}.\n" if (copies := work_left(box)) else "")
         + f"Pool: {host.saved_pool_line(box, facts)}.\n{short}"
         + (f"Debian packages: {packages.said}.\n" if packages else "")
         + found["isolation"]

@@ -79,6 +79,15 @@ def steps(client):
 
 def measured(tmp_path, monkeypatch) -> dict:
     monkeypatch.setattr(reaper, "TICK_SECONDS", 3600)
+    ticked, reap = threading.Event(), reaper.Reaper.reap
+
+    async def first_tick(self):
+        try:
+            return await reap(self)
+        finally:
+            ticked.set()
+
+    monkeypatch.setattr(reaper.Reaper, "reap", first_tick)
     store = CountingStore(tmp_path / "db")
     store.counts = Counter()
     caps = Capabilities(False, False, False, False, 0)
@@ -88,6 +97,7 @@ def measured(tmp_path, monkeypatch) -> dict:
     costs = {}
     with TestClient(app, headers=AUTH, client=("127.0.0.1", 1)) as client:
         client.get("/healthz")
+        assert ticked.wait(30), "the reaper's first tick did not end"
         for name, step in steps(client).items():
             store.counts.clear()
             runtime.calls.clear()

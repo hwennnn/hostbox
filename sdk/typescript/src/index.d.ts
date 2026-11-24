@@ -5,7 +5,7 @@ export type MachineState =
 export interface MachineData {
   id: string; name: string; state: MachineState; desiredState: "running" | "stopped" | "suspended" | "deleted"
   revision: number; operationId: string | null
-  template: { id: string; version: string; digest: string }
+  template: { id: string; version: string; digest: string; newerVersion: string | null }
   spec: { vcpus: number; memMiB: number; persistentDiskGiB: number }
   storage: { mountPath: string; persistent: boolean; limitEnforced: boolean; usedBytes: number | null }
   runtime: { kind: string; ready: boolean; instanceId: string | null; processesPreserved: boolean }

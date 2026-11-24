@@ -10,7 +10,7 @@ import pytest
 
 from hostbox.host.checks import report
 from hostbox.host.plan import VmCheck
-from hostbox.host.probe import HOSTBOXD, _uid_of, probe
+from hostbox.host.probe import CONTAINERS, HOSTBOXD, _uid_of, probe
 
 MEMINFO = "MemTotal: 16777216 kB\nMemAvailable: 15667200 kB\n"
 LINUX = {
@@ -19,7 +19,7 @@ LINUX = {
     "uname -m": "x86_64\n",
     "systemd-detect-virt --vm": "amazon\n",
     "docker version --format {{.Server.Version}}": "28.0.4\n",
-    "docker ps --format {{.Names}}": "web\ndb\n",
+    " ".join(CONTAINERS): "web\t\t\t\ndb\t\t\t\n",
     "tailscale status --json": '{"Version": "1.9", "BackendState": "Running"}',
 }
 
@@ -140,6 +140,20 @@ def test_probe_reads_the_rows_of_the_hosts_table(tmp_path, closed_port):
     assert found.tailscale_running
     assert found.install_id == "0b9c"
     assert found.containers == ("web", "db")
+
+
+def test_other_workloads_leave_out_this_installs_own_containers(tmp_path, closed_port):
+    write(tmp_path, "etc/hostbox/install_id", "0b9c\n")
+    running = [
+        "hostbox-m_1f\t0b9c\t\t", "hostbox-egress-0b9c\t0b9c\t\t",
+        "hostbox-copy-2a\t\t0b9c\t", "hostbox-hold-dev-ab12\t\t\tdev",
+        "hostbox-disk-3c\t0b9c\t\tdisk", "web\t\t\t",
+        "hostbox-m_9e\t77aa\t\t", "hostbox-copy-4d\t\t77aa\t",
+    ]  # fmt: skip
+    found = facts(tmp_path, closed_port, shell(LINUX | {
+        " ".join(CONTAINERS): "\n".join(running) + "\n",
+    }))  # fmt: skip
+    assert found.containers == ("web", "hostbox-m_9e", "hostbox-copy-4d")
 
 
 def test_tailscale_counts_only_when_running(tmp_path, closed_port):

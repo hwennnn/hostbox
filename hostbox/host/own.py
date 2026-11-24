@@ -24,6 +24,7 @@ BACKUPS = f"{DATA}/backup"
 SAVED = f"{BACKUPS}/.*.json"
 TEMPLATES = f"{DATA}/templates"
 FOUND = f"{DATA}/found.json"
+LABELLED = f"{DATA}/labelled.json"
 RUN = "/run/hostbox"
 UPGRADING = f"{DATA}/upgrading.json"
 APPLYING = f"{DATA}/applying.json"
@@ -42,7 +43,7 @@ POOL_IMAGE = "/var/lib/hostbox-pool.img"
 SETTINGS = (SERVICE, SLICE, SYSCTL, CONFIG, FIREWALL_PATH)
 WRITTEN = (
     *SETTINGS, TOKEN, INSTALL_ID, ADOPTED, PROVISIONAL, UPGRADING, APPLYING,
-    f"{TEMPLATES}/*/*", POOL_UNIT, POOL_IMAGE, SAVED, FOUND,
+    f"{TEMPLATES}/*/*", POOL_UNIT, POOL_IMAGE, SAVED, FOUND, LABELLED,
 )  # fmt: skip
 MADE_MARK, DONE_MARK = "made-by-hostbox", "unpacked"
 TOKEN_FORM = r"hbo_[A-Za-z0-9_-]{43}"
@@ -224,6 +225,15 @@ def found_record(box: Box, path: Path) -> bool:
         return False
 
 
+def labelled_record(box: Box, path: Path) -> bool:
+    try:
+        seen = json.loads(path.read_text()) if plain(box, path) else None
+        images = seen["images"] if isinstance(seen, dict) else None
+        return isinstance(images, list) and all(isinstance(x, str) for x in images)
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
 def control_socket(_: Box, path: Path) -> bool:
     return stat.S_ISSOCK(path.lstat().st_mode)
 
@@ -300,6 +310,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (f"{TEMPLATES}/.*.new", plain),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
     (FOUND, found_record),
+    (LABELLED, labelled_record),
     (RUN, run_folder),
     *((str(temporary(PurePosixPath(path))), plain) for path in WRITTEN),
 )

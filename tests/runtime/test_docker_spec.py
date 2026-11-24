@@ -16,6 +16,7 @@ from hostbox.runtime.base import SHELL
 from hostbox.runtime.disk_pool import DiskPool, whole_disk
 from hostbox.runtime.docker import (
     LAUNCH,
+    SAME,
     DockerRuntime,
     _Exec,
     copy_body,
@@ -39,7 +40,9 @@ class LimitlessPool(DiskPool):
 def test_a_copy_helper_has_no_network_and_cannot_write_its_source():
     config = copy_body("sha256:b", "from", "to", "ours", None, (1, 2))["HostConfig"]
     assert (config["NetworkMode"], config["CapDrop"]) == ("none", ["ALL"])
-    assert config["Mounts"][0]["ReadOnly"] and "ReadOnly" not in config["Mounts"][1]
+    assert config["Mounts"][0]["ReadOnly"] and not config["Mounts"][1]["ReadOnly"]
+    compare = copy_body("sha256:b", "from", "to", "ours", None, (0, 0), SAME)
+    assert all(mount["ReadOnly"] for mount in compare["HostConfig"]["Mounts"])
 
 
 def test_a_copy_helper_has_memory_and_process_limits():
@@ -525,6 +528,7 @@ def test_removing_a_foreign_pool_disk_does_nothing(tmp_path, containers):
 def test_a_folder_with_no_volume_is_a_half_made_disk_and_goes(tmp_path):
     pool = LimitlessPool(tmp_path)
     pool.folder("m-a").mkdir(parents=True)
+    os.utime(pool.folder("m-a"), (0, 0))  # once nothing has changed it for a tick
     asyncio.run(DockerRuntime("ours", volume_engine(), pool=pool).remove_disk("m-a"))
     assert not pool.folder("m-a").exists()
 

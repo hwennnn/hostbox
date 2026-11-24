@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -24,7 +25,7 @@ SPEC = base.InstanceSpec(
 class VolumeEngine:
     def __init__(self):
         self.volumes, self.launched = {}, []
-        self.fault, self.faults_left = None, 0
+        self.fault, self.faults_left, self.warnings = None, 0, []
 
     def fail(self, method, name, landed, times=1):
         self.fault, self.faults_left = (method, name, landed), times
@@ -38,7 +39,7 @@ class VolumeEngine:
             raise base.RuntimeUnavailable(f"{method} {name} was cut short")
 
     def matching(self, query):
-        wanted = json.loads(parse_qs(query)["filters"][0])["label"]
+        wanted = json.loads(parse_qs(query)["filters"][0]).get("label", [])
         pairs = [label.partition("=") for label in wanted]
         return [
             volume
@@ -58,9 +59,11 @@ class VolumeEngine:
             self.launched += [path] if method == "POST" else []
             return 404, None
         if url.path == "/volumes":
-            return 200, {"Volumes": self.matching(url.query)}
+            warned = {"Warnings": self.warnings} if self.warnings else {}
+            return 200, {"Volumes": [] if warned else self.matching(url.query)} | warned
         if url.path == "/volumes/create":
             made = body | {"Mountpoint": f"/v/{body['Name']}/_data"}
+            made["Options"] = body.get("DriverOpts")
             name = body["Name"]
             self.apply(method, name, lambda: self.volumes.setdefault(name, made))
             return 201, made
@@ -92,8 +95,8 @@ class HelperEngine(VolumeEngine):
             return 200, [
                 helper
                 for helper in self.helpers.values()
-                if wanted.get("label", [mark(helper)]) == [mark(helper)]
-                and set(wanted["volume"]) & set(helper["mounts"])
+                if set(wanted.get("label", [])) <= {mark(helper)}
+                and set(wanted.get("volume", [])) & set(helper["mounts"])
             ]
         if method == "DELETE" and url.path.startswith("/containers/"):
             self.helpers.pop(name, None)
@@ -348,8 +351,10 @@ async def test_a_failed_snapshot_removal_stays_listed_until_it_ends(volume, land
     engine.fail("DELETE", volume, landed)
     with pytest.raises(base.RuntimeUnavailable):
         await runtime.remove_snapshot("sn_1")
-    seal = snapshot_volumes("sn_1")[1]
-    kept = [] if (volume, landed) == (seal, True) else [base.SnapshotInfo("sn_1", 5)]
+    files, seal = snapshot_volumes("sn_1")
+    whole = (volume, landed) == (files, False)  # the copy goes first
+    listed = [base.SnapshotInfo("sn_1", 5 * whole, whole)]
+    kept = [] if (volume, landed) == (seal, True) else listed
     assert await runtime.list_snapshots() == kept
     await runtime.remove_snapshot("sn_1")
     assert await runtime.list_snapshots() == []
@@ -360,9 +365,49 @@ async def test_a_failed_snapshot_removal_stays_listed_until_it_ends(volume, land
 async def test_a_seal_with_no_copy_under_it_makes_no_disk():
     runtime, engine = await saved_snapshot()
     del engine.volumes[snapshot_volumes("sn_1")[0]]
+    assert await runtime.list_snapshots() == [base.SnapshotInfo("sn_1", 0, False)]
     with pytest.raises(base.DiskMissing):
         await runtime.ensure_disk("m_2", 1, "sn_1")
     assert await runtime.list_disks() == [base.DiskInfo("m_1", 2**30)]
+
+
+@pytest.mark.parametrize("taken, held", [("copy", 5), ("folder", 0), ("both", 0)])
+@bounded
+async def test_a_pool_snapshot_missing_a_part_is_hollow_and_holds_its_folder(
+    tmp_path, taken, held
+):
+    pool = QuotaFree(tmp_path)
+    runtime, engine = await saved_snapshot(pool)
+    if taken != "folder":
+        del engine.volumes[snapshot_volumes("sn_1")[0]]
+    if taken != "copy":
+        (tmp_path / "snapshots" / "sn_1").rmdir()  # another tool removed it
+    assert await runtime.list_snapshots() == [base.SnapshotInfo("sn_1", held, False)]
+    with pytest.raises(base.DiskMissing):
+        await runtime.ensure_disk("m_2", 1, "sn_1")
+    assert len(runtime.copies) == 1
+    await runtime.remove_snapshot("sn_1")
+    assert await runtime.list_snapshots() == []
+    assert not set(snapshot_volumes("sn_1")) & engine.volumes.keys()
+
+
+@bounded
+async def test_a_snapshot_saved_before_the_pool_is_whole_on_a_pool(tmp_path):
+    runtime, engine = await saved_snapshot()
+    runtime.pool = QuotaFree(tmp_path)
+    assert await runtime.list_snapshots() == [base.SnapshotInfo("sn_1", 5)]
+    await runtime.ensure_disk("m_2", 1, "sn_1")
+    assert "hostbox-disk-m_2" in engine.volumes
+
+
+@bounded
+async def test_a_pool_it_cannot_see_fails_the_listing_and_calls_nothing_hollow(
+    tmp_path,
+):
+    runtime, _ = await saved_snapshot(QuotaFree(tmp_path))
+    shutil.rmtree(tmp_path / "snapshots")  # as when the pool is not mounted
+    with pytest.raises(base.RuntimeUnavailable, match="mounted"):
+        await runtime.list_snapshots()
 
 
 @bounded
@@ -426,3 +471,22 @@ async def test_a_machine_is_deleted_only_with_its_last_volume(volume, landed, tm
     assert rig.machine().state is S.DELETED
     assert engine.volumes == {}
     rig.store.close()
+
+
+@bounded
+async def test_a_pool_folder_that_would_not_go_keeps_the_seal_for_the_retry(tmp_path):
+    pool = QuotaFree(tmp_path)
+    runtime, engine = await saved_snapshot(pool)
+    real = pool.remove
+
+    async def stuck(*_):
+        raise base.RuntimeUnavailable("the pool would not let go")
+
+    pool.remove = stuck
+    with pytest.raises(base.RuntimeUnavailable):
+        await runtime.remove_snapshot("sn_1")
+    assert [s.snapshot_id for s in await runtime.list_snapshots()] == ["sn_1"]
+    pool.remove = real
+    await runtime.remove_snapshot("sn_1")
+    assert await runtime.list_snapshots() == []
+    assert not (tmp_path / "snapshots" / "sn_1").exists()

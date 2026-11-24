@@ -60,7 +60,7 @@ def test_pool_counts_match_store(store):
         "running": 2, "starting": 2, "stopped": 1, "suspended": 0, "error": 0,
     }  # fmt: skip
     assert answer["orphans"] == {
-        "instances24h": 0, "disks": 0, "snapshots": 0, "foreign": 0,
+        "instances24h": 0, "disks": 0, "snapshots": 0, "foreign": 0, "bytes": 0,
     }  # fmt: skip
     assert answer["invariantViolations"] == 0
     assert answer["disk"].pop("measuredAt") <= answer["lastReconcileAt"]

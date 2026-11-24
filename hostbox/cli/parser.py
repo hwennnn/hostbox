@@ -96,9 +96,11 @@ def add_create(add) -> None:
     parser = add("create", commands.create, "make a machine and start it")
     parser.set_defaults(maker=True)
     add_settings(parser)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--template", metavar="T", help="id or id@version")
-    source.add_argument("--snapshot", metavar="S", help="start from this snapshot")
+    parser.add_argument("--template", metavar="T", help="id or id@version")
+    parser.add_argument(
+        "--snapshot", metavar="S", help="start from this snapshot, on its template "
+        "unless --template names another",
+    )  # fmt: skip
     parser.add_argument("--vcpus", type=int, metavar="N")
     parser.add_argument("--mem-mib", type=int, metavar="M")
     parser.add_argument("--disk-gib", type=int, metavar="G")

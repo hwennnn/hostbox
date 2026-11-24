@@ -29,7 +29,7 @@ class SeeingDocker(FakeDocker):
         self.tags |= {"hostbox-template-base:aaaaaaaaaaaa": PINNED}
         self.tags["hostbox-template-base:latest"] = MOVED
 
-    def __call__(self, *argv, text=True):
+    def __call__(self, *argv, text=True, step=None):
         if argv[0] == "build":
             context = Path(argv[-1])
             self.seen = sorted(p.name for p in context.rglob("*") if p.is_file())
@@ -119,7 +119,7 @@ def test_a_template_with_no_sources_names_the_dockerfile_way(release, capsys):
 
 
 def test_a_host_without_docker_says_so_and_what_works(release, monkeypatch, capsys):
-    def no_docker(*argv, text=True):
+    def no_docker(*argv, text=True, step=None):
         raise FileNotFoundError(2, "No such file or directory", "docker")
 
     monkeypatch.setattr(template, "docker", no_docker)

@@ -3,11 +3,12 @@ import sys
 from contextlib import closing
 from dataclasses import asdict, replace
 
-from hostbox.cli.commands import show, table
+from hostbox.cli.commands import counted, older, show, table
 from hostbox.cli.host import held, owner, target
+from hostbox.cli.template import size
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
-from hostbox.host import debian
+from hostbox.host import debian, working
 from hostbox.host import install as host
 from hostbox.host.checks import Finding, Report, Verdict, report
 from hostbox.host.install import pool_memory, saved_pool_line
@@ -28,19 +29,106 @@ PRUNES = (
     "hostbox's holders, as `docker container prune --filter label!=hostbox.hold` does"
 )
 
+MOVE = (
+    "A machine keeps the version it was made from. To move one, stop it, save it with "
+    "hostbox snapshot save MACHINE --name NAME, and make a new machine with hostbox "
+    "create --snapshot NAME --template ID: it holds a copy of /data, where home is, "
+    "on the newest version, with a new id and the settings create gives it"
+)
+OLDER = "{} an older version of {} template: {}; hostbox ls marks each"
+GONE = (
+    "{} a version of {} template that is no longer on this host: {}; hostbox "
+    "template ls lists the versions it has"
+)
 
-def pool_answer(box) -> dict | None:
+
+MISSING = (
+    "{} missing, and nothing can be made from {}: the host no longer has the copy, "
+    "as when another tool removed volumes or a folder of hostbox's; run {}"
+)
+ORPHANS = (
+    "{} that nothing of this install names hold {}, which no machine or snapshot "
+    "can use; hostbox admin gc lists each with its size, and removes them with "
+    "--disks --snapshots --yes"
+)
+
+
+def answer(box, path: str) -> dict | None:
     try:
         with closing(owner(box)) as client:
-            return client.request("GET", "/v1/pool", budget=0, timeout=5)
+            return client.request("GET", path, budget=0, timeout=5)
     except (HostboxError, OSError):
         return None
 
 
 def pruned(box) -> tuple[Finding, ...]:
     """A holder put back since hostboxd started is evidence another tool prunes."""
-    count = (pool_answer(box) or {}).get("holdersPutBack", 0)
+    count = (answer(box, "/v1/pool") or {}).get("holdersPutBack", 0)
     return (Finding("Prunes", Verdict.WARN, PRUNES.format(count)),) if count else ()
+
+
+def orphaned(box) -> tuple[Finding, ...]:
+    found = (answer(box, "/v1/pool") or {}).get("orphans") or {}
+    kinds = [("disks", "orphan disk"), ("snapshots", "orphan snapshot")]
+    said = [counted(found[k], noun) for k, noun in kinds if found.get(k)]
+    if not said:
+        return ()
+    held = size(found.get("bytes", 0))
+    return (Finding("Orphans", Verdict.WARN, ORPHANS.format(" and ".join(said), held)),)
+
+
+def missing(box) -> tuple[Finding, ...]:
+    found = (answer(box, "/v1/snapshots") or {}).get("snapshots", [])
+    names = [s["name"] for s in found if s["state"] == "missing"]
+    if not names:
+        return ()
+    one = len(names) == 1
+    count = "1 snapshot is" if one else f"{len(names)} snapshots are"
+    rm = ", ".join(f"hostbox snapshot rm {name}" for name in names)
+    said = MISSING.format(count, "it" if one else "them", rm)
+    return (Finding("Snapshots", Verdict.WARN, said),)
+
+
+def named(box) -> tuple[list[str], list[str]]:
+    """The machines on an older version, and those whose version the runtime no
+    longer lists, from every page, with no retry, so a hostboxd that is down costs
+    one refusal."""
+    machines, asked = [], {"limit": 200}
+    try:
+        with closing(owner(box)) as client:
+            listing = client.request("GET", "/v1/templates", budget=0, timeout=5)
+            while True:
+                page = client.request(
+                    "GET", "/v1/machines", params=asked, budget=0, timeout=5
+                )
+                machines += page["machines"]
+                if not page["nextCursor"]:
+                    break
+                asked["cursor"] = page["nextCursor"]
+        have = {(x["id"], x["version"]) for x in listing["templates"]}
+        on = [(m["name"], *(m["template"][k] for k in ("id", "version")))
+              for m in machines]  # fmt: skip
+    except (HostboxError, OSError, KeyError, TypeError):
+        return [], []
+    ids = {id for id, _ in have}
+    gone = [n for n, id, v in on if id in ids and (id, v) not in have]
+    return sorted(m["name"] for m in machines if older(m)), sorted(gone)
+
+
+def listed(names: list[str], said: str) -> str:
+    many = len(names) > 1
+    count = f"{len(names)} machine" + ("s run" if many else " runs")
+    shown = ", ".join(names[:5]) + (f", and {len(names) - 5} more" * (len(names) > 5))
+    return said.format(count, "their" if many else "its", shown)
+
+
+def older_machines(box) -> tuple[Finding, ...]:
+    older_ones, gone = named(box)
+    said = [listed(older_ones, OLDER)] * bool(older_ones)
+    said += [listed(gone, GONE)] * bool(gone)
+    if not said:
+        return ()
+    return (Finding("Templates", Verdict.WARN, ". ".join([*said, MOVE])),)
 
 
 def packages(box) -> tuple[Finding, ...]:
@@ -50,6 +138,11 @@ def packages(box) -> tuple[Finding, ...]:
 def upgrade_left(box) -> tuple[Finding, ...]:
     line = host.unfinished_line(host.left_unfinished(box))
     return (Finding("Upgrade", Verdict.WARN, line),) if line else ()
+
+
+def copies_left(box) -> tuple[Finding, ...]:
+    line = working.left(box)
+    return (Finding("Release copies", Verdict.WARN, line),) if line else ()
 
 
 def text(
@@ -156,7 +249,8 @@ def run(_: None, args) -> int:
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
-    more = upgrade_left(box) + packages(box) + pruned(box)
+    more = upgrade_left(box) + copies_left(box) + packages(box) + pruned(box)
+    more += missing(box) + orphaned(box) + older_machines(box)
     found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))

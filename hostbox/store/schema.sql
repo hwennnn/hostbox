@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS tokens (
     sha256 TEXT NOT NULL UNIQUE, created TEXT NOT NULL, expires TEXT, last_used TEXT, revoked TEXT,
     made_by TEXT
 ) STRICT;
+CREATE INDEX IF NOT EXISTS tokens_made_by ON tokens (made_by) WHERE made_by IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS secrets (
     name TEXT PRIMARY KEY, value TEXT NOT NULL, delivery TEXT NOT NULL, hosts TEXT NOT NULL,
