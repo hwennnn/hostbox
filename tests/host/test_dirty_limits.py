@@ -32,8 +32,8 @@ def test_a_host_with_other_work_keeps_its_own_dirty_limits(
     box, machine, release, tmp_path
 ):
     said = heard(box, release, BUSY)
-    assert "Leaves vm.dirty_bytes and vm.dirty_background_bytes as they are" in said
-    assert "gets its writer killed; --dirty-limits sets them" in said
+    assert "whether the kernel holds a machine's writes: where the writer" in said
+    assert "else leaves them" in said and "--dirty-limits sets them" in said
     sysctl, config = files(machine)
     assert "vm." not in sysctl and config["pool"]["dirty_limits"] is False
     host.install(box, release, AFTER)

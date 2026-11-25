@@ -890,6 +890,19 @@ def test_templates_are_the_images_template_build_tagged():
     ]  # fmt: skip
 
 
+def test_an_image_listed_by_the_label_filter_without_the_label_is_no_template():
+    # Docker 29 on the containerd image store lists an image that an import or a
+    # removal is part way through under the filter, with its labels empty.
+    base = {"Id": f"sha256:{'a' * 64}", "Labels": {"hostbox.template": "base"},
+            "RepoTags": ["hostbox-template-base:latest"]}  # fmt: skip
+    torn = {"Id": f"sha256:{'b' * 64}", "Labels": {}, "RepoTags": ["other:x"]}
+    engine = Mock()
+    listing = [base, torn | {"Labels": None}, torn]
+    engine.request = AsyncMock(return_value=(200, listing))
+    listed = asyncio.run(DockerRuntime("ours", engine).list_templates())
+    assert [x.version for x in listed] == ["a" * 12]
+
+
 def test_every_version_template_build_tagged_is_listed_and_latest_last():
     def image(id, created, *tags):
         labels = {"hostbox.template": "base"}

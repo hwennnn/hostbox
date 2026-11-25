@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[2] / "scripts/dirty-cost.sh"
+# A shell cannot trap a signal ignored when it started, as in a background job.
+SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # One stand-in for sudo, docker, the writer, and sysctl with Linux's pairing:
 # writing one of a pair zeroes the other only when the value changes.
 STUB = r"""
@@ -75,7 +77,10 @@ def dirty_cost(tmp_path, step, values=NORMAL, container="mine", **stub):
     env |= {"PATH": f"{bin}:{os.environ['PATH']}", "STUB": str(tmp_path)}
     env["DIR"] = str(tmp_path / "data")
     run = ["bash", str(SCRIPT), *step.split()]
-    done = subprocess.run(run, capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(
+        run, capture_output=True, text=True, env=env, timeout=60,
+        preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in SIGNALS],
+    )  # fmt: skip
     calls = (tmp_path / "calls").read_text() if (tmp_path / "calls").exists() else ""
     return done, json.loads((tmp_path / "values").read_text()), calls
 

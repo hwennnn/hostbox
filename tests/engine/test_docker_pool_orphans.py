@@ -104,6 +104,10 @@ KEPT_BY = {
         volume(e, "elsewhere-1", "", p / SNAP),
         volume(e, "elsewhere-2", "", p / DISK),
     ],
+    "a volume on another spelling of the folder, or inside it": lambda e, r, p: [
+        volume(e, "elsewhere-1", "", f"{p / SNAP}/."),
+        volume(e, "elsewhere-2", "", f"{p}/disks/../{DISK}/kept"),
+    ],
     "a save and a restore under way": lambda e, r, p: [
         volume(e, "hostbox-copy-sn_1", "ours", p / SNAP),
         volume(e, "hostbox-upper-m_1", "ours", p / DISK),
@@ -129,9 +133,14 @@ KEPT_BY = {
 async def test_a_pool_folder_something_names_is_never_an_orphan(tmp_path, kept_by):
     rig, runtime, engine = await left_behind(tmp_path)
     KEPT_BY[kept_by](engine, runtime, tmp_path)
-    assert [s.snapshot_id for s in await runtime.list_snapshots()] == []
-    answer = await rig.reconciler.gc(True, True)
-    assert answer["removed"]["snapshots"] == answer["removed"]["disks"] == []
+    if engine.warnings:  # lists nothing, so nothing is decided from it
+        for listing in (runtime.list_snapshots(), rig.reconciler.gc(True, True)):
+            with pytest.raises(base.RuntimeUnavailable, match="in part"):
+                await listing
+    else:
+        assert [s.snapshot_id for s in await runtime.list_snapshots()] == []
+        answer = await rig.reconciler.gc(True, True)
+        assert answer["removed"]["snapshots"] == answer["removed"]["disks"] == []
     ours = any("ours" in v["Labels"].values() for v in engine.volumes.values())
     for remove, id in [(runtime.remove_snapshot, "sn_1"), (runtime.remove_disk, "m_1")]:
         with suppress(base.DiskBusy, base.RuntimeUnavailable):  # decided here again
@@ -172,6 +181,7 @@ async def test_a_save_and_a_restore_take_the_lock_before_they_use_a_folder(tmp_p
                  asyncio.create_task(runtime.ensure_disk("m_2", 1, "sn_1"))]
         await asyncio.sleep(0.05)
         assert not (tmp_path / "snapshots/sn_2").exists()
+        assert not (tmp_path / "disks/m_2").exists()  # nor is a new disk's folder made
         assert not runtime._reading["sn_1"]
     runtime.gate.set()
     await asyncio.gather(*tasks)

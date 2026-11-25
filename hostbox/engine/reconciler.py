@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -167,7 +168,8 @@ class Reconciler:
         self._went: set[t.InstanceId] = set()
         self.reclaiming: dict[tuple[str, str], float] = {}
         self.moving: asyncio.Task[None] | None = None
-        self.unmoved: dict[str, tuple[datetime, str]] = {}  # when to try again, why
+        self.unmoved: dict[str, tuple[datetime, str, str]] = {}  # when, why, its code
+        self.unpooled: set[str] = set()  # outside the pool at the last listing
 
     @property
     def disk_use_bytes(self) -> int:
@@ -303,15 +305,20 @@ class Reconciler:
         except base.RuntimeUnavailable as why:
             return logging.warning("cannot list snapshots outside the pool: %s", why)
         self.unmoved = {id: kept for id, kept in self.unmoved.items() if id in unpooled}
+        self.unpooled = set(unpooled)
         for id in sorted(due.intersection(unpooled)):
+            self.unmoved.pop(id, None)  # moving now: it waits, and has not failed
             try:
-                await self._runtime.pool_snapshot(id)
+                moved = await self._runtime.pool_snapshot(id)
             except (base.DiskBusy, base.RuntimeUnavailable, OSError) as why:
-                self.unmoved[id] = (self._now() + MOVE_AGAIN, str(why))
+                full = isinstance(why, OSError) and why.errno == errno.ENOSPC
+                code = "no_room" if full else getattr(why, "code", "other")
+                self.unmoved[id] = (self._now() + MOVE_AGAIN, str(why), code)
                 said = "snapshot %s stays out of the pool, where a prune can take it"
                 logging.warning(f"{said}, and is tried in an hour: %s", id, why)
             else:
-                self.unmoved.pop(id, None)
+                if moved:  # not when it was left to wait, as a restore reading it is
+                    self.unpooled.discard(id)
 
     async def _measure(self, seen: _Tick, asked: bool, looked: datetime) -> None:
         """Snapshot sizes are the tick's listing, so the measurement began then."""

@@ -72,7 +72,7 @@ class Lima:
         flags = dict(force=False, adopt=False, resize=False, expose=False,
                      require_vm=False, runtime=None, pool_gib=None, dirty_limits=None,
                      pool_mem_mib=None, source=self.tarball, yes=False,
-                     sha256=self.digest)  # fmt: skip
+                     sha256=self.digest, measure_dirty_limits=False)  # fmt: skip
         return mac.install(
             None, Namespace(**flags | given), facts=facts or here(), run=self,
             taken=lambda: None, ready=lambda: None,

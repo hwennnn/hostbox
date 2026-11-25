@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import ssl
 from contextlib import suppress
 
@@ -347,3 +348,15 @@ def test_a_host_longer_than_a_common_name_is_named_whole_in_its_certificate(
     decoded = ssl._ssl._test_decode_cert(str(tmp_path / "leaf.pem"))
     assert decoded["subjectAltName"] == (("DNS", host),)
     assert all(len(value) <= 64 for ((_, value),) in decoded["subject"])
+
+
+def test_nothing_the_proxy_says_holds_the_value_or_the_placeholder(pki, caplog, capfd):
+    async def scenario(proxy, ask, heard):
+        await ask(LISTED, get(KEY), get(KEY, "X-Api-Key"))
+        await ask(OTHER, get(KEY, "X-Api-Key"))
+        assert any(REAL.encode() in h for h in heard)
+
+    caplog.set_level(logging.DEBUG)
+    run(pki, scenario)
+    said = caplog.text + "".join(capfd.readouterr())
+    assert REAL not in said and "other-real" not in said and KEY not in said

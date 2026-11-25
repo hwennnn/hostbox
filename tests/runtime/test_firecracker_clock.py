@@ -160,3 +160,23 @@ def test_a_refused_reseed_leaves_the_restore_starting(guest):
 def test_an_agent_without_the_reseed_frame_resumes_its_own_image(guest, caplog):
     assert restore(guest, STATS, SET, CLOSE) == "ready"
     assert caplog.messages == [f"i_1: {firecracker.OLD_SEED}"]
+
+
+def test_an_old_agent_is_kept_by_what_it_lacks_until_its_record_goes(
+    guest, tmp_path, monkeypatch
+):
+    ready(guest, STATS, CLOSE)
+    assert guest.runtime.old_agents == {"i_1": ("clock",)}
+    assert restore(guest, STATS, CLOSE, CLOSE) == "ready"
+    assert guest.runtime.old_agents == {"i_1": ("clock", "reseed")}
+    again = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    assert again.old_agents == {"i_1": ("clock", "reseed")}
+    for name in ("_owns", "_give_back", "_unlock"):
+        monkeypatch.setattr(again, name, lambda *_: False)
+    again._reclaim(again._read("i_1"))
+    assert again.old_agents == {} and again._read("i_1") is None
+
+
+def test_a_new_agent_is_no_old_agent(guest):
+    assert restore(guest, STATS, SET, SEEDED) == "ready"
+    assert guest.runtime.old_agents == {}

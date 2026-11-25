@@ -117,7 +117,7 @@ def test_an_unnamed_version_goes_with_its_holder_and_gives_back_its_own_bytes():
     assert asyncio.run(runtime.remove_template("dev", old)) == 300 * MiB
     assert [x["Id"][7:19] for x in engine.images] == [NEW, NEW]
     asyncio.run(runtime.hold_templates())
-    held = {f"hostbox-hold-{x}-{NEW}" for x in ("base", "dev")}
+    held = {f"hostbox-hold-ours-{x}-{NEW}" for x in ("base", "dev")}
     assert runtime.put_back == 0 and set(engine.containers) == held
 
 
@@ -146,7 +146,7 @@ def test_a_holder_of_a_version_built_from_it_does_not_keep_the_older_one():
     runtime, old = runtime_on(engine), engine.images[0]["Id"]
     engine.children = {engine.images[1]["Id"]: old}  # the filter gives both holders
     assert asyncio.run(runtime.remove_template("dev", old)) > 0
-    assert set(engine.containers) == {f"hostbox-hold-dev-{NEW}"}
+    assert set(engine.containers) == {f"hostbox-hold-ours-dev-{NEW}"}
 
 
 def test_one_hostbox_did_not_label_or_build_the_newest_and_base_stay(tmp_path):
@@ -168,7 +168,8 @@ def test_one_hostbox_did_not_label_or_build_the_newest_and_base_stay(tmp_path):
     with builds.tagging(tmp_path), pytest.raises(base.RuntimeUnavailable):
         asyncio.run(runtime.remove_template("dev", built["Id"]))
     assert engine.deleted == [] and len(engine.images) == 4 and built["RepoTags"]
-    assert {"owners-service", f"hostbox-hold-dev-{'c' * 12}"} <= set(engine.containers)
+    held = {"owners-service", f"hostbox-hold-ours-dev-{'c' * 12}"}
+    assert held <= set(engine.containers)
 
 
 def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
@@ -180,11 +181,11 @@ def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
     with pytest.raises(base.RuntimeUnavailable, match=DISK):
         asyncio.run(runtime.remove_template("dev", old))
     assert engine.containers[DISK]["ImageID"] == old and engine.deleted == []
-    assert f"hostbox-hold-dev-{OLD}" in engine.containers
+    assert f"hostbox-hold-ours-dev-{OLD}" in engine.containers
     engine.images.append(newest)
     runtime.newest = None  # listed again at the next make
     assert asyncio.run(runtime.remove_template("dev", old)) > 0
-    assert set(engine.containers) == {DISK, f"hostbox-hold-dev-{NEW}"}
+    assert set(engine.containers) == {DISK, f"hostbox-hold-ours-dev-{NEW}"}
     keep = engine.containers[DISK]
     assert keep["ImageID"][7:19] == NEW and labels.items() <= keep["Labels"].items()
     assert keep["Mounts"] == [{"Type": "volume", "Name": "hostbox-m1-home"}]

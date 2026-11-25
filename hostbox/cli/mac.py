@@ -39,7 +39,7 @@ LOOK = (
     f"look at limactl shell {mac.NAME} sudo journalctl -u hostboxd, and at "
     f"~/.lima/{mac.NAME}/ha.stderr.log for the port forward"
 )
-PASSED = ("force", "adopt", "resize", "require_vm", "yes")
+PASSED = ("force", "adopt", "resize", "require_vm", "yes", "measure_dirty_limits")
 KEPT = (
     f"The virtual machine {mac.NAME} is stopped and keeps every machine: hostbox up "
     f"starts it, and hostbox host uninstall --purge deletes it."

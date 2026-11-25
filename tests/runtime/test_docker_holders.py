@@ -3,7 +3,7 @@ import json
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
-from hostbox.runtime.docker import HOLD, TEMPLATE, DockerRuntime
+from hostbox.runtime.docker import HOLD, INSTALL, TEMPLATE, DockerRuntime
 
 OLD, NEW = "a" * 12, "b" * 12
 
@@ -57,16 +57,16 @@ def holding(engine, only=lambda template_id: True):
 def test_each_listed_version_gets_a_holder_that_comes_back_when_removed():
     engine = Engine(image("base", OLD, OLD), image("base", NEW, "latest", NEW))
     runtime = holding(engine)
-    assert set(engine.containers) == {f"hostbox-hold-base-{v}" for v in (OLD, NEW)}
-    body = engine.containers[f"hostbox-hold-base-{OLD}"]["Body"]
+    assert set(engine.containers) == {f"hostbox-hold-ours-base-{v}" for v in (OLD, NEW)}
+    body = engine.containers[f"hostbox-hold-ours-base-{OLD}"]["Body"]
     assert body["Image"] == f"hostbox-template-base:{OLD}"
     assert body["Entrypoint"] == ["/usr/local/bin/hostbox-init"]
     assert body["HostConfig"] == {"NetworkMode": "none"}
-    assert body["Labels"] == {HOLD: "base"}
+    assert body["Labels"] == {INSTALL: "ours", HOLD: "base"}
     assert not any(path.endswith("/start") for _, path in engine.calls)
     engine.containers.clear()  # docker container prune
     asyncio.run(runtime.hold_templates())
-    assert set(engine.containers) == {f"hostbox-hold-base-{v}" for v in (OLD, NEW)}
+    assert set(engine.containers) == {f"hostbox-hold-ours-base-{v}" for v in (OLD, NEW)}
 
 
 def test_a_built_versions_holder_goes_once_nothing_lists_the_version():
@@ -74,14 +74,14 @@ def test_a_built_versions_holder_goes_once_nothing_lists_the_version():
     runtime = holding(engine)
     engine.images[0]["RepoTags"] = []  # its tag removed by hand
     asyncio.run(runtime.hold_templates())
-    assert set(engine.containers) == {f"hostbox-hold-shop-{NEW}"}
+    assert set(engine.containers) == {f"hostbox-hold-ours-shop-{NEW}"}
 
 
 def test_a_version_tagged_only_latest_is_held_by_its_id():
     """What a rollback to a release from before holders leaves."""
     engine = Engine(image("base", OLD, "latest"))
     holding(engine)
-    body = engine.containers[f"hostbox-hold-base-{OLD}"]["Body"]
+    body = engine.containers[f"hostbox-hold-ours-base-{OLD}"]["Body"]
     assert body["Image"] == f"sha256:{OLD}{'0' * 52}"
 
 
@@ -98,7 +98,7 @@ def test_only_the_templates_it_is_given_are_held_or_released():
     labels = {HOLD: "base"}
     engine.containers[gone] = {"Id": gone, "Names": [f"/{gone}"], "Labels": labels}
     holding(engine, only=lambda template_id: template_id == "mine")
-    assert set(engine.containers) == {gone, f"hostbox-hold-mine-{NEW}"}
+    assert set(engine.containers) == {gone, f"hostbox-hold-ours-mine-{NEW}"}
     engine.calls.clear()
     holding(engine, only=None)
     assert engine.calls == []
@@ -106,12 +106,12 @@ def test_only_the_templates_it_is_given_are_held_or_released():
 
 def test_a_holder_name_another_container_has_is_said_and_not_tried_by_id(caplog):
     engine = Engine(image("base", NEW, "latest", NEW))
-    engine.taken.add(f"hostbox-hold-base-{NEW}")
+    engine.taken.add(f"hostbox-hold-ours-base-{NEW}")
     holding(engine)
     assert not engine.containers and len(engine.calls) == 3
     assert caplog.messages == [
-        f"cannot hold hostbox-hold-base-{NEW}: 409 "
-        f"{{'message': 'the name /hostbox-hold-base-{NEW} is already in use'}}"
+        f"cannot hold hostbox-hold-ours-base-{NEW}: 409 "
+        f"{{'message': 'the name /hostbox-hold-ours-base-{NEW} is already in use'}}"
     ]
 
 
@@ -128,10 +128,10 @@ def test_a_version_from_before_the_install_is_held_only_while_this_install_names
         (OLD, True), (NEW, False)
     ]  # fmt: skip
     asyncio.run(runtime.hold_templates())
-    assert set(engine.containers) == {f"hostbox-hold-dev-{NEW}"}
+    assert set(engine.containers) == {f"hostbox-hold-ours-dev-{NEW}"}
     named.add(("dev", OLD))  # a machine of this install made from it
     asyncio.run(runtime.hold_templates())
-    assert set(engine.containers) == {f"hostbox-hold-dev-{v}" for v in (OLD, NEW)}
+    assert set(engine.containers) == {f"hostbox-hold-ours-dev-{v}" for v in (OLD, NEW)}
     named.clear()
     real = engine.request
 
@@ -142,8 +142,8 @@ def test_a_version_from_before_the_install_is_held_only_while_this_install_names
 
     runtime.engine = Mock(request=late)
     asyncio.run(runtime.hold_templates())
-    assert f"hostbox-hold-dev-{OLD}" in engine.containers
+    assert f"hostbox-hold-ours-dev-{OLD}" in engine.containers
     runtime.engine = Mock(request=real)
     named.clear()
     asyncio.run(runtime.hold_templates())
-    assert set(engine.containers) == {f"hostbox-hold-dev-{NEW}"}
+    assert set(engine.containers) == {f"hostbox-hold-ours-dev-{NEW}"}

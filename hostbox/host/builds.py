@@ -150,12 +150,12 @@ def made(data: Path, image: str) -> None:
             durable.write(data / "images.json", json.dumps(record).encode())
 
 
-COUNT = "{{len .RepoTags}}"
+COUNT, JSON = "{{len .RepoTags}}", "{{json .RepoTags}}"
 
 
-def unmade(data: Path, docker: Callable[..., str]) -> list[str]:
+def unmade(data: Path, docker: Callable[..., str]) -> dict[str, str]:
     """What builds made goes by id, without force, each child before its parent and
-    no parent with it, while no tag and no container holds it: what stays is named."""
+    no parent with it, while no tag and no container holds it: what stays, and why."""
     record = durable.read_json(data / "images.json") or {}
     left = record.get("images", [])
     said: dict[str, str] = {}
@@ -180,7 +180,50 @@ def unmade(data: Path, docker: Callable[..., str]) -> list[str]:
     if (data / "images.json").exists():
         record["images"] = left
         durable.write(data / "images.json", json.dumps(record).encode())
-    return [f"Image {image} stays: {said[image]}" for image in left]
+    return {image: said[image] for image in left}
+
+
+def tags_of(docker: Callable[..., str], image: str) -> list[str]:
+    try:
+        return json.loads(docker("image", "inspect", "--format", JSON, image)) or []
+    except (Failed, ValueError):
+        return []
+
+
+def ours(tags: list[str]) -> list[str]:
+    """The tags hostbox gives; any other on an image is its owner's to remove."""
+    return [tag for tag in tags if tag.startswith("hostbox-template-")]
+
+
+def plain(said: str) -> str:
+    """The engine's words on one line, without control bytes, and no longer than 300."""
+    said = " ".join("".join(c if c.isprintable() else " " for c in said).split())
+    return said if len(said) <= 300 else said[:300] + "…"
+
+
+def staying(docker: Callable[..., str], said: dict[str, str]) -> list[str]:
+    """Each image `unmade` left that is still on the engine, with why, and the one
+    command that removes them once what keeps them is gone: a tagged one by its tags,
+    an untagged one by its id, each child before its parent, and no parent with it."""
+    rows, rmi = [], []
+    for image in reversed(said):  # recorded as made, so each parent before its child
+        if not now(docker, image):
+            continue
+        tags = tags_of(docker, image)
+        why = f"it carries the tag{'s' * (len(tags) > 1)} {' '.join(tags)}"
+        if tags and not ours(tags):
+            why += ", not hostbox's, so it is left out of the command"
+        rows.append(f"  {image[7:19]} {' '.join(tags) or 'untagged'}: "
+                    f"{why if tags else plain(said[image]).rstrip('.')}.")  # fmt: skip
+        rmi += ours(tags) if tags else [image]
+    if not rows:
+        return []
+    return [
+        "Images this install's builds made stay on the engine:", *rows,
+        f"Once nothing named above keeps them, these {len(rows)} images go: "
+        f"docker rmi --no-prune {' '.join(rmi)}" if rmi else "None carries a tag "
+        "of hostbox's, so hostbox names no command for them.",
+    ]  # fmt: skip
 
 
 def kept_since(

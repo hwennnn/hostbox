@@ -125,6 +125,14 @@ class HostRefused(RuntimeUnavailable):
     """The host refused a step, as a missing permission does: waiting mends nothing."""
 
 
+@dataclass(eq=False)
+class MoveFailed(RuntimeUnavailable):
+    """A snapshot's move into the pool failed. `code` is a class of why that names
+    no path or volume: no_room, not_own_volume, copy_failed, or other."""
+
+    code: str = "other"
+
+
 class NotSent(RuntimeUnavailable):
     """A call that failed before any of it was sent, so from exec nothing ran."""
 

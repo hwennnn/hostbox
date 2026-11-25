@@ -11,6 +11,14 @@ from hostbox import durable
 from hostbox.host.steps import Steps
 
 NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+SOCKET = "/var/run/docker.sock"  # hostboxd's engine: its unit sets no DOCKER_HOST
+# Each picks an engine, or how to reach one, over DOCKER_HOST.
+CHOSEN_ELSEWHERE = (
+    "DOCKER_CONTEXT",
+    "DOCKER_TLS",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+)
 
 
 class Failed(Exception):
@@ -19,14 +27,25 @@ class Failed(Exception):
         self.out = out  # what the command wrote on stdout before it failed
 
 
+def environment(argv: Sequence[str]) -> dict[str, str] | None:
+    """For `docker`, one that reaches hostboxd's engine whatever the caller's
+    variables and Docker config pick, since DOCKER_HOST beats a config's current
+    context; for anything else, None, so the caller's."""
+    if not argv or PurePath(argv[0]).name != "docker":
+        return None
+    kept = {k: v for k, v in os.environ.items() if k not in CHOSEN_ELSEWHERE}
+    return kept | {"DOCKER_HOST": f"unix://{SOCKET}"}
+
+
 def strict(argv: Sequence[str], heard: Callable[[str], None] | None = None) -> str:
     """Its stdout. With `heard`, each line on its stderr goes there as it comes."""
     if heard:
         return streamed(argv, heard)
     try:
         done = subprocess.run(
-            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True
-        )
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            env=environment(argv),
+        )  # fmt: skip
     except OSError as why:
         raise Failed(f"{argv[0]}: {why}") from why
     if done.returncode:
@@ -39,8 +58,9 @@ def streamed(argv: Sequence[str], heard: Callable[[str], None]) -> str:
     pipe, out = subprocess.PIPE, []
     try:
         child = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe, text=True
-        )
+            argv, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe, text=True,
+            env=environment(argv),
+        )  # fmt: skip
     except OSError as why:
         raise Failed(f"{argv[0]}: {why}") from why
     with child:

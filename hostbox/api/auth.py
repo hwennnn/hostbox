@@ -30,7 +30,7 @@ UPLOAD = re.compile(r"/v1/machines/[^/]+/files")
 OWNER_FORM = re.compile(r"hbo_[A-Za-z0-9_-]{43}")
 CALLER: ContextVar[t.Token | None] = ContextVar("CALLER")
 # uvicorn prints this logger at INFO, and the root logger prints only warnings.
-LOG = logging.getLogger("uvicorn.error")
+LOG = logging.getLogger(__name__)
 ENDED = "the token is wrong, revoked, or expired"
 TOKEN_POLL_SECONDS = 0.05
 HOLDER = "hostbox.holder"

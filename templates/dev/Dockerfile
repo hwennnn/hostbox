@@ -32,12 +32,13 @@ RUN curl -fsSL --retry 3 https://registry.npmjs.org/corepack/-/corepack-0.36.0.t
     && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
     && corepack enable \
     && ln -s bun /usr/local/bin/bunx \
-    && ln -s /usr/local/go/bin/* /opt/rustup/toolchains/*/bin/* /opt/cargo/bin/rustup /usr/local/bin/ \
+    && ln -s /usr/local/go/bin/* /opt/rustup/toolchains/*/bin/* /usr/local/bin/ \
     && chmod 755 /usr/local/lib/hostbox-toolchain \
-    && for tool in cargo rustc rustdoc cargo-clippy clippy-driver cargo-fmt rustfmt go gofmt npm npx uv uvx corepack bun bunx; do \
+    && for tool in cargo rustc rustdoc cargo-clippy clippy-driver cargo-fmt rustfmt go gofmt npm npx uv uvx corepack yarn yarnpkg pnpm pnpx bun bunx; do \
         mv /usr/local/bin/$tool /usr/local/bin/.$tool; \
         ln -s /usr/local/lib/hostbox-toolchain /usr/local/bin/$tool; done \
     && ln -sf .bun /usr/local/bin/.bunx \
+    && ln -s /usr/local/lib/hostbox-toolchain /usr/local/bin/rustup \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && dpkg-query -W > /etc/hostbox/dev-packages \
     && rm -rf /tmp/* /root/.cache

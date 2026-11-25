@@ -293,12 +293,13 @@ class _Vm:
     net: int | None = None
     hosts: tuple[str, ...] = ()
     secrets: dict[str, str] = field(default_factory=dict)
+    lacks: tuple[str, ...] = ()
 
 
 _SHAPE: dict[str, Any] = {
     "instance_id": str, "machine_id": str, "uid": int, "run": str, "env": dict,
     "started_at": str, "phase": str, "mem_mib": int, "net": (int, type(None)),
-    "hosts": (list, tuple), "secrets": dict,
+    "hosts": (list, tuple), "secrets": dict, "lacks": (list, tuple),
 }  # fmt: skip
 
 
@@ -377,6 +378,9 @@ class FirecrackerRuntime:
         self.locks: dict[str, int] = {}
         # A new hostboxd cannot know which sets failed, so its first tick tries each.
         self.unclocked = {vm.instance_id for vm in self._vms() if vm.phase == "ready"}
+        # The frames each guest's agent closed on, by instance, as `GET /v1/pool` says.
+        self.old_agents = {vm.instance_id: tuple(vm.lacks) for vm in self._vms()
+                           if vm.lacks}  # fmt: skip
         self.wiring, self.claiming = threading.Lock(), threading.Lock()
         for folder in (
             self.disks, self.images, self.snapshots, self.records, self.blanks,
@@ -1162,7 +1166,12 @@ class FirecrackerRuntime:
             return vm
         if restored:
             await self._reseed(vm)
-        return await self._saved(replace(vm, phase="ready"))
+        lacks = self.old_agents.get(vm.instance_id, ())
+        return await self._saved(replace(vm, phase="ready", lacks=lacks))
+
+    def _lacks(self, vm: _Vm, frame: str) -> None:
+        had = self.old_agents.get(vm.instance_id, ())
+        self.old_agents[vm.instance_id] = tuple(sorted({*had, frame}))
 
     async def _reseed(self, vm: _Vm) -> None:
         """A restored guest is not ready until its kernel has fresh random bytes."""
@@ -1174,6 +1183,7 @@ class FirecrackerRuntime:
                 finally:
                     connection[1].close()
             except wire.NoReseed:
+                self._lacks(vm, "reseed")
                 return logging.warning("%s: %s", vm.instance_id, OLD_SEED)
             except base.RuntimeUnavailable as error:
                 why = error
@@ -1190,6 +1200,7 @@ class FirecrackerRuntime:
             finally:
                 connection[1].close()
         except wire.NoClock:
+            self._lacks(vm, "clock")
             logging.warning("%s: %s", vm.instance_id, OLD_AGENT)
             return None
         except base.RuntimeUnavailable as error:
@@ -1334,6 +1345,7 @@ class FirecrackerRuntime:
         shutil.rmtree(self._jail(vm), ignore_errors=True)
         self._unlock(vm.machine_id)
         self._record(vm.instance_id).unlink(missing_ok=True)
+        self.old_agents.pop(vm.instance_id, None)
         self._named(vm.uid).unlink(missing_ok=True)
         self._wired(vm.uid).unlink(missing_ok=True)
         with suppress(FileNotFoundError):  # a destroy running at once took it first

@@ -228,6 +228,7 @@ def install(_: None, args) -> int:
         expose=args.expose, require_vm=args.require_vm, runtime=args.runtime,
         dedicated=args.dedicated, pool_gib=args.pool_gib,
         dirty_limits=args.dirty_limits, mem_mib=args.pool_mem_mib,
+        measure_dirty_limits=args.measure_dirty_limits,
     )  # fmt: skip
     first, done = not read(box, INSTALL_ID).strip() or provisional(box), None
     try:

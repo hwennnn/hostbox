@@ -1,3 +1,4 @@
+from hostbox.host import dirty
 from hostbox.host.box import Box
 from hostbox.host.checks import pool_made, workload_summary
 from hostbox.host.plan import Pool, mem_budget
@@ -108,13 +109,15 @@ def listed(
             "transactions with them, at 1.5 to 1.6 times the p99 latency; "
             "--no-dirty-limits leaves them as they are."
         )
-    if not f.dirty_limits and f.dirty[:2] != (DIRTY_BYTES, DIRTY_BACKGROUND_BYTES):
+    if f.dirty_limits is False and not dirty.paired(f.dirty):
         lines.append(
             "Leaves vm.dirty_bytes and vm.dirty_background_bytes as they are, since "
             "setting them low slows a database here. On some kernels a machine's "
             "buffered write larger than its memory then gets its writer killed; "
             "--dirty-limits sets them."
         )
+    if f.dirty_held is None and not dirty.paired(f.dirty):
+        lines.append(dirty.measuring(f.dirty_limits is None))
     if not (reserved(block, f.subuid) and reserved(block, f.subgid)):
         lines.append(
             f"Reserves uids and gids {span(block)} for machines in /etc/subuid and "

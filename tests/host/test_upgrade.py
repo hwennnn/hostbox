@@ -20,7 +20,7 @@ from hostbox.host.box import Failed, temporary
 from hostbox.host.install import Options
 from hostbox.host.own import HOST_SIGNERS, SETTINGS
 from hostbox.host.plan import Refused
-from hostbox.host.release import sha256
+from hostbox.host.release import sha256, unhold
 from hostbox.host.units import MARK
 from hostbox.lock import hold
 from hostbox.store.store import SCHEMA_VERSION, Store
@@ -278,6 +278,7 @@ def test_a_key_in_the_host_file_outlives_an_upgrade(
 def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
     box, machine, installed, newer
 ):
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
     host.named_templates(installed)
     templates = machine.root / "var/lib/hostbox/templates/base"
     for version_name in ("named1111111", "snapped22222", "orphan333333"):
@@ -290,7 +291,9 @@ def test_upgrade_keeps_template_versions_that_a_machine_or_snapshot_names(
         rows_in = (("base", "named1111111", "stopped"), ("base", "gone", "deleted"))
         database.executemany("INSERT INTO machines VALUES (?, ?, ?)", rows_in)
         database.execute("INSERT INTO snapshots VALUES ('base', 'snapped22222')")
-    machine.containers |= {"hostbox-hold-base-orphan333333", "hostbox-hold-base-x"}
+    held = {f"hostbox-hold-{ours}-base-orphan333333", f"hostbox-hold-{ours}-base-x"}
+    machine.containers |= held
+    machine.owners |= dict.fromkeys(held, ours)
     machine.images |= {"named1111111", "snapped22222", "orphan333333"}
     host.upgrade(box, newer, FACTS)
     assert sorted(path.name for path in templates.iterdir()) == [
@@ -360,7 +363,9 @@ def test_a_rollback_leaves_no_holder_to_a_release_that_knows_none(
     box, machine, installed, release, newer
 ):
     host.upgrade(box, newer, FACTS)
-    machine.containers.add("hostbox-hold-shop-cccccccccccc")
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
+    machine.containers.add(f"hostbox-hold-{ours}-shop-cccccccccccc")
+    machine.owners[f"hostbox-hold-{ours}-shop-cccccccccccc"] = ours
     machine.calls = []
     host.rollback(box)
     assert machine.containers == set()
@@ -378,7 +383,10 @@ def test_a_rollback_leaves_no_holder_to_a_release_that_knows_none(
 def test_a_failed_upgrade_leaves_no_holder_to_the_release_that_still_runs(
     box, machine, installed, newer
 ):
-    machine.containers |= {"hostbox-hold-base-aaaaaaaaaaaa", "hostbox-hold-shop-c"}
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
+    held = {f"hostbox-hold-{ours}-base-aaaaaaaaaaaa", f"hostbox-hold-{ours}-shop-c"}
+    machine.containers |= held
+    machine.owners |= dict.fromkeys(held, ours)
     with pytest.raises(Failed, match="0.1.0 still runs"):
         host.upgrade(box, newer, FACTS, NEW_SCHEMA, BAD)
     assert machine.containers == set()
@@ -994,13 +1002,14 @@ def test_an_overlap_stops_every_run_before_it_changes_anything(
 def test_only_this_installs_holders_and_the_versions_go_before_images_change(
     box, machine, installed, newer, command
 ):
-    """Another install on the engine keeps its disks' and snapshots' holders: with
-    none, its stopped machines' disks are plain unused volumes a prune deletes."""
+    """Another install on the engine keeps its holders: with none, its stopped
+    machines' disks and their template are unused, and a prune deletes them."""
     ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
     if command == "rollback":
         host.upgrade(box, newer, FACTS)
-    mine = {"hostbox-keep-disk-m_1", "hostbox-keep-snapshot-sn_1-moving"}
-    theirs = {"hostbox-keep-disk-m_2", "hostbox-keep-snapshot-sn_2"}
+    mine = {"hostbox-keep-disk-m_1", "hostbox-keep-snapshot-sn_1-moving",
+            f"hostbox-hold-{ours}-base-aaaaaaaaaaaa"}  # fmt: skip
+    theirs = {"hostbox-keep-disk-m_2", "hostbox-hold-another-base-aaaaaaaaaaaa"}
     machine.containers |= mine | theirs | {"hostbox-hold-base-aaaaaaaaaaaa"}
     machine.owners |= dict.fromkeys(mine, ours) | dict.fromkeys(theirs, "another")
     if command == "upgrade":
@@ -1009,4 +1018,68 @@ def test_only_this_installs_holders_and_the_versions_go_before_images_change(
         host.rollback(box)
     else:
         host.uninstall(box, lambda: None, "host", True, "host")
-    assert machine.containers == theirs
+    # The one no install labels may be the other install's, so it stays.
+    assert machine.containers == theirs | {"hostbox-hold-base-aaaaaaaaaaaa"}
+
+
+def test_an_older_releases_holder_stays_held_through_the_upgrade_and_is_said(
+    box, machine, installed, newer, capsys
+):
+    """It may be another install's, so nothing removes it, and a version stays held
+    from `unhold` to the first pass of the new hostboxd, which makes its own."""
+    legacy = "hostbox-hold-base-orphan333333"
+    marker = machine.root / "var/lib/hostbox/templates/base/orphan333333"
+    marker.write_text(f"{'0' * 64}\n")
+    machine.containers.add(legacy)
+    machine.images.add("orphan333333")
+    host.upgrade(box, newer, FACTS)
+    assert machine.containers == {legacy}
+    assert not [call for call in machine.calls if legacy in call]
+    assert ("docker", "rmi", "orphan333333") in machine.calls and marker.exists()
+    said = capsys.readouterr().out
+    assert "Kept base orphan333333: the engine refused to remove it" in said
+    assert f"docker rm {legacy}" in said
+
+
+def test_a_purge_names_the_version_an_older_releases_holder_keeps_and_the_commands(
+    box, machine, installed, capsys
+):
+    """The holder may be another install's, so the purge leaves it and the version
+    it keeps, and says how an owner who knows it is not removes both."""
+    legacy = "hostbox-hold-base-orphan333333"
+    marker = machine.root / "var/lib/hostbox/templates/base/orphan333333"
+    marker.write_text(f"{'0' * 64}\n")
+    machine.containers.add(legacy)
+    machine.images.add("orphan333333")
+    host.uninstall(box, lambda: None, "host", True, "host")
+    assert machine.containers == {legacy} and "orphan333333" in machine.images
+    said = capsys.readouterr().out
+    assert "Kept base orphan333333: the engine refused to remove it" in said
+    rmi = "Once nothing needs it: docker rmi orphan333333."
+    assert f"docker rm {legacy}. {rmi}" in said
+    assert "the next upgrade" not in said
+
+
+def test_a_purge_ends_naming_each_older_releases_holder_with_one_docker_rm(
+    box, machine, installed, capsys
+):
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
+    older = ["hostbox-hold-base-bbbbbbbbbbbb", "hostbox-hold-dev-cccccccccccc"]
+    theirs = "hostbox-hold-another-base-aaaaaaaaaaaa"
+    mine = f"hostbox-hold-{ours}-base-aaaaaaaaaaaa"
+    machine.containers |= {*older, theirs, mine}
+    machine.owners |= {theirs: "another", mine: ours}
+    host.uninstall(box, lambda: None, "host", True, "host")
+    assert machine.containers == {*older, theirs}
+    lines = capsys.readouterr().out.splitlines()
+    (said,) = [x for x in lines if x.startswith("Holders an older")]
+    assert said.endswith(f"no other install needs them: docker rm {' '.join(older)}")
+    assert theirs not in said
+
+
+def test_with_no_install_id_unhold_removes_nothing(box, machine, installed):
+    (machine.root / "etc/hostbox/install_id").unlink()
+    installed.unlink()
+    machine.containers.add("hostbox-hold-base-aaaaaaaaaaaa")
+    unhold(box)
+    assert not [call for call in machine.calls if call[:2] == ("docker", "rm")]

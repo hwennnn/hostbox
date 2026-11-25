@@ -182,6 +182,8 @@ def add_host(add, plain: ArgumentParser) -> None:
         "--dirty-limits", action=BooleanOptionalAction,
         help="set vm.dirty_bytes low for the whole host, or leave it as it is",
     )  # fmt: skip
+    measure = "measure whether this kernel needs them, and keep them only if so"
+    setup.add_argument("--measure-dirty-limits", action="store_true", help=measure)
     setup.add_argument("--yes", action="store_true", help="make the changes it lists")
     newer = action("upgrade", host.upgrade, "move to a newer release, or back")
     released(newer, required=False)

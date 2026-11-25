@@ -208,5 +208,9 @@ def test_toolchains_without_image_environment(dev):
             for argv in (shlex.split(command), ["bash", "-lc", command]):
                 print(run(dev, mid, ["env", "-i", "HOME=/data/home",
                                     "PATH=/usr/local/bin:/usr/bin:/bin", *argv]))
+        home = run(dev, mid, ["env", "-i", "HOME=/data/home",
+                              "PATH=/usr/local/bin:/usr/bin:/bin",
+                              "rustup", "show", "home"])
+        assert home.strip() == "/opt/rustup"
     finally:
         dev.settle(dev.delete(mid, "profile"), 30)

@@ -35,6 +35,9 @@ async def frames(
 
 
 class Engine:
+    def __init__(self, socket: str | None = None) -> None:
+        self.socket = socket
+
     async def request(
         self, method, path, body=None, attach=False, timeout=30, stream=False
     ):
@@ -50,7 +53,7 @@ class Engine:
         failed = NotSent
         try:
             async with asyncio.timeout(timeout):
-                socket_path = find_docker_socket() or ""
+                socket_path = self.socket or find_docker_socket() or ""
                 reader, writer = await asyncio.open_unix_connection(socket_path)
                 failed = RuntimeUnavailable
                 writer.write(head.encode() + payload)

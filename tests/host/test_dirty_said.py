@@ -110,22 +110,32 @@ def test_uninstall_says_nothing_of_limits_this_install_never_changed(
     assert kernel.now() == facts.dirty and writes == [] and "dirty" not in said
 
 
-def test_an_upgrade_from_a_release_that_recorded_none_says_it_is_unknown(
-    box, machine, release, tmp_path, capsys
+DEFAULTS = (
+    "Set the kernel's defaults, vm.dirty_ratio 20 percent and vm.dirty_background_"
+    "ratio 10 percent, for the whole host in place of hostbox's dirty limits;"
+)
+
+
+@pytest.mark.parametrize("purge", [False, True])
+def test_uninstall_after_a_release_that_recorded_none_sets_the_kernels_defaults(
+    box, machine, release, tmp_path, capsys, purge
 ):
-    box, kernel = on(box, machine)
-    host.install(box, release, BUSY, Options(dirty_limits=True))
+    """The file an older release wrote, kept by an upgrade and written back by its
+    rollback: the owner asked for hostbox to go, so its pair goes now, not at boot."""
+    own = (0, 0, 40, 15)
+    box, kernel = on(box, machine, own)
+    host.install(box, release, replace(BUSY, dirty=own), Options(dirty_limits=True))
     sysctl = machine.root / SYSCTL
     sysctl.write_text(sysctl.read_text().replace("# replaced: ", "# was: "))
     newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
     host.upgrade(box, newer, replace(AFTER, dirty=kernel.now()))
-    assert "replaced" not in sysctl.read_text()
-    said, writes = uninstalled(box, machine, capsys)
-    assert writes == [] and kernel.now() == OURS
-    assert "stay in force for the whole host until the next boot" in said
-    assert "What they replaced is unknown" in said
-    assert "the kernel's defaults are vm.dirty_ratio 20 percent and" in said
-    assert f"sudo {' '.join(UNDO)} puts back now" in said
+    assert host.rollback(box) == "0.1.0" and "replaced" not in sysctl.read_text()
+    capsys.readouterr()
+    host.uninstall(box, lambda: None, "host", purge, "host")
+    said = " ".join(capsys.readouterr().out.split())
+    writes = [call for call in machine.calls if call[:2] == ("sysctl", "-w")]
+    assert writes == [UNDO] and kernel.now() == dirty.KERNEL
+    assert DEFAULTS in said and "next boot" not in said and "unknown" not in said
 
 
 def test_an_upgrade_and_its_rollback_keep_what_the_first_install_replaced(
@@ -170,11 +180,13 @@ def test_a_rerun_after_a_partly_applied_file_keeps_the_first_record(
     [(32 * 2**20, 8 * 2**20, 20, 10), (0, 0, 0, 0), (0, 0, -1, 10), (0, 0, 10, 20),
      (0, 0, 101, 10), (2**100, 2**20, 0, 0), (32 * 2**20, 0, 0, 10)],
 )  # fmt: skip
-def test_uninstall_runs_nothing_from_a_record_that_is_not_one_whole_state(record):
+def test_a_record_that_is_not_one_whole_state_is_never_put_back(record):
     calls = []
     said = dirty.put_back(calls.append, dirty_file(True, record), OURS)
     assert calls == [] and dirty.replaced(dirty_file(True, record)) is None
     assert "What they replaced is unknown" in said and "kernel's defaults" in said
+    said = dirty.put_back(calls.append, dirty_file(True, record), OURS, asked=True)
+    assert calls == [list(UNDO)] and said.startswith(DEFAULTS)
 
 
 @pytest.mark.parametrize(
@@ -214,7 +226,7 @@ def test_an_upgrade_with_no_record_invents_none_from_values_changed_since(
     host.install(box, release, replace(AFTER, dirty=kernel.now()))
     assert dirty.replaced(file.read_text()) is None
     said, writes = uninstalled(box, machine, capsys)
-    assert writes == [] and "as before hostbox" not in said
+    assert writes == [UNDO] and "as before hostbox" not in said
 
 
 @pytest.mark.parametrize(
@@ -242,3 +254,35 @@ def test_the_install_promises_to_put_back_only_what_it_recorded(box, machine, re
     said = dirty.done_line(done.facts, done.changed, box.at(dirty.FILE).read_text())
     assert "puts those back" not in said and "does not put it back" in said
     assert said.startswith("Set vm.dirty_bytes 64 MiB")
+
+
+def test_a_put_back_that_fails_part_way_says_so_and_gives_the_whole_command():
+    def run(argv):
+        raise Failed("sysctl: setting key vm.dirty_background_ratio: Invalid argument")
+
+    said = dirty.put_back(run, dirty_file(True, None), OURS, True)
+    assert "stay in force" not in said and "failed part way" in said
+    assert "may be part hostbox's" in said
+    assert "sudo sysctl -w vm.dirty_ratio=20 vm.dirty_background_ratio=10" in said
+
+
+@pytest.mark.parametrize("way", ["uninstall", "purge", "rerun"])
+def test_an_owners_own_pair_of_the_same_size_is_never_reset(
+    box, machine, release, capsys, way
+):
+    """With hostbox's limits off, its file sets none: the same values running are
+    the owner's, whatever asks for hostbox's to go."""
+    box, kernel = on(box, machine, HOSTS)
+    off = Options(dirty_limits=False)
+    host.install(box, release, replace(BUSY, dirty=HOSTS), off)
+    assert not dirty.sets((machine.root / SYSCTL).read_text())
+    for name, value in zip(DIRTY, OURS, strict=True):  # the owner sets the same
+        (kernel.vm / name).write_text(f"{value}\n")
+    machine.calls[:] = []
+    if way == "rerun":
+        text = (machine.root / SYSCTL).read_text()
+        host.install(box, release, replace(AFTER, dirty=OURS, dirty_file=text), off)
+    else:
+        host.uninstall(box, lambda: None, "host", way == "purge", "host")
+    assert not [call for call in machine.calls if call[:2] == ("sysctl", "-w")]
+    assert kernel.now() == OURS

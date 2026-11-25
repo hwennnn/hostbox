@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -143,14 +144,24 @@ def guest_agent(path, **env):
     subprocess.check_call(command, cwd=ROOT, env=go_env(**env))
 
 
+def accepting(path, process):
+    """Go makes the socket file at bind, before listen: a connect between is refused."""
+    while True:
+        assert process.poll() is None
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                return probe.connect(path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.005)
+
+
 @pytest.fixture
 def agent():
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         go("build", "-o", f"{directory}/hostbox-agent", ".")
         path = f"{directory}/a"
         with subprocess.Popen([f"{directory}/hostbox-agent", path]) as process:
-            while not os.path.exists(path):
-                assert process.poll() is None
+            accepting(path, process)
             yield path
             process.kill()
 

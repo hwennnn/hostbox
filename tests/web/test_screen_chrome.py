@@ -178,8 +178,10 @@ def test_the_pool_shows_who_asks_for_a_person_and_links_its_screen(page):  # noq
     assert page.js("location.pathname") == f"/m/{desk.split('/')[3]}/screen"
 
 
-def since(tab) -> str:
-    return tab.js("new Date().toTimeString().slice(0, 5)")
+def since(tab, desk: str) -> str:
+    """When the controller took the screen, as the page's clock shows it."""
+    at = tab.owner.post(desk, json={"action": "status"}).json()["controllerSince"]
+    return tab.js(f"new Date({json.dumps(at)}).toTimeString().slice(0, 5)")
 
 
 def typed(tab, text: str) -> bytes:
@@ -224,7 +226,8 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     page.owner.post(desk, json={"action": "request_human", "reason": reason})
     opened(page, "desk")
     page.until(f"{SAID} === 'connected' && {ASKED}.textContent !== ''")
-    assert page.js(HOLDS) == f"The agent has control since {since(page)}. {WATCHING}"
+    took = since(page, desk)
+    assert page.js(HOLDS) == f"The agent has control since {took}. {WATCHING}"
     assert page.js(f"{ASKED}.textContent") == f"Asks for a person: {reason}"
     assert page.js(f"{TAKE}.textContent") == "Take control" and not page.js(HELD)
     box = page.js(RECT)

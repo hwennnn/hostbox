@@ -1,15 +1,19 @@
 import asyncio
+import logging
+import logging.config
 import os
 import re
 import secrets
 import socket
 import sys
 import tomllib
+import traceback
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
+from uvicorn.config import LOGGING_CONFIG as UVICORN
 
 from hostbox import durable
 from hostbox.api.app import create_app
@@ -50,6 +54,12 @@ FAKE_DESKTOP = replace(
     FAKE_TEMPLATE, id="desktop", desktop=True, min_mem_mib=2048, vcpus=2
 )
 NOT_YET = 1
+LEVELS = {"info": logging.INFO, "debug": logging.DEBUG}
+PACKAGE = Path(__file__).parent
+PRIORITIES = {"DEBUG": 7, "INFO": 6, "WARNING": 4, "ERROR": 3, "CRITICAL": 2}
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+FRAME = re.compile(r'[ |]*File "')
 
 
 class CannotStart(Exception):
@@ -105,6 +115,82 @@ def read_config(path: Path) -> dict:
     except tomllib.TOMLDecodeError as error:
         why = str(error)
     raise CannotStart(f"{path} cannot be read ({why}): move it away and run {then}")
+
+
+def escaped(text: str) -> str:
+    return CONTROL.sub(lambda c: NAMED.get(c[0], ascii(c[0])[1:-1]), text)
+
+
+def traceback_lines(chunks: list[str]):
+    """A frame keeps its lines. Any other part, such as an exception's text, which
+    a guest or a caller can write, is one line with its newlines escaped."""
+    for chunk in chunks:
+        chunk = chunk.removesuffix("\n")
+        yield from chunk.split("\n") if FRAME.match(chunk) else [escaped(chunk)]
+
+
+def ours(record: logging.LogRecord) -> bool:
+    """A library's DEBUG line can hold a request's headers, a ticket among them."""
+    return record.levelno >= logging.INFO or record.name.split(".")[0] == "hostbox"
+
+
+def no_query(record: logging.LogRecord) -> bool:
+    """An access line names the path alone: a query string can hold a credential
+    that a caller put in the address."""
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and "?" in str(args[2]):
+        record.args = (*args[:2], str(args[2]).split("?")[0] + "?…", *args[3:])
+    return True
+
+
+class Line(logging.Formatter):
+    """Level, logger (or the module, for hostbox's root-logger lines), message, and
+    traceback. Where stderr is the journal's stream, every line starts with the
+    record's syslog priority, which the journal takes off, so -p picks by level."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        stream, err = os.environ.get("JOURNAL_STREAM"), os.fstat(2)
+        self.journal = stream == f"{err.st_dev}:{err.st_ino}"
+
+    def format(self, record: logging.LogRecord) -> str:
+        where = Path(record.pathname).with_suffix("")
+        if record.name == "root" and where.is_relative_to(PACKAGE):
+            record.name = ".".join(where.relative_to(PACKAGE.parent).parts)
+        lines = [escaped(f"{record.levelname} {record.name}: {record.getMessage()}")]
+        if record.exc_info:
+            lines += traceback_lines(traceback.format_exception(*record.exc_info))
+        if record.stack_info:
+            lines += record.stack_info.splitlines()
+        prefix = f"<{PRIORITIES.get(record.levelname, 6)}>" if self.journal else ""
+        return "\n".join(prefix + line for line in lines)
+
+
+def log_level() -> int:
+    given = os.environ.get("HOSTBOX_LOG_LEVEL", "info")
+    if given.lower() not in LEVELS:
+        raise CannotStart(f"HOSTBOX_LOG_LEVEL is {given!r}: set it to info or debug")
+    return LEVELS[given.lower()]
+
+
+def logs(level: int) -> None:
+    """Every logger writes to stderr in one format, but uvicorn's access lines,
+    which keep theirs on stdout. DEBUG is hostbox's alone, see `ours`."""
+    logging.config.dictConfig({
+        "version": 1, "disable_existing_loggers": False,
+        "formatters": {"line": {"()": Line}, "access": UVICORN["formatters"]["access"]},
+        "filters": {"ours": {"()": lambda: ours}, "path": {"()": lambda: no_query}},
+        "handlers": {
+            "line": {"class": "logging.StreamHandler", "formatter": "line",
+                     "filters": ["ours"]},
+            "access": UVICORN["handlers"]["access"] | {"filters": ["path"]},
+        },
+        "loggers": {
+            "uvicorn.access": UVICORN["loggers"]["uvicorn.access"],
+            "uvicorn.error": {"level": logging.INFO}, "hostbox": {"level": level},
+        },
+        "root": {"level": logging.INFO, "handlers": ["line"]},
+    })  # fmt: skip
 
 
 def runtime_kind(asked: str | None, config: dict) -> str:
@@ -303,6 +389,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
     token = owner_token(token_file)
     path = where.config / "config.toml"
     config = read_config(path)
+    logs(level := log_level())
     if (kind := runtime_kind(asked, config)) not in RUNTIMES:
         raise CannotStart(f"this hostbox has no {kind} runtime")
     pid_file, log = where.run / "hostboxd.pid", where.run / "hostboxd.log"
@@ -323,6 +410,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         return confirmed(url, pid, log)
     if detach:
         detached(log)
+        logs(level)
         claim(lock)
     store = Store(where.data / "hostbox.sqlite3")
     runtime, facts = started_runtime(
@@ -341,7 +429,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         raise CannotStart(str(error)) from error
     print(f"hostboxd running on {url}", file=sys.stderr, flush=True)
     config = uvicorn.Config(
-        app, http=Lingering, timeout_graceful_shutdown=GRACE_SECONDS
+        app, http=Lingering, timeout_graceful_shutdown=GRACE_SECONDS, log_config=None
     )
     uvicorn.Server(config).run(sockets=[listener])
     return None

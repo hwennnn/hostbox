@@ -114,8 +114,7 @@ async def test_a_finished_move_says_its_snapshot_bytes_and_seconds(tmp_path, cap
     await runtime.pool_snapshot("sn_1")  # nothing left to move: nothing said
     assert in_the_pool(engine, tmp_path)
     (said,) = [r for r in caplog.records if "into the pool" in r.getMessage()]
-    # hostboxd's uvicorn prints this logger's INFO lines, and none of the root's.
-    assert (said.name, said.levelno) == ("uvicorn.error", logging.INFO)
+    assert (said.name, said.levelno) == ("hostbox.runtime.docker", logging.INFO)
     line = r"moved snapshot sn_1 into the pool: 5 bytes in \d+\.\d s"
     assert re.fullmatch(line, said.getMessage())
 
@@ -188,8 +187,9 @@ async def test_a_cut_move_is_checked_again_before_it_is_finished(tmp_path):
             await runtime.pool_snapshot("sn_1")
         engine.volumes[name]["Options"] = kept
     (tmp_path / "snapshots" / "sn_1" / "kept").write_text("")
-    with pytest.raises(base.RuntimeUnavailable, match="differs"):
+    with pytest.raises(base.MoveFailed, match="differs") as failed:
         await runtime.pool_snapshot("sn_1")
+    assert failed.value.code == "copy_failed"
     assert MOVED not in engine.volumes and prunable(engine.volumes[SEAL])
     await runtime.pool_snapshot("sn_1")
     assert in_the_pool(engine, tmp_path) and await restores(runtime, "m_2")

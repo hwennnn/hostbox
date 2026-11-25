@@ -1,7 +1,9 @@
 import asyncio
 import json
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 import pytest
 from cli_rig import Rig
@@ -9,11 +11,13 @@ from test_lifecycle_contract import serving
 from test_queue import done, ended, machine_id, post, queued
 
 from hostbox.api import watch
+from hostbox.api.wire import stamp
 from hostbox.client.client import Client
 from hostbox.domain import types as t
 from hostbox.store.store import Store
 
 STOPPED = {"desiredState": "stopped"}
+EPOCH = datetime(2026, 11, 20, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -63,6 +67,7 @@ def test_pool_counts_match_store(store):
         "instances24h": 0, "disks": 0, "snapshots": 0, "foreign": 0, "bytes": 0,
     }  # fmt: skip
     assert answer["invariantViolations"] == 0
+    assert answer["outsidePool"] == {"snapshots": 0, "failed": []}
     assert answer["disk"].pop("measuredAt") <= answer["lastReconcileAt"]
     assert answer["disk"] == {"usedGiB": 0, "templatesGiB": 0, "budgetGiB": 20}
     assert answer["draining"] is False
@@ -169,3 +174,86 @@ def test_event_stream_refuses_a_bad_id(hostbox, given):
     with stream(hostbox, {"Last-Event-ID": given}) as response:
         response.read()
         assert response.status_code == 400
+
+
+def test_outside_pool_shows_a_token_only_its_own_and_no_host_detail(store):
+    row = t.Snapshot(
+        id="sn_mine", name="mine", machine_id="m_1", template_id="base",
+        template_version="1", disk_gib=1, size_bytes=5, created_at=EPOCH,
+        state=t.SnapshotState.READY, token_id="tok_probe",
+    )  # fmt: skip
+    with store.transaction() as tx:
+        tx.insert_token(t.Token(
+            id="tok_probe", name="probe", scope=t.TokenScope.OWN, machine_id=None,
+            max_machines=4, sha256=sha256(b"hba_probe").hexdigest(), created=EPOCH,
+            expires=None, last_used=None, revoked=None,
+        ))  # fmt: skip
+        tx.insert_snapshot(row)
+        tx.insert_snapshot(replace(row, id="sn_x", name="theirs", token_id="tok_x"))
+    later, why = EPOCH + timedelta(hours=1), "/private/snapshots/sn_x is another's"
+    with serving(store) as client:
+        rec = client.app.state.reconciler
+        rec.unpooled = {"sn_mine", "sn_x"}
+        rec.unmoved = dict.fromkeys(rec.unpooled, (later, why, "not_own_volume"))
+        owner = pool(client)["outsidePool"]
+        agent = {"Authorization": "Bearer hba_probe"}
+        agent = client.get("/v1/pool", headers=agent).json()["outsidePool"]
+    assert owner["snapshots"] == agent["snapshots"] == 2
+    assert [f["reason"] for f in owner["failed"]] == [why, why]
+    assert agent["failed"] == [{
+        "id": "sn_mine", "name": "mine", "reasonCode": "not_own_volume",
+        "nextTryAt": stamp(later),
+    }]  # fmt: skip
+
+
+def test_older_holders_are_counted_for_all_and_named_for_the_owner(store):
+    with store.transaction() as tx:
+        tx.insert_token(t.Token(
+            id="tok_probe", name="probe", scope=t.TokenScope.OWN, machine_id=None,
+            max_machines=4, sha256=sha256(b"hba_probe").hexdigest(), created=EPOCH,
+            expires=None, last_used=None, revoked=None,
+        ))  # fmt: skip
+    with serving(store) as client:
+        assert pool(client)["olderHolders"] == {"count": 0, "names": []}
+        names = ["hostbox-hold-base-0123456789ab", "hostbox-hold-dev-ba9876543210"]
+        client.app.state.runtime.older_holders = names
+        owner = pool(client)["olderHolders"]
+        agent = {"Authorization": "Bearer hba_probe"}
+        agent = client.get("/v1/pool", headers=agent).json()["olderHolders"]
+    assert owner == {"count": 2, "names": names}
+    assert agent == {"count": 2}
+
+
+def test_old_guest_agents_are_counted_for_all_and_named_to_who_reads_them(store):
+    with store.transaction() as tx:
+        tx.insert_token(t.Token(
+            id="tok_probe", name="probe", scope=t.TokenScope.OWN, machine_id=None,
+            max_machines=4, sha256=sha256(b"hba_probe").hexdigest(), created=EPOCH,
+            expires=None, last_used=None, revoked=None,
+        ))  # fmt: skip
+    with serving(store) as client:
+        assert pool(client)["oldAgents"] == {"count": 0, "machines": []}
+        ids = [machine_id(store, done(client, post(client, n))["id"]) for n in "ab"]
+        with store.read() as tx:
+            a, b = (tx.machine(id) for id in ids)
+        client.app.state.runtime.old_agents = {
+            a.instance_id: ("clock", "reseed"), b.instance_id: ("clock",),
+            "i_gone": ("clock",),
+        }  # fmt: skip
+        owner = pool(client)["oldAgents"]
+
+        class Reclaimed(dict):  # as a delete on another thread, between two looks
+            def __contains__(self, key):
+                return super().__contains__(key) and (self.pop(key) or True)
+
+        was = client.app.state.runtime.old_agents
+        client.app.state.runtime.old_agents = Reclaimed(was)
+        assert pool(client)["oldAgents"] == owner
+        client.app.state.runtime.old_agents = was
+        agent = {"Authorization": "Bearer hba_probe"}
+        agent = client.get("/v1/pool", headers=agent).json()["oldAgents"]
+    assert owner == {"count": 2, "machines": [
+        {"id": a.id, "name": "a", "lacks": ["clock", "reseed"]},
+        {"id": b.id, "name": "b", "lacks": ["clock"]},
+    ]}  # fmt: skip
+    assert agent == {"count": 2, "machines": []}

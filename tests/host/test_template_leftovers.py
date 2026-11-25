@@ -2,13 +2,16 @@
 the builds since the upgrade made, which a purge by the older release may not read."""
 
 import json
+from pathlib import Path
 
-from install_fakes import FACTS, release_at
-from test_purge_own import Engine, purge
+import pytest
+from install_fakes import FACTS, release_at, vm_release_at
+from test_purge_own import Engine, holding, purge
 
-from hostbox.host import builds
+from hostbox.host import boot, builds
 from hostbox.host import install as host
 from hostbox.host.box import Box, Failed
+from hostbox.host.install import Options
 
 DEV = "hostbox-template-dev"
 OLD, STEP1, STEP2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64
@@ -178,3 +181,174 @@ def test_an_engine_that_stops_answering_hides_no_image_and_offers_no_removal():
 
     (line,) = builds.labelled(none, set(), set())
     assert "did not answer" in line and "label=hostbox.template" in line
+
+
+class Held(Labelled):
+    """A build's steps, each the parent of the next, and a container using the last
+    while `holder` is there: the engine keeps its last tag and refuses its id."""
+
+    def __init__(self, root, chain, holder):
+        super().__init__(root, {}, chain)
+        self.chain, self.holder = chain, holder
+
+    def __call__(self, argv):
+        argv = tuple(map(str, argv))
+        if argv[:2] == ("docker", "rmi") and self.holder in self.containers:
+            image, last = self.find(argv[-1]), self.chain[-1]
+            if image == last and list(self.tags.values()).count(last) < 2 + (
+                argv[-1] == last
+            ):
+                raise Failed("conflict: container 1f is using its referenced image")
+        if argv[1:3] == ("rmi", "--no-prune") and argv[-1] in self.chain[:-1]:
+            if self.chain[self.chain.index(argv[-1]) + 1] in self.ids:
+                raise Failed(f"conflict: unable to delete {argv[-1][7:19]} (cannot be "
+                             "forced) - image has dependent child images")  # fmt: skip
+        return super().__call__(argv)
+
+
+def test_a_purge_names_each_recorded_image_left_after_its_holder_with_the_command(
+    machine, release, tmp_path, capsys
+):
+    """dev built on the newer release, held after a rollback by the older release's
+    hostboxd with a holder that names no install, an upgrade again, and a purge."""
+    steps, version = [STEP1, STEP2, SHOP], f"{DEV}:{NEW[7:19]}"
+    holder = f"hostbox-hold-dev-{NEW[7:19]}"
+    engine = Held(machine.root, [*steps, NEW], holder)
+    box = Box(root=engine.root, run=engine, ready=lambda: None, gid=engine.gid)
+    host.install(box, release, FACTS)
+    engine.tags[f"{DEV}:latest"] = OLD  # the older release's build, with no record
+    engine.ids.add(OLD)
+    engine.archive = "bbbbbbbbbbbb"
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
+    host.upgrade(box, newer, FACTS)
+    data = machine.root / "var/lib/hostbox"
+    for image in [*steps, NEW]:
+        builds.made(data, image)
+    builds.note(data, [f"{DEV}:latest", version], NEW, lambda t: engine.tags.get(t, ""))
+    engine.tags |= {f"{DEV}:latest": NEW, version: NEW}
+    latest = []
+    for step in (lambda: host.rollback(box), lambda: host.upgrade(box, newer, FACTS)):
+        step()
+        engine.containers.add(holder)  # the older release's hostboxd made it
+        latest.append(engine.tags[f"{DEV}:latest"])
+    assert latest == [NEW, NEW]  # only a build moves the `latest` of a built template
+    capsys.readouterr()
+    purge(box)
+    assert engine.tags[f"{DEV}:latest"] == OLD and {*steps, NEW} <= engine.ids
+    lines = capsys.readouterr().out.splitlines()
+    held = next(i for i, x in enumerate(lines) if x.startswith("Holders an older"))
+    assert holder in lines[held]
+    rows = lines[held + 1 :]
+    assert f"  {NEW[7:19]} {version}: it carries the tag {version}." in rows
+    child = "image has dependent child images"
+    refused = f"conflict: unable to delete {SHOP[7:19]} (cannot be forced) - {child}"
+    assert f"  {SHOP[7:19]} untagged: {refused}." in rows
+    rmi = f"docker rmi --no-prune {version} {SHOP} {STEP2} {STEP1}"
+    assert any(x.endswith(f"these 4 images go: {rmi}") for x in rows)
+    assert not [x for x in lines if x.startswith("Image ")]
+
+
+def test_a_kept_line_says_what_the_engine_said_and_names_no_holder_that_is_not_there(
+    machine, release, capsys
+):
+    engine, box = holding(machine, {})
+    host.install(box, release, FACTS)
+    engine.tags["shop:1"] = "aaaaaaaaaaaa"  # the owner's, given since
+    purge(box)
+    out = capsys.readouterr().out
+    (kept,) = [x for x in out.splitlines() if x.startswith("Kept base aaaaaaaaaaaa")]
+    said = "conflict: aaaaaaaaaaaa is referenced in multiple repositories"
+    assert f"the engine refused to remove it: {said}." in kept
+    assert "hostbox-hold-" not in kept and "container" not in kept
+    tags = "hostbox-template-base:latest shop:1"
+    rmi = "Once nothing needs it: docker rmi hostbox-template-base:latest."
+    assert f"It carries the tags {tags}. {rmi}" in kept  # never the owner's tag
+
+
+def test_what_stays_is_named_without_an_owners_tag_or_the_engines_control_bytes(
+    machine, capsys
+):
+    image, shop = "sha256:" + "6" * 64, "sha256:" + "7" * 64
+    tags = {image: ["hostbox-template-dev:666666666666", "shop:1"], shop: ["shop:2"]}
+
+    def docker(*argv):
+        return json.dumps(tags[argv[-1]]) if "--format" in argv else argv[-1]
+
+    rows = builds.staying(docker, {shop: "", image: ""})
+    assert rows[-1].endswith("docker rmi --no-prune hostbox-template-dev:666666666666")
+    assert any("shop:2" in row and "not hostbox's" in row for row in rows)
+    _, box = holding(machine, {})
+    host.say_kept(box, Path("dev/abc"), "no\x1b[2J\r\nway " + "x" * 5000, [])
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and out.count("\n") == 1 and len(out) < 700
+
+
+def test_a_purge_on_firecracker_names_no_image_it_has_no_record_of(
+    machine, tmp_path, monkeypatch, capsys
+):
+    """Another's images with hostbox's label, on an engine the install loaded none
+    into: a Firecracker install has no record of them, so they are not its to name."""
+    monkeypatch.setattr(boot, "failure", lambda release: None)
+    others = [f"sha256:{n:064x}" for n in range(0x80, 0x80 + 89)]
+    engine, box = engine_box(machine, [OLD, *others], {f"{DEV}:latest": OLD})
+    engine.containers.add("hostbox-hold-dev-111111111111")
+    vm = vm_release_at(tmp_path / "vm")
+    host.install(box, vm, FACTS, Options(runtime="firecracker"))
+    purge(box)
+    out = capsys.readouterr().out
+    assert {OLD, *others} <= engine.ids and OLD[7:19] not in out
+    assert "hostbox's label" not in out and "untagged" not in out
+    assert "Holders" not in out and "docker rmi" not in out
+
+
+class Parent(Engine):
+    """The engine keeps the base as the parent of an image the legacy builder made on
+    it: it refuses the base's id, for its holder or for that child, and a tag removed
+    leaves the image. Its parent names the base, as that builder records it."""
+
+    CHILD = "conflict: unable to delete aaaaaaaaaaaa (cannot be forced) - image has \
+dependent child images"
+    HELD = "conflict: unable to delete aaaaaaaaaaaa (must be forced) - image is being \
+used by stopped container 1762e95e0e42"
+
+    def __init__(self, root, refusal):
+        super().__init__(root, {})
+        self.refusal, self.ids = refusal, {DEV_OLD}
+
+    def __call__(self, argv):
+        argv = tuple(map(str, argv))
+        if argv[1:4] == ("image", "ls", "-aq"):
+            return "".join(f"{image}\n" for image in sorted(self.ids))
+        if argv[1:4] == ("image", "inspect", "--format") and "Parent" in argv[4]:
+            if argv[4] != '{{.Id}} {{index . "Parent"}}':  # a loaded image has none
+                raise Failed('map has no entry for key "Parent"')
+            parent = {DEV_OLD: "aaaaaaaaaaaa"}
+            return "".join(f"{x} {parent.get(x, '<no value>')}\n" for x in argv[5:])
+        return super().__call__(argv)
+
+    def untag(self, ref):
+        if ref == "aaaaaaaaaaaa":
+            raise Failed(f"docker rmi {ref} failed: Error response from daemon: "
+                         f"{self.refusal}")  # fmt: skip
+        self.tags.pop(ref, None)
+
+
+DEV_OLD = "sha256:" + "8" * 64  # an older release's dev, which no record names
+
+
+@pytest.mark.parametrize("refusal", [Parent.CHILD, Parent.HELD])
+def test_the_base_an_image_is_built_on_is_named_without_a_command_that_cannot_free_it(
+    machine, release, capsys, refusal
+):
+    engine = Parent(machine.root, refusal)
+    box = Box(root=engine.root, run=engine, ready=lambda: None, gid=engine.gid)
+    host.install(box, release, FACTS)
+    purge(box)
+    out = capsys.readouterr().out
+    (kept,) = [x for x in out.splitlines() if x.startswith("Kept base aaaaaaaaaaaa")]
+    assert f"the engine refused to remove it: {refusal}." in kept
+    assert kept.endswith(
+        "An image built on it, which no record says this install made, stays, and "
+        "keeps it as its parent, so removing its tag would not free it."
+    )
+    assert "docker rmi" not in kept and "aaaaaaaaaaaa" in engine.ids

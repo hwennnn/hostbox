@@ -598,7 +598,9 @@ def test_a_broken_config_is_repaired(box, machine, release):
 
 def test_purge_removes_every_holder_wherever_it_was_made(box, machine, release):
     host.install(box, release, FACTS)
-    machine.containers.add("hostbox-hold-shop-cccccccccccc")  # template build made it
+    ours = (machine.root / "etc/hostbox/install_id").read_text().strip()
+    machine.containers.add(f"hostbox-hold-{ours}-shop-cccccccccccc")
+    machine.owners[f"hostbox-hold-{ours}-shop-cccccccccccc"] = ours
     host.uninstall(box, no_machines, "host", True, "host")
     assert machine.containers == set()
     assert ("docker", "rmi", "aaaaaaaaaaaa") in machine.calls

@@ -72,3 +72,54 @@ def test_no_template_needs_a_builder_that_sets_its_own_arguments():
     asks the image it builds in which architecture it is."""
     for file in ROOT.glob("*/Dockerfile"):
         assert "TARGETARCH" not in file.read_text(), file
+
+
+UNLAUNCHED = ("rustup", "yarn", "yarnpkg", "pnpm", "pnpx")
+
+
+def launcher_root(tmp_path):
+    """The dev image's launcher and profile, rooted in tmp_path, run as agent,
+    with a stand-in for each tool that prints the name it ran by and its
+    environment."""
+    def rooted(text):
+        for path in ("/etc/profile.d", "/usr/local/bin", "/opt/cargo/bin"):
+            text = text.replace(path, f"{tmp_path}{path}")
+        return text.replace("/usr/bin/id -un", "echo agent")
+
+    for folder in ("etc/profile.d", "usr/local/bin", "opt/cargo/bin"):
+        (tmp_path / folder).mkdir(parents=True)
+    profile = rooted((ROOT / "dev/toolchains.sh").read_text())
+    (tmp_path / "etc/profile.d/toolchains.sh").write_text(profile)
+    launcher = tmp_path / "launch"
+    launcher.write_text(rooted((ROOT / "dev/launch").read_text()))
+    launcher.chmod(0o755)
+    stand_in = '#!/bin/sh\necho "$0"; env\n'
+    for tool in UNLAUNCHED:
+        hidden = tmp_path / ("opt/cargo/bin" if tool == "rustup" else "usr/local/bin")
+        name = tool if tool == "rustup" else f".{tool}"
+        (hidden / name).write_text(stand_in)
+        (hidden / name).chmod(0o755)
+        (tmp_path / "usr/local/bin" / tool).symlink_to(launcher)
+    return tmp_path
+
+
+@pytest.mark.parametrize("tool", UNLAUNCHED)
+def test_an_argv_exec_of_each_tool_gets_the_toolchain_defaults(tmp_path, tool):
+    """rustup and Corepack's four shims run through the launcher, so an exec
+    with no login shell and no environment gets the same defaults as one."""
+    text = (ROOT / "dev/Dockerfile").read_text()
+    source = " ".join(text.replace("\\\n", " ").split())
+    wrapped = re.search(r"for tool in ([^;]+); do", source).group(1).split()
+    launched = wrapped + ["rustup"] * ("ln -s /usr/local/lib/hostbox-toolchain "
+                                       "/usr/local/bin/rustup" in source)
+    assert tool in launched
+    assert "/opt/cargo/bin/rustup /usr/local/bin/" not in source
+
+    root = launcher_root(tmp_path)
+    env = {"HOME": "/data/home", "PATH": "/usr/bin:/bin"}
+    out = subprocess.run([str(root / "usr/local/bin" / tool), "--version"], env=env,
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out[0].rsplit("/", 1)[1] == (tool if tool == "rustup" else f".{tool}")
+    for setting in ("RUSTUP_HOME=/opt/rustup", "CARGO_HOME=/data/home/.cargo",
+                    "COREPACK_HOME=/data/home/.cache/corepack", "GOTOOLCHAIN=local"):
+        assert setting in out

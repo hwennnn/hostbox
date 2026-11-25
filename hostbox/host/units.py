@@ -137,6 +137,7 @@ def render_units(
     disk_limit: bool = False,
     dirty_limits: bool = True,
     replaced: Sequence[int] | None = None,
+    held: bool | None = None,
 ) -> dict[str, str]:
     jailed = JAIL_CONTROLLERS if isinstance(wall, VirtualMachine) else ""
     caps, syscalls = CAPS, " quotactl" if disk_limit else ""
@@ -148,7 +149,8 @@ def render_units(
     docker += f'disk_pool = "{DISK_POOL}"\n' if disk_limit else ""
     own = {
         "dedicated": "dedicated = true\n" * pool.dedicated,
-        "dirty": "dirty_limits = false\n" * (not dirty_limits),
+        "dirty": "dirty_limits = false\n" * (not dirty_limits)
+        + ("" if held is None else f"writes_held = {str(held).lower()}\n"),
         "chosen": f"mem_mib = {pool.mem_budget_mib}\n" * pool.mem_chosen,
     }
     files = {

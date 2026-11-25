@@ -6,11 +6,13 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hostbox.host.box import environment
 from hostbox.host.down import why_down
 from hostbox.host.own import POOL_IMAGE, POOL_UNIT
 from hostbox.host.plan import VmCheck, saved_pool
@@ -75,6 +77,8 @@ class HostFacts:
     listening: tuple[int, ...] = ()
     dirty: tuple[int, ...] = (64 * 2**20, 16 * 2**20, 20, 10)
     dirty_file: str = ""
+    dirty_held: bool | None = None
+    dirty_fresh: bool = False
     ip_forward: bool = True
     nftables_flushes: bool = False
     pool_choice: int = 0
@@ -93,7 +97,9 @@ class HostFacts:
 
 def command(argv: Sequence[str]) -> str:
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        # An install is on Linux; doctor on a Mac asks the engine its owner uses.
+        env = environment(argv) if sys.platform == "linux" else None
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return done.stdout if done.returncode == 0 else ""
@@ -160,6 +166,7 @@ def probe(
         listening=_listening(proc),
         dirty=tuple(int(_text(proc / f"sys/vm/dirty_{name}") or 0) for name in DIRTY),
         dirty_file=_text(root / "etc/sysctl.d/90-hostbox.conf"),
+        dirty_held=held_writes(config),
         ip_forward=_text(proc / "sys/net/ipv4/ip_forward").strip() == "1",
         nftables_flushes="flush ruleset" in _text(root / "etc/nftables.conf")
         and run(("systemctl", "is-enabled", "nftables.service")).strip() == "enabled",
@@ -250,6 +257,12 @@ def _config(text: str) -> dict:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return {}
+
+
+def held_writes(config: dict) -> bool | None:
+    pool = config.get("pool")
+    held = pool.get("writes_held") if isinstance(pool, dict) else None
+    return held if isinstance(held, bool) else None
 
 
 def chosen_mem(config: dict) -> int:

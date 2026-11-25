@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -121,3 +122,55 @@ def test_a_built_root_outlives_an_upgrade_and_a_rollback(box, templates, newer):
     assert built <= names(templates)
     assert host.rollback(box) == "0.1.0"
     assert built <= names(templates)
+
+
+def newest(folder):
+    """The base root a create gets on Firecracker: the runtime lists them by mtime."""
+    return max(folder.glob("base-*.ext4"), key=lambda path: path.stat().st_mtime).name
+
+
+def test_a_rollback_gives_a_create_the_old_releases_root_again(
+    box, templates, newer, tmp_path
+):
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    assert newest(templates) == rootfs(newer)
+    assert host.rollback(box) == "0.1.0"
+    assert newest(templates) == old
+
+
+def test_an_upgrade_again_after_a_rollback_gives_a_create_its_root_again(
+    box, templates, newer
+):
+    host.upgrade(box, newer, FACTS)
+    host.rollback(box)
+    host.upgrade(box, newer, FACTS)
+    assert newest(templates) == rootfs(newer)
+
+
+def test_an_upgrade_that_stops_gives_the_old_version_its_root_again(
+    box, templates, newer, tmp_path, monkeypatch
+):
+    old = rootfs(vm_release_at(tmp_path / "again"))
+
+    def torn(*_):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(host, "migrate", torn)
+    with pytest.raises(host.Failed, match="0.1.0 still runs"):
+        host.upgrade(box, newer, FACTS)
+    assert newest(templates) == old
+
+
+def test_a_rollback_gives_the_old_root_though_the_newer_one_is_dated_ahead(
+    box, templates, newer, tmp_path
+):
+    """A clock set back since the upgrade leaves the newer release's files dated in
+    the future: now is not after them."""
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    ahead = (templates / rootfs(newer)).stat().st_mtime + 3600
+    os.utime(templates / rootfs(newer), (ahead, ahead))
+    assert host.rollback(box) == "0.1.0"
+    assert newest(templates) == old
+    assert (templates / old).stat().st_mtime >= ahead + 1

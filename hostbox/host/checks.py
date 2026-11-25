@@ -415,7 +415,7 @@ def _slice(f: HostFacts) -> tuple[Verdict, str]:
 
 def _dirty(f: HostFacts) -> tuple[Verdict, str]:
     """A warning, not a stop: another tool may own them."""
-    holds, said = dirty.row(f.dirty_file, f.dirty, bool(f.install_id))
+    holds, said = dirty.row(f.dirty_file, f.dirty, bool(f.install_id), f.dirty_held)
     return Verdict.OK if holds else Verdict.WARN, said
 
 

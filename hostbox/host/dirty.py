@@ -2,10 +2,12 @@
 their file records in a comment, so an upgrade and a rollback carry it with them."""
 
 import re
+import secrets
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from hostbox.host.box import Failed
+from hostbox.host.box import Box, Failed
 from hostbox.host.units import DIRTY as NAMES
 from hostbox.host.units import DIRTY_BACKGROUND_BYTES, DIRTY_BYTES
 
@@ -15,6 +17,100 @@ FILE = "/etc/sysctl.d/90-hostbox.conf"
 RECORD = re.compile(r"^# replaced: (.*)$", re.M)
 SETTING = re.compile(r"vm\.(dirty_\w+)\s*=\s*(\d+)")
 UNKNOWN = "What they replaced is unknown, since hostbox holds no whole record of it"
+DEFAULT = "the kernel's defaults, vm.dirty_ratio 20 percent and vm.dirty_background_\
+ratio 10 percent"
+ROOM = 1152 * 2**20  # the write's 128 MiB, and 1 GiB beside it
+WRITE = "a buffered write of 128 MiB in a cgroup of 32 MiB, at 50 MiB/s through fsync,"
+CHECK = """f="$1/.hostbox-dirty-check-$2"
+timeout 45 systemd-run --wait --collect --unit="hostbox-dirty-check-$2" \\
+  -p RuntimeMaxSec=30 -p MemoryMax=32M -p MemorySwapMax=0 \\
+  -p "IOWriteBandwidthMax=$1 52428800" -p "ExecStopPost=rm -f $f" \\
+  sh -c 'g="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
+    grep -q "wbps=52428800" "$g/io.max" && grep -qx 33554432 "$g/memory.max" || exit 3
+    exec dd if=/dev/urandom of="$0" bs=1M count=128 conv=fsync status=none' "$f" 2>&1 |
+  sed -n 's/^Finished with result: //p'"""
+FIX = "sudo hostbox host install --from RELEASE"
+UNMEASURED = f"whether this kernel needs them is not measured: {FIX} "
+UNMEASURED += "--measure-dirty-limits measures it, and keeps them only if needed"
+GUARD = "hostbox-dirty-restore"
+ARRANGED = ("systemd-run", f"--unit={GUARD}", "--on-active=60", "--collect")
+ARRANGED += ("--timer-property=AccuracySec=1s",)  # else up to a minute late
+
+
+def paired(values: Sequence[int]) -> bool:
+    return tuple(values[:2]) == SET
+
+
+def measure(box: Box, now, text: str, folder: str):
+    """Whether the kernel holds a cgroup's buffered writes, by the cgroup's own kill
+    count, or None and why; never from a write that ran under hostbox's pair."""
+    try:
+        if shutil.disk_usage(box.at(folder)).free < ROOM:
+            return None, "too little room to measure"
+        if pair := paired(now):
+            box.run((*ARRANGED, *command(now).split()))
+    except OSError as why:
+        return None, f"{folder} cannot be measured ({why})"
+    except Failed as why:
+        return None, f"no timer could be set to put the dirty limits back ({why})"
+    if pair and (before := replaced(text)) is None:
+        box.steps.say(f"{FILE} records nothing they replaced, so the check runs under "
+                      f"the kernel's defaults, {worded(KERNEL)}.")  # fmt: skip
+    try:
+        if pair:
+            box.run(command(before or KERNEL).split())
+        before = running(box.root)
+        check = ("sh", "-c", CHECK, "sh", folder, secrets.token_hex(4))
+        out = box.run(check).strip() if before and not paired(before) else ""
+        under = (before, running(box.root))
+    except Failed as why:
+        return None, str(why)
+    finally:
+        if pair:
+            box.run(command(now).split())
+            box.run(("systemctl", "stop", f"{GUARD}.timer"))
+    if not all(under) or any(map(paired, under)):
+        return None, "the write would have run under hostbox's dirty limits"
+    held = {"success": True, "oom-kill": False}.get(out)
+    return held, f"the check ended in {out or 'nothing'}"
+
+
+def found(held: bool) -> str:
+    if held:
+        return f"{WRITE} finished, so this kernel holds a cgroup's writes in its memory"
+    return f"{WRITE} got its writer killed"
+
+
+def measuring(decides: bool) -> str:
+    said = f"Once you confirm, measures, by {WRITE[:-1]} for at most 30 seconds to a "
+    said += "file in /var/lib/hostbox it removes, whether the kernel holds a machine's "
+    if not decides:
+        return f"{said}writes; the flag given decides the dirty limits."
+    said += "writes: where the writer is killed it sets vm.dirty_bytes to 64 MiB and "
+    said += "vm.dirty_background_bytes to 16 MiB, else leaves them, though where it "
+    return f"{said}cannot tell a machine's write larger than its memory may get its \
+writer killed: --dirty-limits sets them."
+
+
+def found_line(facts) -> str:
+    """What an install or an upgrade says it measured, and what that leaves."""
+    held, on, was = facts.dirty_held, facts.dirty_limits, paired(facts.dirty)
+    if held is None:
+        stays = was and on and sets(facts.dirty_file)
+        return f"hostbox's dirty limits stay; {UNMEASURED}." if stays else ""
+    said, again = f"Measured: {found(held)}", f"{FIX} --dirty-limits sets them"
+    if held and on:
+        why = f"they are not needed here: {FIX} --no-dirty-limits removes them"
+        verb = "stay" if was else "are set"
+        return f"{said}; hostbox's dirty limits {verb}, though {why}."
+    if on:
+        return f"{said}, so hostbox {'keeps' if was else 'sets'} the dirty limits."
+    if was:
+        removes = f"{said}; hostbox removes its dirty limits"
+        return f"{removes}." if held else f"{removes}, though {again} again."
+    if held:
+        return f"{said}; hostbox leaves the dirty limits as they are."
+    return f"{said}; the dirty limits stay off, and {again}."
 
 
 def whole(values: Sequence[int]) -> tuple[int, ...] | None:
@@ -110,15 +206,21 @@ def done_line(facts, changed: Sequence[str], text: str = "") -> str:
     return f"{said}; {there}, so hostbox host uninstall does not put it back."
 
 
-def row(text: str, now: Sequence[int], installed: bool) -> tuple[bool, str]:
+def row(text: str, now: Sequence[int], installed: bool, held=None) -> tuple[bool, str]:
     said = f"{worded(now)} for the whole host"
     if not installed:
-        return True, f"{said}: the installer sets them only where nothing else runs"
+        why = "measures whether this kernel holds a machine's buffered writes"
+        return True, f"{said}: the installer {why}, and sets them only where not"
     wants = settings(text)
     if wants == () and tuple(now[:2]) == SET:
         return True, f"{said}, hostbox's until the next boot, though {FILE} sets none"
+    leaves = f"{said}; hostbox leaves them as they are"
+    if wants == () and held is not None:
+        if held:
+            return True, f"{leaves}, since {found(True)}"
+        return False, f"{leaves}, though {found(False)}: {FIX} --dirty-limits sets them"
     if wants == ():
-        return True, f"{said}; hostbox leaves them as they are"
+        return True, leaves
     if wants is None:
         fix = "the installer run again writes it afresh"
         return False, f"{said}, and {FILE} does not read as one whole setting: {fix}"
@@ -126,9 +228,16 @@ def row(text: str, now: Sequence[int], installed: bool) -> tuple[bool, str]:
         fix = f"so another setting changed them: sudo sysctl -p {FILE} sets them again"
         return False, f"{said}, not what {FILE} sets, {worded(wants)}, {fix}"
     before = replaced(text)
-    if before is None:
+    if held:
+        back = f"puts back {worded(before)}" if before else f"sets {DEFAULT}"
+        fix = f"{FIX} --no-dirty-limits removes them and {back}"
+        needless = f"{found(True)}; they are not needed here"
+        return False, f"{said}, as {FILE} sets them, though {needless}, and {fix}"
+    if before is None and (held is not None or not paired(now)):
         return True, f"{said}, as {FILE} sets them. {unknown()}"
-    return True, f"{said}, as {FILE} sets them; they replaced {worded(before)}"
+    said += f", as {FILE} sets them"
+    said += f"; they replaced {worded(before)}" if before else ""
+    return True, said if held is not None else f"{said}; {UNMEASURED}"
 
 
 def unknown() -> str:
@@ -137,10 +246,14 @@ def unknown() -> str:
 
 
 def put_back(
-    run: Callable[[Sequence[str]], str], text: str | None, now: Sequence[int] | None
+    run: Callable[[Sequence[str]], str],
+    text: str | None,
+    now: Sequence[int] | None,
+    asked: bool = False,
 ) -> str:
     """What an uninstall says of the dirty limits, once it puts back what they
-    replaced where the running values are still exactly hostbox's."""
+    replaced where the running values are still exactly hostbox's; or, for an owner
+    who asked for them to go, the kernel's defaults where nothing records what."""
     if text is None or now is None or not (sets(text) or tuple(now[:2]) == SET):
         return ""
     before, ours = replaced(text), f"hostbox's dirty limits, {worded(now)}, stay"
@@ -150,12 +263,23 @@ def put_back(
             return ""
         now_said = f"The dirty limits are {worded(now)} now"
         return f"{now_said}, not the pair hostbox sets, so they stay."
-    if before is None:
+    if before is None and not asked:
         return f"{ours}. {unknown()}"
-    if tuple(before[:2]) == SET:
+    if before is not None and tuple(before[:2]) == SET:
         return ""
+    what, back = "puts back what was there", "Set "
+    if before is None:
+        what, before = "sets the kernel's defaults", KERNEL
+        back += f"{DEFAULT}, for the whole host in place of hostbox's dirty limits; "
+        back += "hostbox holds no record of the values before them, and an owner who "
+        back += "had others sets them with sudo sysctl -w vm.dirty_ratio=PERCENT "
+        back += "vm.dirty_background_ratio=PERCENT."
+    else:
+        back = f"Put {worded(before)} back for the whole host, as before hostbox."
     try:
         run(command(before).split())
     except Failed as why:
-        return f"{ours} ({why}); sudo {command(before)} puts back what was there."
-    return f"Put {worded(before)} back for the whole host, as before hostbox."
+        return (f"Setting {worded(before)} failed part way ({why}), so the dirty "
+                f"limits may be part hostbox's and part those; sudo {command(before)} "
+                f"{what}.")  # fmt: skip
+    return back

@@ -156,10 +156,10 @@ def test_the_purge_removes_children_first_and_names_what_stays(tmp_path):
     said = builds.unmade(tmp_path, engine)
     assert engine.removed == ["C", "B", "A"] and "Y" in engine.images
     assert json.loads((tmp_path / "images.json").read_text()) == {"images": ["T", "K"]}
-    assert said == [
-        "Image T stays: it carries a tag.",
-        "Image K stays: conflict: unable to delete K (stopped container 1f)",
-    ]
+    assert said == {
+        "T": "it carries a tag.",
+        "K": "conflict: unable to delete K (stopped container 1f)",
+    }
 
 
 def test_gc_says_why_each_version_it_could_not_remove_stays(tmp_path):

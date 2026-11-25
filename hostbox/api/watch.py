@@ -82,6 +82,9 @@ def pool(state) -> dict[str, object]:
         "orphans": {"instances24h": lost, **reconciler.orphans},
         "invariantViolations": violations.total(),
         "holdersPutBack": getattr(state.runtime, "put_back", 0),
+        "outsidePool": outside_pool(state),
+        "olderHolders": older_holders(state),
+        "oldAgents": old_agents(state, machines),
         "disk": {
             "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
             "templatesGiB": round(reconciler.template_bytes / 2**30, 1),
@@ -92,6 +95,48 @@ def pool(state) -> dict[str, object]:
         "lastReconcileAt": stamp(reconciler.ticked_at),
         "lastLoadRun": None,
     }  # fmt: skip
+
+
+def outside_pool(state) -> dict[str, object]:
+    """Ready snapshots the last listing found outside the pool. A failed one is
+    listed to a caller that reads it, and its host paths and volumes to the owner."""
+    unpooled, unmoved = state.reconciler.unpooled, state.reconciler.unmoved
+    outside, caller = [], CALLER.get(None)
+    if unpooled:
+        with state.store.read() as tx:
+            outside = [s for s in tx.snapshots() if s.id in unpooled
+                       and s.state is t.SnapshotState.READY]  # fmt: skip
+    owner = caller is None or caller.scope is t.TokenScope.OWNER
+    failed = [
+        {"id": s.id, "name": s.name, "reasonCode": unmoved[s.id][2],
+         **({"reason": unmoved[s.id][1]} if owner else {}),
+         "nextTryAt": stamp(unmoved[s.id][0])}
+        for s in sorted(outside, key=lambda s: s.id)
+        if s.id in unmoved and reads(caller, s)
+    ]  # fmt: skip
+    return {"snapshots": len(outside), "failed": failed}
+
+
+def older_holders(state) -> dict[str, object]:
+    """Version holders that name no install, from the holders' last pass. Their
+    names are the engine's, so only the owner reads them."""
+    names, caller = getattr(state.runtime, "older_holders", []), CALLER.get(None)
+    owner = caller is None or caller.scope is t.TokenScope.OWNER
+    return {"count": len(names), **({"names": list(names)} if owner else {})}
+
+
+def old_agents(state, machines: list[t.Machine]) -> dict[str, object]:
+    """Machines whose guest agent closed on a frame of this release, counted for
+    every caller and named to one that reads them."""
+    # A copy: a delete on a worker thread takes an entry out between two looks.
+    lacking, caller = dict(getattr(state.runtime, "old_agents", {})), CALLER.get(None)
+    old = [m for m in machines if m.instance_id in lacking]
+    old.sort(key=lambda m: m.name)
+    named = [
+        {"id": m.id, "name": m.name, "lacks": list(lacking[m.instance_id])}
+        for m in old if reads(caller, m)
+    ]  # fmt: skip
+    return {"count": len(old), "machines": named}
 
 
 async def get_pool(request: Request) -> Response:

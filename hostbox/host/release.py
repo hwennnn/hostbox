@@ -1,8 +1,10 @@
 import csv
 import hashlib
 import json
+import os
 import shutil
 import sys
+import time
 import zipfile
 from dataclasses import dataclass
 from os.path import lexists
@@ -174,19 +176,19 @@ def point_link(box: Box, version: str) -> None:
 
 
 def unhold(box: Box) -> None:
-    """Removes this install's holders of disks and snapshots, and each version's
-    holder, which no install's label names. hostboxd alone makes them, and the engine
-    refuses to remove an image a holder uses, so whatever changes images here, or
-    hands the engine to another release, calls this first. Another install's stay:
-    without them its disks and snapshots are unused volumes that a prune deletes."""
+    """Removes this install's holders, of versions, disks, and snapshots. hostboxd
+    alone makes them, and the engine refuses to remove an image a holder uses, so
+    whatever changes images here, or hands the engine to another release, calls this
+    first. Another install's stay: without them its disks and snapshots are unused
+    volumes, and its versions unused images, that a prune deletes. So does a holder
+    that names no install, which may be any install's."""
     path = box.at(DATABASE)
     ids = read(box, INSTALL_ID).strip(), path.is_file() and database_id(path)
     ours = set(filter(None, ids))
     listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold", "--format",
                '{{.Names}}\t{{.Label "hostbox.install"}}')  # fmt: skip
     rows = (row.partition("\t") for row in box.run(listing).splitlines())
-    found = [name for name, _, owner in rows if owner in ours
-             or not owner and name.startswith("hostbox-hold-")]  # fmt: skip
+    found = [name for name, _, owner in rows if owner in ours]
     if found:
         box.run(("docker", "rm", "--volumes", *found))
 
@@ -294,8 +296,7 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
 def add_vm(box: Box, home: Path, release: Release) -> None:
     """Firecracker and the jailer beside hostbox, and the kernel and the base rootfs
     where the runtime looks for them."""
-    kernel = f"{TEMPLATES}/{PurePosixPath(release.vm['kernel']['file']).name}"
-    rootfs = f"{TEMPLATES}/base-{release.vm['rootfs']['sha256']}.ext4"
+    kernel, rootfs = vm_places(release)
     for place in (kernel, rootfs):
         claim(box, place)
     for name, target, mode in (
@@ -317,6 +318,31 @@ def add_vm(box: Box, home: Path, release: Release) -> None:
         durable.sync(fresh)
         fresh.replace(target)
         durable.sync(target.parent)
+    make_newest(box, release)
+
+
+def vm_places(release: Release) -> tuple[str, str]:
+    kernel = f"{TEMPLATES}/{PurePosixPath(release.vm['kernel']['file']).name}"
+    return kernel, f"{TEMPLATES}/base-{release.vm['rootfs']['sha256']}.ext4"
+
+
+def make_newest(box: Box, release: Release) -> None:
+    """The runtime boots the newest kernel and gives a create the newest base root, by
+    mtime, so the release that runs has its own, after a rollback or an upgrade again
+    to a release whose files the host still holds. A rerun finds them so, and changes
+    nothing."""
+    for place in vm_places(release) if release.vm else ():
+        if not (path := box.at(place)).is_file():
+            continue
+        kind, mtime = path.name.split("-")[0], path.stat().st_mtime_ns
+        others = [other for other in path.parent.glob(f"{kind}-*") if other != path]
+        latest = max((other.stat().st_mtime_ns for other in others), default=0)
+        if latest >= mtime:
+            # A whole second past the latest, which a clock set back may date ahead
+            # of now, so no file system's coarser times tie the two.
+            after = max(time.time_ns(), latest + 10**9)
+            os.utime(path, ns=(after, after))
+            durable.sync(path)
 
 
 def add_rootfs(box: Box, template_id: str, made: Path) -> str:

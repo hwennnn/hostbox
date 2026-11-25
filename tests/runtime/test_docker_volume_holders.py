@@ -4,6 +4,9 @@ import logging
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
+from hostbox.runtime import base
 from hostbox.runtime.docker import HOLD, INSTALL, TEMPLATE, DockerRuntime
 from hostbox.runtime.docker import disk_volumes as disk
 from hostbox.runtime.docker import snapshot_volumes as snapshot
@@ -19,7 +22,7 @@ class Engine:
     and a volume a container mounts cannot be removed."""
 
     def __init__(self):
-        self.volumes, self.containers = {}, {}
+        self.volumes, self.containers, self.warnings = {}, {}, []
 
     def mounted(self):
         return {m["Source"] for c in self.containers.values() for m in c["Mounts"]}
@@ -45,7 +48,10 @@ class Engine:
                        for k, s, v in pairs)
                 and all(n == f"^{x['Names'][0]}$" for n in filters.get("name", []))
             ]  # fmt: skip
-            return 200, {"Volumes": listed} if url.path == "/volumes" else listed
+            if url.path != "/volumes":
+                return 200, listed
+            warned = {"Warnings": self.warnings} if self.warnings else {}
+            return 200, {"Volumes": [] if warned else listed} | warned
         if url.path == "/volumes/create":
             made = body | {"Mountpoint": f"/v/{body['Name']}"}
             return 201, self.volumes.setdefault(body["Name"], made)
@@ -140,5 +146,17 @@ def test_a_holder_set_aside_by_a_move_cut_short_goes_only_once_one_is_made_again
     asyncio.run(docker.hold_volumes())
     assert set(engine.containers) == {aside, SNAPSHOT}
     docker.newest = BASE
+    asyncio.run(docker.hold_volumes())
+    assert set(engine.containers) == {DISK, SNAPSHOT}
+
+
+def test_a_listing_of_volumes_with_warnings_removes_no_holder():
+    engine = Engine()
+    docker = made_and_snapshotted(engine)
+    engine.warnings.append("a volume driver did not answer")
+    with pytest.raises(base.RuntimeUnavailable, match="in part"):
+        asyncio.run(docker.hold_volumes())
+    assert set(engine.containers) == {DISK, SNAPSHOT}
+    engine.warnings.clear()
     asyncio.run(docker.hold_volumes())
     assert set(engine.containers) == {DISK, SNAPSHOT}

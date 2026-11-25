@@ -54,6 +54,9 @@ class Engine(Machine):
             self.tags[argv[3]] = self.find(argv[2])
         elif argv[1] == "rmi":
             self.untag(argv[2])
+        elif argv[2] == "inspect" and argv[-2] == "{{json .RepoTags}}":
+            image = self.find(argv[-1])
+            return json.dumps(sorted(t for t, i in self.tags.items() if i == image))
         elif argv[2] == "inspect":
             return self.find(argv[-1])
         elif argv[2] == "ls":

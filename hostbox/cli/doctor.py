@@ -35,6 +35,17 @@ MOVE = (
     "create --snapshot NAME --template ID: it holds a copy of /data, where home is, "
     "on the newest version, with a new id and the settings create gives it"
 )
+OLD_AGENTS = "{0} a guest agent from before this release: {2}"
+CLOCK_BEHIND = (
+    "After a resume from a suspend, a guest's clock stays behind by the time it was "
+    "suspended"
+)
+NEW_AGENT = (
+    "A stop and start keeps the agent, since it is part of the root filesystem of "
+    "the machine's template version. A version this release made has its agent: "
+    "sudo hostbox template build ID makes one, and hostbox doctor then names in its "
+    "Templates row the machines on the older version and how to move each"
+)
 OLDER = "{} an older version of {} template: {}; hostbox ls marks each"
 GONE = (
     "{} a version of {} template that is no longer on this host: {}; hostbox "
@@ -50,6 +61,12 @@ ORPHANS = (
     "{} that nothing of this install names hold {}, which no machine or snapshot "
     "can use; hostbox admin gc lists each with its size, and removes them with "
     "--disks --snapshots --yes"
+)
+OUTSIDE = "{} saved before the pool {} still outside it, where a prune can take {}"
+NO_ROOM = "To make room, free space in the pool, or hostbox snapshot rm NAME"
+NOT_ITS_OWN = (
+    "docker volume inspect says what made a volume a reason names, and once nothing "
+    "needs it, docker volume rm on it lets the next try make the move's own"
 )
 
 
@@ -75,6 +92,72 @@ def orphaned(box) -> tuple[Finding, ...]:
         return ()
     held = size(found.get("bytes", 0))
     return (Finding("Orphans", Verdict.WARN, ORPHANS.format(" and ".join(said), held)),)
+
+
+def outside_said(found: dict) -> str | None:
+    count, failed = found.get("snapshots", 0), found.get("failed", [])
+    if not count:
+        return None
+    one = count == 1
+    said = [OUTSIDE.format(counted(count, "snapshot"), "is" if one else "are",
+                           "it" if one else "them")]  # fmt: skip
+    if waiting := count - len(failed):
+        said.append(f"{waiting} wait{'s' * (waiting == 1)} to move")
+    if failed:
+        why = [f"{f['name']}: {f.get('reason', f['reasonCode'])}" for f in failed]
+        shown = "; ".join(why[:5])
+        more = f", and {len(failed) - 5} more" * (len(failed) > 5)
+        soonest = min(f["nextTryAt"] for f in failed)
+        said.append(f"{len(failed)} could not move: {shown}{more}")
+        said.append(f"The next try is at {soonest}")
+    codes = {f["reasonCode"] for f in failed}
+    said += [NO_ROOM] * ("no_room" in codes)
+    said += [NOT_ITS_OWN] * ("not_own_volume" in codes)
+    return ". ".join(said)
+
+
+def outside_pool(box) -> tuple[Finding, ...]:
+    found = (answer(box, "/v1/pool") or {}).get("outsidePool") or {}
+    said = outside_said(found)
+    return (Finding("Outside pool", Verdict.WARN, said),) if said else ()
+
+
+def older_holders_said(found: dict) -> str:
+    count, names = found.get("count", 0), found.get("names") or []
+    if not count:
+        return ""
+    shown = ", ".join(names[:5]) + (f", and {count - 5} more" if count > 5 else "")
+    return (
+        f"{count} holders an older release made pin their images"
+        f"{': ' + shown if names else ''}. They are safe to leave: hostbox never "
+        "removes one, since another install on this engine may need it. If you know "
+        "no other install here does, docker rm NAME removes one"
+    )
+
+
+def older_holders(box) -> tuple[Finding, ...]:
+    said = older_holders_said((answer(box, "/v1/pool") or {}).get("olderHolders") or {})
+    return (Finding("Older holders", Verdict.NOTE, said),) if said else ()
+
+
+def old_agents_said(found: dict) -> str:
+    count, old = found.get("count", 0), found.get("machines") or []
+    if not count:
+        return ""
+    said = [listed([m["name"] for m in old], OLD_AGENTS, count).removesuffix(": ")]
+    seedless = [m["name"] for m in old if "reseed" in m["lacks"]]
+    if any("clock" in m["lacks"] for m in old):
+        said.append(CLOCK_BEHIND)
+    if seedless:
+        whose = "each" if len(seedless) == len(old) else listed(seedless, "{2}")
+        said[-1] += (f", and the kernel of {whose} gets no fresh random bytes, so it "
+                     "goes on drawing from the random pool it was suspended with")
+    return ". ".join([*said, NEW_AGENT])
+
+
+def old_agents(box) -> tuple[Finding, ...]:
+    said = old_agents_said((answer(box, "/v1/pool") or {}).get("oldAgents") or {})
+    return (Finding("Guest agents", Verdict.WARN, said),) if said else ()
 
 
 def missing(box) -> tuple[Finding, ...]:
@@ -115,10 +198,11 @@ def named(box) -> tuple[list[str], list[str]]:
     return sorted(m["name"] for m in machines if older(m)), sorted(gone)
 
 
-def listed(names: list[str], said: str) -> str:
-    many = len(names) > 1
-    count = f"{len(names)} machine" + ("s run" if many else " runs")
-    shown = ", ".join(names[:5]) + (f", and {len(names) - 5} more" * (len(names) > 5))
+def listed(names: list[str], said: str, total: int = 0) -> str:
+    total = total or len(names)
+    many = total > 1
+    count = f"{total} machine" + ("s run" if many else " runs")
+    shown = ", ".join(names[:5]) + (f", and {total - 5} more" * (total > 5))
     return said.format(count, "their" if many else "its", shown)
 
 
@@ -250,7 +334,8 @@ def run(_: None, args) -> int:
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
     more = upgrade_left(box) + copies_left(box) + packages(box) + pruned(box)
-    more += missing(box) + orphaned(box) + older_machines(box)
+    more += missing(box) + orphaned(box) + outside_pool(box) + older_machines(box)
+    more += older_holders(box) + old_agents(box)
     found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))

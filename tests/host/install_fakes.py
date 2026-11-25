@@ -20,6 +20,7 @@ FACTS = HostFacts(
 READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version",
     "docker image inspect", "docker ps", "iptables -n -L", "iptables -S",
+    "sh -c f=\"$1/.hostbox-dirty-check",  # its unit removes what it writes
 }  # fmt: skip
 LIVE = "sys/fs/cgroup/hostbox.slice"
 PINS = ("run/systemd/system.control/hostbox.slice.d",

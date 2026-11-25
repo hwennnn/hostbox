@@ -14,7 +14,7 @@ from os.path import lexists
 from pathlib import Path, PurePosixPath
 
 from hostbox import durable
-from hostbox.host import boot, builds, checks, debian, dirty, self_test, undo
+from hostbox.host import boot, builds, checks, debian, dirty, self_test, undo, volumes
 from hostbox.host.box import Box, Failed, fits, read, temporary
 from hostbox.host.changes import listed, others, taken_from_others
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
@@ -85,7 +85,7 @@ from hostbox.host.plan import (
     pool_image_gib,
     saved_pool,
 )
-from hostbox.host.probe import PORT, HostFacts, chosen_mem
+from hostbox.host.probe import PORT, HostFacts, chosen_mem, held_writes
 from hostbox.host.recall import Recalled, drifted, recalled, whole, written
 from hostbox.host.release import (
     Release,
@@ -96,6 +96,7 @@ from hostbox.host.release import (
     keep_tags,
     kept_before,
     labelled_before,
+    make_newest,
     numbers,
     point_link,
     repo_tags,
@@ -138,6 +139,7 @@ class Options:
     pool_gib: int | None = None
     dirty_limits: bool | None = None
     mem_mib: int | None = None
+    measure_dirty_limits: bool = False
 
 
 @dataclass(frozen=True)
@@ -314,7 +316,8 @@ def rendered(
     if kept is None and saved_config(box).get("runtime"):
         kept = ""  # installed, and its file lost: what it replaced is unknown
     before = dirty.recorded(kept, facts.dirty, facts.dirty_limits)
-    files = render_units(pool, wall, facts.quota_mount, facts.dirty_limits, before)
+    on, held = facts.dirty_limits, facts.dirty_held
+    files = render_units(pool, wall, facts.quota_mount, on, before, held)
     table = said(wall, facts)
     extra = [
         "\n[isolation]",
@@ -345,6 +348,40 @@ def allowed_hosts(config: dict) -> list[str]:
     return config.get("server", {}).get("allowed_hosts", [])
 
 
+def measured(box: Box, facts: HostFacts, asked: bool = False) -> HostFacts:
+    """Measured once, then what the config records, unless the owner asks again."""
+    held, now = held_writes(saved_config(box)), dirty.running(box.root) or facts.dirty
+    if not asked and (held is not None or dirty.paired(now)):  # never lifts by itself
+        return replace(facts, dirty_held=held)
+    fresh, why = dirty.measure(box, now, facts.dirty_file, DATA)
+    if fresh is None:
+        box.steps.say(f"The measurement did not finish: {why}, so it decides nothing.")
+    held = held if fresh is None else fresh
+    return replace(facts, dirty_held=held, dirty_fresh=fresh is not None)
+
+
+def dirty_off(box: Box, facts: HostFacts, options: Options) -> HostFacts:
+    now, text = dirty.running(box.root), read(box, SYSCTL)
+    asked = options.dirty_limits is False
+    asked = asked or options.measure_dirty_limits and facts.dirty_fresh
+    # Only where the file set them before this run: the same values are else an owner's.
+    asked = bool(asked) and dirty.sets(facts.dirty_file or "")
+    if facts.dirty_limits or not (back := dirty.put_back(box.run, text, now, asked)):
+        return facts
+    box.steps.say(back)
+    now, text = dirty.running(box.root) or facts.dirty, read(box, SYSCTL)
+    return replace(facts, dirty=now, dirty_file=text)  # what the report reads
+
+
+def dirty_choice(box: Box, facts: HostFacts, options: Options, config=None):
+    """An install, a rerun and an upgrade decide the dirty limits alike."""
+    facts = measured(box, facts, asked := options.measure_dirty_limits)
+    facts = kept_rule(box, facts, options, config)
+    if (facts.dirty_fresh or not asked) and (line := dirty.found_line(facts)):
+        box.steps.say(line)
+    return facts
+
+
 def kept_rule(box: Box, facts: HostFacts, options: Options, config=None) -> HostFacts:
     """What an install is, dedicated, its guests' uids, and the dirty limits, every
     later run keeps."""
@@ -354,7 +391,11 @@ def kept_rule(box: Box, facts: HostFacts, options: Options, config=None) -> Host
     if config.get("runtime") or "guests" in config:
         uids = configured(config)
     dedicated = facts.dedicated or options.dedicated or kept
-    dirty = options.dirty_limits
+    dirty, held = options.dirty_limits, facts.dirty_held
+    measure = facts.dirty_fresh and options.measure_dirty_limits
+    measure = measure or not config.get("runtime")
+    if dirty is None and held is not None and measure:
+        dirty = not held
     if dirty is None and config.get("runtime"):
         dirty = config.get("pool", {}).get("dirty_limits", True) is not False
     if dirty is None:
@@ -550,6 +591,7 @@ def install(
     if confirm and not (existing or facts.dedicated) and others(facts):
         vm, block = isinstance(wall, VirtualMachine), guests(facts)
         room = pool_room(box, facts)  # what an unfinished pool gives back is free
+        room = replace(room, dirty_limits=options.dirty_limits)  # None: measured
         lines = listed(box, room, pool, vm, needed(box, facts, wall), block)
         if not confirm(lines):
             raise Refused("nothing is changed")
@@ -567,6 +609,7 @@ def install(
     packages(box, facts, wall)
     home = unpack(box, release)  # so a hostbox is here to remove the pool
     facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
+    facts = dirty_choice(box, facts, options, config)  # on the pool, once confirmed
     add_user(box)
     point_link(box, release.version)
     install_id = identity(box, options.adopt)
@@ -581,6 +624,7 @@ def install(
         changed = owed if names else changed
     add_base(box, home, release, wall)
     apply(box, changed, pool)
+    facts = dirty_off(box, facts, options)
     url = f"https://{names[0]}" if names else None
     statement = said(wall, facts)["statement"]
     facts = replace(facts, runtime=saved_config(box).get("runtime", ""))
@@ -691,6 +735,10 @@ def named_templates(database: Path) -> set[tuple[str, str]]:
     return set(found)
 
 
+class Refusal(Exception):
+    """The engine refused to remove an image, in its own words."""
+
+
 def remove_template(box: Box, marker: Path) -> bool:
     """The engine refuses to remove an image by id while it has two tags."""
     name, version = marker.parent.name, marker.name
@@ -706,7 +754,12 @@ def remove_template(box: Box, marker: Path) -> bool:
     if version not in tags:
         box.asks("docker", "rmi", f"hostbox-template-{name}:{version}")
     if box.asks("docker", "image", "inspect", version):
-        return box.asks("docker", "rmi", version)
+        try:
+            box.run(("docker", "rmi", version))
+        except Failed as why:
+            said = str(why).split(" failed: ", 1)[-1]
+            raise Refusal(said.removeprefix("Error response from daemon: ")) from why
+        return True
     # No image only if the engine answered: one that did not has removed nothing.
     return box.asks("docker", "version")
 
@@ -720,10 +773,69 @@ def prune_templates(box: Box, *releases: Release) -> list[tuple[str, int | None]
         # Untagged, an image the engine held before may have no tag left, and go.
         before = marker.name in kept_before(box, marker.parent.name)[1]
         wanted = before or (marker.parent.name, marker.name) in keep
-        if not wanted and remove_template(box, marker):
-            remove(box, f"{TEMPLATES}/{marker.parent.name}/{marker.name}")
-            removed.append((f"{marker.parent.name} {marker.name}", None))
+        try:
+            if not wanted and remove_template(box, marker):
+                remove(box, f"{TEMPLATES}/{marker.parent.name}/{marker.name}")
+                removed.append((f"{marker.parent.name} {marker.name}", None))
+        except Refusal as said:
+            say_kept(box, marker, str(said), older_holders(box))
     return removed + prune_vm_files(box, keep, releases)
+
+
+def say_kept(
+    box: Box, marker: Path, said: str, holders: list[str], purge: bool = False,
+    built_on: bool = False,
+) -> None:  # fmt: skip
+    """What the engine said, and a holder an older release made only where one is
+    there: it names no install, and so may be another install's. An image built on
+    it that no record names keeps it whatever its tags, so a purge names no rmi."""
+    name, version = marker.parent.name, marker.name
+    said = builds.plain(said).rstrip(".")
+    holder = f"hostbox-hold-{name}-{version}"
+    tags = builds.tags_of(engine(box), version)
+    line = f"Kept {name} {version}: the engine refused to remove it: {said}."
+    if holder in holders:
+        line += (f" {holder} is a holder an older release made; if no other install "
+                 f"on this engine needs it: docker rm {holder}.")  # fmt: skip
+    elif "container" in said:
+        line += f" What uses it: docker ps -a --filter ancestor={version}."
+    if tags:
+        line += f" It carries the tag{'s' * (len(tags) > 1)} {' '.join(tags)}."
+    mine = builds.ours(tags) if tags else [version]  # never an owner's own tag
+    rmi = f" Once nothing needs it: docker rmi {' '.join(mine)}." if mine else ""
+    if purge and built_on:
+        rmi = (" An image built on it, which no record says this install made, stays, "
+               "and keeps it as its parent, so removing its tag would not free it.")
+    print(line + (rmi if purge else " The next upgrade tries again."), flush=True)
+
+
+def built_on(box: Box, version: str, said: str, recorded: set[str]) -> bool:
+    """Whether an image no record names stands on the version: the legacy builder
+    names a parent, which the engine keeps whatever its tags, though it refuses the
+    version for a holder first. Read only once the engine has refused it, by `index`,
+    since `.Parent` fails the whole call on an image that has none, as a loaded one."""
+    image, rows = builds.now(engine(box), version), ""
+    try:
+        if ids := box.run(("docker", "image", "ls", "-aq", "--no-trunc")).split():
+            rows = box.run(("docker", "image", "inspect", "--format",
+                            '{{.Id}} {{index . "Parent"}}', *ids))  # fmt: skip
+    except Failed:
+        return True  # not known, so no command that may not free it
+    found = (row.split() for row in rows.splitlines())
+    children = {pair[0] for pair in found if pair[1:] == [image]}
+    refused = "dependent child images" in said and not recorded
+    return bool(children - recorded) or refused
+
+
+def older_holders(box: Box) -> list[str]:
+    listing = ("docker", "ps", "-a", "--filter", "label=hostbox.hold", "--format",
+               '{{.Names}}\t{{.Label "hostbox.install"}}')  # fmt: skip
+    try:
+        rows = (row.partition("\t") for row in box.run(listing).splitlines())
+    except Failed:
+        return []
+    return sorted(n for n, _, owner in rows
+                  if not owner and n.startswith("hostbox-hold-"))  # fmt: skip
 
 
 def prune_vm_files(
@@ -789,8 +901,8 @@ def upgrade(
     if recovered:  # before the backup, which a rollback writes back
         write(box, CONFIG, recovered)
         agreeing(box, tomllib.loads(recovered))
-    facts = kept_rule(box, facts, options)
     facts = mount_pool(box, facts, isinstance(wall, VirtualMachine))
+    facts = dirty_choice(box, facts, options)
     moving, backup = unfinished(box), box.at(BACKUPS) / f"{old}.sqlite3"
     resuming = moving is not None and backup.exists()
     home = unpack(box, release)
@@ -812,7 +924,7 @@ def upgrade(
     except (Failed, OSError):
         # The old version still runs, or will: it lists a base by `latest` and removes
         # one by id, which the engine refuses while the base holds a second tag.
-        if isinstance(wall, SharedKernel) and not resuming:
+        if not resuming:
             with suppress(Failed, OSError):
                 tag_latest(box, Release.at(box.at(OPT) / old / "release"))
         if not moving:
@@ -828,8 +940,7 @@ def upgrade(
         if resuming:
             raise Failed(f"{why}. {FINISH}") from why
         remove(box, UPGRADING)
-        if isinstance(wall, SharedKernel):
-            tag_latest(box, Release.at(box.at(OPT) / old / "release"))
+        tag_latest(box, Release.at(box.at(OPT) / old / "release"))
         box.run(("systemctl", "start", "hostboxd"))
         raise Failed(f"the upgrade stopped, and {old} still runs: {why}") from why
     identity(box, options.adopt)
@@ -845,6 +956,7 @@ def upgrade(
         apply(box, changed, pool)
     except Failed as why:
         raise Failed(f"{why}. {FINISH}") from why
+    facts = dirty_off(box, facts, options)
     remove_homes(box, old, release.version)
     remove(box, UPGRADING)
     on_disk(box)
@@ -950,12 +1062,14 @@ def take_latest(box: Box, release: Release) -> None:
 
 def tag_latest(box: Box, release: Release) -> None:
     """On Docker an old version lists only images tagged `latest` as templates, and
-    removes one by its id, which the engine refuses while it has a second tag."""
+    removes one by its id, which the engine refuses while it has a second tag. On
+    Firecracker it boots the newest kernel and root, by mtime."""
     for name, entry in release.templates.items():
         if box.at(f"{TEMPLATES}/{name}/{entry['version']}").exists():
             repo = f"hostbox-template-{name}"
             box.run(("docker", "tag", entry["version"], f"{repo}:latest"))
             box.asks("docker", "rmi", f"{repo}:{entry['version']}")
+    make_newest(box, release)
 
 
 def uninstall(
@@ -1007,12 +1121,14 @@ def uninstall(
     remove_homes(box)
     if box.at(OPT).exists():
         box.at(OPT).rmdir()
-    if said := dirty.put_back(box.run, limits, dirty.running(box.root)):
+    # The file goes, so the next boot runs without them: they go now, as asked.
+    mine = dirty.sets(limits or "")  # with none in the file, what runs is the owner's
+    if said := dirty.put_back(box.run, limits, dirty.running(box.root), asked=mine):
         print(said)
     if purge and not docker and config.get("runtime") == "docker":
         print("Docker does not answer, so no container, volume, or image is removed.")
     if purge:
-        purge_data(box, label, docker)
+        purge_data(box, label, docker, config.get("runtime") == "firecracker")
         return []
     return [str(box.at(path)) for path in (DATA, CONFIG_DIR) if box.at(path).exists()]
 
@@ -1084,20 +1200,25 @@ def stop_containers(box: Box, label: str) -> None:
         box.run(("docker", "stop", *running))
 
 
-def purge_data(box: Box, label: str, docker: bool) -> None:
+def purge_data(box: Box, label: str, docker: bool, vm: bool = False) -> None:
+    """On Firecracker the engine is another's but for what a `template build` made,
+    which the install's records name, so it names no other image and no holder."""
     listing = (
         (("ps", "-aq"), ("rm", "-f")),
-        (("volume", "ls", "-q"), ("volume", "rm")),
+        (("volume",), ()),
         (("network", "ls", "-q"), ("network", "rm")),
         (("image", "ls", "-q"), ("rmi",)),
     )
+    last: list[str] = []
     for find, deleting in listing if docker else ():
-        found = box.run(("docker", *find, "--filter", label)).split()
-        if found:
+        if find == ("volume",):
+            last = volumes.purge(box, label)
+        elif found := box.run(("docker", *find, "--filter", label)).split():
             box.run(("docker", *deleting, *found))
+    made, older = {}, older_holders(box) if docker and not vm else []
     if docker:
         unhold(box)
-        unbuilt(box)
+        made = unbuilt(box)
     # A load recorded and killed before its marker is this install's too.
     loaded = set(box.at(TEMPLATES).glob("*/[!.]*")) if docker else set()
     for name, seen in found_before(box).items() if docker else ():
@@ -1110,19 +1231,34 @@ def purge_data(box: Box, label: str, docker: bool) -> None:
             else:
                 said = f"named {image} before the install, which is gone"
                 print(f"hostbox-template-{name}:{tag} {said}, so it goes too.")
+    kept = set()
     for marker in sorted(loaded):
-        remove_template(box, marker)
-    if docker:  # each recorded one that stays is named already
+        try:
+            remove_template(box, marker)
+        except Refusal as said:
+            child = built_on(box, marker.name, str(said), set(made))
+            say_kept(box, marker, str(said), older, purge=True, built_on=child)
+            kept.add(builds.now(engine(box), marker.name))
+    if docker and not vm:  # each recorded one that stays is named already
         named = (durable.read_json(box.at(DATA) / "images.json") or {}).get("images")
         before = labelled_before(box)
-        for line in builds.labelled(engine(box), set(named or ()), before):
+        for line in builds.labelled(engine(box), set(named or ()) | kept, before):
             print(line)
+    if older:
+        print(f"Holders an older release made stay, since they name no install and "
+              f"another install on this engine may need them: {', '.join(older)}. "
+              "They keep only their images; if no other install needs them: "
+              f"docker rm {' '.join(older)}")  # fmt: skip
+    for line in builds.staying(engine(box), made):  # none without the engine
+        print(line)
     remove_pool(box)
     for place in (DATA, CONFIG_DIR, RUN):
         remove_tree(box, place)
+    for line in last:
+        print(line)
 
 
-def unbuilt(box: Box) -> None:
+def unbuilt(box: Box) -> dict[str, str]:
     """Before the templates: the engine keeps an image a container uses."""
     def gone(*argv: str) -> bool:
         try:
@@ -1134,8 +1270,7 @@ def unbuilt(box: Box) -> None:
     for run in builds.sweep(box.at(DATA), gone):
         print(f"A template build is running ({run}), so what it makes is left.")
     builds.unbuild(box.at(DATA), engine(box))
-    for said in builds.unmade(box.at(DATA), engine(box)):
-        print(said)
+    return builds.unmade(box.at(DATA), engine(box))
 
 
 def engine(box: Box) -> Callable[..., str]:

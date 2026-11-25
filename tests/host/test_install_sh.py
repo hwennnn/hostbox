@@ -152,12 +152,21 @@ def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, endin
              "platform": "Linux"}  # fmt: skip
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     script = ["sh", "-c", without_the_preflight(**given)]
-    run = subprocess.Popen(script, env=env, start_new_session=True)
-    running = tmp_path / "running"
-    while not (running.exists() and running.read_text().strip()):
-        time.sleep(0.05)
-    work = Path(running.read_text().strip()).parents[2]
-    assert (work / "uv").is_file()
-    os.killpg(run.pid, ending)
-    run.wait(timeout=10)
+    # A shell cannot trap a signal ignored when it started, as under nohup.
+    run = subprocess.Popen(
+        script, env=env, start_new_session=True,
+        preexec_fn=lambda: signal.signal(ending, signal.SIG_DFL),
+    )  # fmt: skip
+    try:
+        running = tmp_path / "running"
+        while not (running.exists() and running.read_text().strip()):
+            time.sleep(0.05)
+        work = Path(running.read_text().strip()).parents[2]
+        assert (work / "uv").is_file()
+        os.killpg(run.pid, ending)
+        run.wait(timeout=10)
+    finally:
+        if run.poll() is None:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.wait()
     assert not work.exists()

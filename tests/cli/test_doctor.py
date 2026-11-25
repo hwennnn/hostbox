@@ -237,3 +237,64 @@ def test_doctor_counts_orphans_and_the_bytes_they_hold(monkeypatch, capsys):
         warned = [f["said"] for f in rows if f["verdict"] == "warn"]
         assert len(rows) == len(warned) == warns
         assert all(w.startswith(said + "hold 1.0 GiB") and "gc" in w for w in warned)
+
+
+def test_doctor_names_snapshots_outside_the_pool_and_what_to_do(monkeypatch, capsys):
+    def said(outside):
+        answers = {"/v1/pool": outside and {"outsidePool": outside}}
+        monkeypatch.setattr(doctor, "answer", lambda box, path: answers.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        return [f["said"] for f in found if f["check"] == "Outside pool"]
+
+    failed = [
+        {"id": f"sn_{n}", "name": f"s{n}", "nextTryAt": f"2026-11-20T1{n}:00:00Z",
+         "reasonCode": "no_room", "reason": "it takes 9 bytes, and 0 are free"}
+        for n in range(6)
+    ] + [{"id": "sn_6", "name": "s6", "nextTryAt": "2026-11-20T16:00:00Z",
+          "reasonCode": "not_own_volume"}]  # fmt: skip
+    (row,) = said({"snapshots": 8, "failed": failed})
+    assert "8 snapshots" in row and "1 waits to move" in row and "s4: it" in row
+    assert "s5" not in row and "and 2 more" in row and "docker volume inspect" in row
+    assert "2026-11-20T10:00:00Z" in row and "hostbox snapshot rm" in row
+    assert said({"snapshots": 0, "failed": []}) == said(None) == []
+
+
+def test_doctor_notes_the_holders_an_older_release_left(monkeypatch, capsys):
+    names = [f"hostbox-hold-dev-{n:012x}" for n in range(7)]
+    for older, row in (({"count": 7, "names": names}, True), ({"count": 0}, False)):
+        answers = {"/v1/pool": {"olderHolders": older}}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        rows = [f for f in found if f["check"] == "Older holders"]
+        assert bool(rows) is row
+    said = doctor.older_holders_said({"count": 7, "names": names})
+    assert said.startswith("7 holders an older release made pin their images")
+    assert all(n in said for n in names[:5]) and names[5] not in said
+    assert "and 2 more" in said and "safe to leave" in said
+    assert "docker rm NAME" in said
+
+
+def test_doctor_warns_of_machines_whose_guest_agent_predates_the_release(
+    monkeypatch, capsys
+):
+    lacks = [["clock", "reseed"]] * 2 + [["clock"]] * 5
+    old = [{"id": f"m_{n}", "name": f"m{n}", "lacks": x} for n, x in enumerate(lacks)]
+    for found, row in (({"count": 7, "machines": old}, True), ({"count": 0}, False)):
+        answers = {"/v1/pool": {"oldAgents": found}}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        rows = [f for f in found if f["check"] == "Guest agents"]
+        assert [r["verdict"] for r in rows] == ["warn"] * row
+    said = doctor.old_agents_said({"count": 7, "machines": old})
+    assert said.startswith("7 machines run a guest agent from before this release")
+    assert all(m["name"] in said for m in old[:5]) and "m5" not in said
+    assert "and 2 more" in said and "clock stays behind" in said
+    assert "the kernel of m0, m1 gets no fresh random bytes" in said
+    assert "stop and start keeps the agent" in said
+    assert "hostbox template build" in said and "Templates" in said
+    clock_only = doctor.old_agents_said({"count": 1, "machines": old[2:3]})
+    assert clock_only.startswith("1 machine runs") and "random" not in clock_only
+    assert doctor.old_agents_said({"count": 2}).startswith("2 machines run")
