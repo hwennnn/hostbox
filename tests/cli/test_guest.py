@@ -1,7 +1,7 @@
 import json
 import subprocess
 import sys
-from io import StringIO
+from io import BytesIO, TextIOWrapper
 from types import SimpleNamespace
 
 import pytest
@@ -71,7 +71,7 @@ def test_a_cut_says_how_to_get_the_rest(machine):
 
 
 def test_stdin_flag_reads_ours(monkeypatch):
-    monkeypatch.setattr(sys, "stdin", StringIO("héllo"))
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO("héllo".encode())))
     args = build().parse_args(["exec", "t", "--stdin", "--", "cat"])
     assert exec_body(args) == {"cmd": "cat", "stdin": "héllo"}
 

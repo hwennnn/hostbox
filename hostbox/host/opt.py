@@ -9,8 +9,6 @@ from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hostbox.host.box import Failed
-
 VERSION = "2.2.1"
 ARCHIVE = f"lima-{VERSION}-Darwin-arm64.tar.gz"
 SHA256 = "9e9eacce88f37e185c346bad73aa6136f738d8cdf8c3bb23cd42b071824bc66e"
@@ -38,6 +36,8 @@ def fetch(run: Callable[[Sequence[str]], str], sha256: str = SHA256) -> None:
         with archive.open("rb") as file:
             got = hashlib.file_digest(file, "sha256").hexdigest()
         if got != sha256:
+            from hostbox.host.box import Failed  # The CLI imports this on every run.
+
             raise Failed(f"{URL} is {got}, not the {sha256} this release pins")
         (unpacked := Path(work) / "lima").mkdir()
         run(("tar", "-xzf", str(archive), "-C", str(unpacked)))

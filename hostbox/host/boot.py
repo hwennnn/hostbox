@@ -9,6 +9,7 @@ from hostbox.host.release import Release, sha256
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.firecracker import BOOT_ARGS
+from hostbox.runtime.huge_pages import asked
 
 SECONDS = 10
 EXEC = {"argv": ["true"], "cwd": "/", "env": {}, "user": "init", "timeout_seconds": 5}
@@ -34,7 +35,7 @@ def failure(release: Release) -> str | None:
                 "drive_id": "rootfs", "path_on_host": str(path["rootfs"]),
                 "is_root_device": True, "is_read_only": True,
             }],
-            "machine-config": {"vcpu_count": 1, "mem_size_mib": 256},
+            "machine-config": {"vcpu_count": 1, "mem_size_mib": 256, **asked(256)},
             "vsock": {"guest_cid": 3, "uds_path": f"{folder}/v.sock"},
         }))  # fmt: skip
         argv = [str(path["firecracker"]), "--no-api", "--config-file", str(config)]

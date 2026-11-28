@@ -12,7 +12,7 @@ from itertools import chain, count
 from urllib.parse import urlsplit
 
 from hostbox.cli.acting import ends_soon
-from hostbox.cli.commands import show, table
+from hostbox.cli.commands import piped_text, show, table
 from hostbox.cli.tokens import answered, still_made
 from hostbox.client import keychain, tunnel
 from hostbox.client.client import DEFAULT_URL, Client, HostboxError, made_here
@@ -34,7 +34,9 @@ TOKEN = re.compile(r"hba_[A-Za-z0-9_-]{43}")
 INSTALL_ID = re.compile(r"[\x21-\x7e]{1,128}")
 NOT_HOSTBOX = "this is not a hostbox host; nothing was saved"
 NO_SIGN = "sudo hostbox pair on the host"
-NO_CODE = 'no code: run "sudo hostbox pair" on the host, then give it with --pair'
+PAIR_AGAIN = 'run "sudo hostbox pair" on the host, then give it with --pair'
+NO_CODE = f"no code: {PAIR_AGAIN}"
+NOT_A_CODE = f"a pairing code is UTF-8 text; {PAIR_AGAIN}"
 
 
 def https_address(text: str) -> str:
@@ -92,7 +94,10 @@ def code_for(args) -> str:
         return args.pair
     if args.target.startswith("ssh://"):
         return fetch_code(parse_ssh(args.target))
-    typed = getpass("Pairing code: ") if sys.stdin.isatty() else sys.stdin.readline()
+    if sys.stdin.isatty():
+        typed = getpass("Pairing code: ")
+    else:
+        typed = piped_text(NOT_A_CODE, line=True)
     if code := typed.strip():
         return code
     raise HostboxError(made_here("bad_request", NO_CODE, False), 400)

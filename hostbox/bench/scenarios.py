@@ -39,7 +39,7 @@ def sample(side, work: Callable[[Clock], None]) -> Sample:
     except FAILED as why:
         return Sample(side.name, None, clock.phases, f"{type(why).__name__}: {why}")
     steps = split(clock.phases, clock.steps)
-    return Sample(side.name, clock.total, clock.phases, None, steps)
+    return Sample(side.name, clock.total, clock.phases, None, steps, clock.image_bytes)
 
 
 def remove(side, machine, clock: Clock) -> None:
@@ -99,6 +99,25 @@ def one_start(side, holder: dict) -> Sample:
     return sample(side, work)
 
 
+def one_resume(side, holder: dict) -> Sample:
+    """Resume to the first exec. The suspend before it and the exec after it are
+    phases of their own, outside that total."""
+    words = nonce(), nonce()
+
+    def work(clock: Clock) -> None:
+        clock.image_bytes = side.suspend(holder["machine"])
+        clock.mark("suspend")
+        clock.restart()
+        holder["machine"] = side.resume(holder["machine"], clock)
+        side.run(holder["machine"], words[0])
+        clock.mark("exec")
+        clock.finish()
+        side.run(holder["machine"], words[1])
+        clock.mark("second_exec")
+
+    return sample(side, work)
+
+
 @contextmanager
 def running(side, taken: list[Sample]) -> Iterator[dict]:
     """One machine for a whole run. A removal that fails joins the run's samples."""
@@ -149,6 +168,13 @@ def start_exec(sides: list, count: int) -> list[Sample]:
     return taken
 
 
+def resume(sides: list, count: int) -> list[Sample]:
+    taken: list[Sample] = []
+    with all_running(sides, taken) as holders:
+        taken += turns(sides, count, one_resume, holders)
+    return taken
+
+
 def burst(sides: list) -> tuple[list[Sample], float]:
     """Every machine is made, used, and removed. The rate counts all of it."""
     began = perf_counter()
@@ -159,5 +185,6 @@ def burst(sides: list) -> tuple[list[Sample], float]:
 
 SCENARIOS = {
     "create-exec": create_exec, "start-exec": start_exec, "exec": exec_,
+    "resume": resume,
     "raw": create_exec, "fake": create_exec,
 }  # fmt: skip

@@ -26,6 +26,8 @@ def said(run: dict) -> str:
             seen += f", {name}p50 {found['p50']:.1f} ms, p95 {found['p95']:.1f} ms"
     if run["overhead_ms"] is not None:
         seen += f", overhead {run['overhead_ms']:.1f} ms"
+    if run.get("image_bytes"):
+        seen += f", image {run['image_bytes'] / 2**20:.0f} MiB"
     return f"{seen}, load {run['load_before'][0]:.1f}"
 
 

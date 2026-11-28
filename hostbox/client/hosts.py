@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from hostbox import durable
 from hostbox.client import keychain
 from hostbox.client.client import (
     DEFAULT_URL,
@@ -83,6 +82,8 @@ def save(name: str, address: str, token: str, install_id: str, **more: str) -> N
         file.flush()
         os.fsync(file.fileno())
     temporary.replace(path)
+    from hostbox import durable  # ctypes: a command that saves no host needs none.
+
     durable.sync(path.parent)
 
 

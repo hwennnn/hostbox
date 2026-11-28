@@ -1,5 +1,6 @@
 import json
 import os
+import ssl
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from errno import ECONNREFUSED
@@ -43,6 +44,20 @@ def made_here(code: str, message: str, retryable: bool) -> dict:
         "code": code, "message": message, "requestId": None, "retryable": retryable,
         "retryAfterSeconds": None, "operationId": None,
     }  # fmt: skip
+
+
+NOT_TEXT = "an argument or value is not UTF-8 text, and hostboxd takes only UTF-8 text"
+
+
+def not_text() -> HostboxError:
+    return HostboxError(made_here("bad_request", NOT_TEXT, False), 400)
+
+
+def quoted(part: str) -> str:
+    try:
+        return quote(part, safe="")
+    except UnicodeEncodeError:
+        raise not_text() from None
 
 
 def refused(response: httpx.Response) -> HostboxError:
@@ -104,9 +119,13 @@ class Client:
             headers["Authorization"] = f"Bearer {token}"
         if (parts := urlsplit(url)).hostname in LOOPBACK_NAMES:
             headers["Host"] = f"127.0.0.1:{parts.port or 80}"
+        # An http:// address speaks no TLS, so it reads no CA bundle, 8 ms: this
+        # context trusts nothing, and would refuse any TLS asked of it.
+        plain = transport is None and parts.scheme == "http"
         self._http = httpx.Client(
             base_url=url, headers=headers, timeout=TIMEOUT, transport=transport,
-            trust_env=False,
+            trust_env=False, verify=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT) if plain
+            else True,
         )  # fmt: skip
 
     def close(self) -> None:
@@ -126,6 +145,8 @@ class Client:
         except httpx.LocalProtocolError:
             said = "the token or a header has a character HTTP refuses"
             raise HostboxError(made_here("bad_request", said, False), 400) from None
+        except UnicodeEncodeError:  # raised as the request is built, before it goes
+            raise not_text() from None
         except httpx.TransportError as cause:
             raise self.unreached(cause, safe) from cause
         if response.status_code == NO_CONTENT:
@@ -223,7 +244,7 @@ class Client:
         return self.request("GET", "/v1/admin/tokens", params={"madeBy": ref})
 
     def revoke_token(self, token: str, stop: bool = False) -> dict:
-        path = f"/v1/admin/tokens/{quote(token, safe='')}"
+        path = f"/v1/admin/tokens/{quoted(token)}"
         return self.request("DELETE", path, body={"stopMachines": stop})
 
     def pool(self) -> dict:
@@ -305,6 +326,8 @@ class Client:
                     response.read()
                     raise refused(response)
                 yield from events(response.iter_lines())
+        except UnicodeEncodeError:
+            raise not_text() from None
         except httpx.TransportError as cause:
             raise self.lost(cause, "the command may have run", False) from cause
 
@@ -332,6 +355,8 @@ class Client:
                     response.read()
                     raise refused(response)
                 yield response.iter_bytes()
+        except UnicodeEncodeError:
+            raise not_text() from None
         except httpx.TransportError as cause:
             raise self.lost(cause, "the file did not come whole", True) from cause
 
@@ -431,18 +456,18 @@ def new_key() -> str:
 
 
 def machine_path(machine: str) -> str:
-    return f"/v1/machines/{quote(machine, safe='')}"
+    return f"/v1/machines/{quoted(machine)}"
 
 
 def snapshot_path(snapshot: str) -> str:
-    return f"/v1/snapshots/{quote(snapshot, safe='')}"
+    return f"/v1/snapshots/{quoted(snapshot)}"
 
 
 def secret_path(name: str) -> str:
-    return f"/v1/secrets/{quote(name, safe='')}"
+    return f"/v1/secrets/{quoted(name)}"
 
 
 def lease_path(machine: str, lease: str) -> str:
     # httpx resolves a literal `..`, which would address the machine itself.
-    escaped = quote(lease, safe="").replace(".", "%2E")
+    escaped = quoted(lease).replace(".", "%2E")
     return f"{machine_path(machine)}/activity-leases/{escaped}"

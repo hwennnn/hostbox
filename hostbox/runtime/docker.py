@@ -3,13 +3,14 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import tarfile
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
 from secrets import token_hex
@@ -44,7 +45,33 @@ GONE = (
     "likely a prune of unused Docker volumes"
 )
 DISK_GONE = f"the machine's disk {GONE}; delete the machine, or make it from a snapshot"
+PARTIAL = (
+    "the engine listed volumes in part, so hostbox decides nothing from it until "
+    "every volume driver answers; hostboxd's log has the engine's words"
+)
 SNAPSHOT_GONE = f"the snapshot's copy {GONE}; delete the snapshot: it cannot come back"
+VERSION_GONE = (
+    "the machine's template version {0} {1} is gone from the Docker engine: another "
+    "tool on this host removed it, most likely a prune of unused Docker images; save "
+    "a snapshot of the machine and create from it with --template {0}, which makes it "
+    "again on that template's newest version"
+)
+UNREAD = (
+    "cannot read which volumes the template image {0} declares ({1}), so nothing "
+    "is made from it: check the engine with `docker image inspect {0}`"
+)
+HIDES = "the template image {0} declares VOLUME {1}, which would {2}, so no {3} runs"
+REBUILD = ": build the template again without that line"
+AGAIN = ": put back hostbox's own base with `sudo hostbox template build base`"
+NEEDED = (PROCESS_1, "/usr/local/bin/hostbox-job", "/etc/hostbox/passwd", "/etc/passwd",
+          "/etc/group", "/bin/sh", "/bin/bash", "/usr/bin/bash")  # fmt: skip
+OWN_MOUNTS = ("/data", "/tmp", "/run", "/run/hostbox-desktop", "/dev/shm")
+MOUNTED = ("/data", "/tmp", "/run", "/dev", "/proc", "/sys")  # its or the engine's
+SPILL = "rw,nosuid,nodev,noexec,size=64m,nr_inodes=4096"  # guesses, as /dev/shm's
+COVERED = "ro,size=4k,nr_inodes=1,noexec,nosuid,nodev"
+UNCHECKED = {"Test": ["NONE"]}
+HOLDING = ["sleep", "2147483647"]  # one process that does nothing until it is removed
+PRUNED = {"type": ["container", "image", "volume"], "event": ["prune"]}
 SAID = logging.getLogger(__name__)
 # Linux clears setuid, and setgid on a group-executable file, at any chown, so a
 # file with either bit is given back the mode it had before its chown.
@@ -79,6 +106,8 @@ LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
 POLICY_SECONDS = 10  # a send holds the lock every sender waits for
 PROXY = ""  # an exec in the proxy runs as the proxy's own user
+SENT = "sent the proxy %s its policy, %d machine network(s), %s after it started at \
+%s, on try %d"
 BUNDLE, TRUST = base.BUNDLE, base.TRUST
 WRITE_BUNDLE = (
     "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done; "
@@ -169,15 +198,48 @@ def io_limits(device: str) -> dict[str, list[dict[str, Any]]]:
     }  # fmt: skip
 
 
+def clean(path: str) -> str:
+    """As the engine cleans a mount's path, so a cover lands where its volume would."""
+    return "/" + posixpath.normpath(path).lstrip("/")
+
+
+def within(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def unfit(path: str) -> str | None:
+    """Why a cover at a declared path would hide what a machine needs, or None."""
+    path, lost = clean(path), ", so what is written there would not last"
+    hidden = [f"hide {f}, which a machine needs" for f in NEEDED if within(f, path)]
+    on = [f"be {'on' if path == m else 'under'} {m}, a mount{lost * (m == '/data')}"
+          for m in MOUNTED if within(path, m)]  # fmt: skip
+    return None if path in OWN_MOUNTS else next(iter(hidden + on), None)
+
+
+def cover(body: dict[str, Any], declared: Iterable[str], options: str) -> dict:
+    """A tmpfs at each path the image declares a volume at, but where the body
+    mounts already, is what stops the engine making a volume there, and no
+    healthcheck of the image's runs."""
+    host = body["HostConfig"]
+    tmpfs = host.get("Tmpfs") or {}
+    taken = {m["Target"] for m in host.get("Mounts") or []} | set(tmpfs)
+    paths = {clean(path) for path in declared}
+    covers = {path: options for path in sorted(paths - taken)}
+    host = host | {"Tmpfs": tmpfs | covers}
+    return body | {"Healthcheck": UNCHECKED, "HostConfig": host}
+
+
 def create_body(
     spec: base.InstanceSpec,
     uid: int,
     cgroup_parent: str | None = None,
     device: str | None = None,
     network: tuple[str, str, str, dict[str, str]] | None = None,
+    declared: Iterable[str] = (),
 ) -> dict[str, Any]:
     """`network` is a machine network's name, the proxy's address, the guest's,
-    and its secrets' placeholders. A guest with one also trusts the bundle."""
+    and its secrets' placeholders. A guest with one also trusts the bundle.
+    `declared` is the image's volumes, each a bounded tmpfs that does not last."""
     disk = f"hostbox-disk-{spec.machine_id}"
     joined: dict[str, Any] = {}
     chosen = network[3] if network else {}
@@ -194,7 +256,7 @@ def create_body(
     init, desktop = uid + USERS["init"], uid + USERS["desktop"]
     parent = {"CgroupParent": cgroup_parent} if cgroup_parent else {}
     limits = io_limits(device) if device else {}
-    return {
+    return cover({
         "Image": spec.template_digest,
         "Entrypoint": ["/usr/local/bin/hostbox-init"],
         "User": run_as(uid, "init"),
@@ -231,7 +293,7 @@ def create_body(
             **limits,
         },
         **joined,
-    }
+    }, declared, SPILL)
 
 
 def copy_body(
@@ -242,13 +304,14 @@ def copy_body(
     cgroup_parent: str | None,
     uids: tuple[int, int],
     sh: str = COPY,
+    declared: Iterable[str] = (),
 ) -> dict[str, Any]:
     parent = {"CgroupParent": cgroup_parent} if cgroup_parent else {}
     mounts = [
         {"Type": "volume", "Source": source, "Target": "/from", "ReadOnly": True},
         {"Type": "volume", "Source": target, "Target": "/to", "ReadOnly": sh == SAME},
     ]
-    return {
+    return cover({
         "Image": image, "User": "0",
         "Entrypoint": ["/bin/sh", "-c", sh, "copy", *map(str, uids)],
         "Labels": {HELPER: install_id},
@@ -259,7 +322,7 @@ def copy_body(
             "Memory": MIN_MEM_MIB * 2**20, "MemorySwap": MIN_MEM_MIB * 2**20,
             "PidsLimit": HELPER_PIDS, **parent,
         },
-    }  # fmt: skip
+    }, declared, COVERED)  # fmt: skip
 
 
 async def helper_said(reader: asyncio.StreamReader) -> bytes:
@@ -280,6 +343,15 @@ def _links_to(link: Path, owner: str) -> bool:
 def _started(inspected: dict[str, Any] | None) -> str | None:
     """A process's start time names it: a restart is a new one."""
     return ((inspected or {}).get("State") or {}).get("StartedAt")
+
+
+def _since(started: str | None) -> str:
+    """How long ago a start the engine reported was, for a log line."""
+    try:
+        gone = datetime.now(UTC) - datetime.fromisoformat(started or "")
+    except (ValueError, TypeError):
+        return "a time not known"
+    return f"{gone.total_seconds():.2f} s"
 
 
 def _status(inspected: dict[str, Any]) -> base.InstanceStatus:
@@ -453,12 +525,13 @@ class DockerRuntime:
         self._copying: set[str] = set()
         self._moves: dict[str, asyncio.Event] = {}
         self._reading: Counter[str] = Counter()
+        self._declared: dict[str, tuple[str, ...]] = {}
         self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
         self.building, self.keeping = asyncio.Lock(), asyncio.Lock()
         self.newest: str | None = None
         self.put_back, self._held_last = 0, {"templates": set(), "volumes": set()}
+        self.prunes, self._woken = 0, set[asyncio.Event]()
         self.older_holders: list[str] = []  # names no install, as of the last pass
-        self._listed: dict[str, Template] = {}
         self.proxy = f"{egress.NAME}-{install_id}"
         self.egress_owner, self.proxy_uid = f"{install_id}/egress", None
         self.sent: tuple[str | None, bytes] = (None, b"")
@@ -501,7 +574,8 @@ class DockerRuntime:
             )  # fmt: skip
             found.append(((latest, image.get("Created", 0)), template))
         listed = [template for _, template in sorted(found, key=lambda x: x[0])]
-        self.newest = listed[-1].digest if listed else None
+        bases = [t for t in listed if t.id == "base"]
+        self.newest = (bases or listed)[-1].digest if listed else None
         return listed
 
     async def remove_template(self, template_id: str, digest: str) -> int:
@@ -519,8 +593,12 @@ class DockerRuntime:
         repo, version = f"hostbox-template-{template_id}", digest[7:19]
         own, image = f"{repo}:{version}", await self._image(digest)
         tags, labels = image.get("RepoTags") or [], image.get("Labels") or {}
-        if labels.get(TEMPLATE) != template_id or own not in tags or (
-            f"{repo}:latest" in tags  # the version a create by id alone gets
+        if (
+            labels.get(TEMPLATE) != template_id
+            or own not in tags
+            or (
+                f"{repo}:latest" in tags  # the version a create by id alone gets
+            )
         ):
             return 0
         if made is not None and digest not in made:
@@ -555,7 +633,6 @@ class DockerRuntime:
             logging.warning("kept %s: its image also serves %s", own, ", ".join(kept))
             raise base.RuntimeUnavailable(f"{own} stays: its image serves {kept[0]}")
         await self._move_holders(users, digest)
-        self._listed.pop(name, None)
         self._held_last["templates"].discard(name)
         for c in holders:
             await self.engine.request("DELETE", f"/containers/{c['Id']}?v=1&force=1")
@@ -573,7 +650,8 @@ class DockerRuntime:
         moved = [c for c in users if _moves(c)]
         for c in moved:
             name, at = c["Names"][0][1:], f"/containers/{c['Id']}"
-            volumes = [m["Name"] for m in c.get("Mounts") or [] if m.get("Name")]
+            volumes = [m["Name"] for m in c.get("Mounts") or []
+                       if m.get("Destination") == f"/{m.get('Name')}"]  # fmt: skip
             ask, aside = self.engine.request, f"{at}/rename?name={quote(name + ASIDE)}"
             async with self.keeping:
                 if (await ask("POST", aside))[0] != 204:
@@ -585,7 +663,7 @@ class DockerRuntime:
                         await ask("DELETE", f"/containers/{name}?force=1")
                     await ask("POST", f"{at}/rename?name={quote(name)}")
                     raise base.RuntimeUnavailable(f"cannot make {name} again elsewhere")
-                await ask("DELETE", f"{at}?force=1")
+                await ask("DELETE", f"{at}?v=1&force=1")
         return moved
 
     async def _layers(self) -> int | None:
@@ -603,34 +681,90 @@ class DockerRuntime:
         tags = {"Id": image.get("Id"), "RepoTags": image.get("RepoTags")}
         return tags | (image.get("Config") or {}) if found == 200 else {}
 
+    async def declared(self, digest: str) -> tuple[str, ...]:
+        """The volumes an image declares, read once: an image id names one config.
+        A missing image declares none, and a create from it fails on its own."""
+        if (known := self._declared.get(digest)) is not None:
+            return known
+        found, said = await self.engine.request("GET", f"/images/{quote(digest)}/json")
+        if found == 404:
+            return ()
+        config = said.get("Config") if found == 200 and isinstance(said, dict) else 0
+        volumes = (config or {}).get("Volumes") if isinstance(config, dict) else 0
+        if not isinstance(volumes, dict | None) or any(
+            not isinstance(path, str) or not path.startswith("/")
+            for path in volumes or {}
+        ):
+            why = f"Config.Volumes {volumes!r}" if found == 200 else f"answer {found}"
+            raise base.RuntimeUnavailable(UNREAD.format(digest, why))
+        self._declared[digest] = tuple(volumes or {})
+        return self._declared[digest]
+
+    async def plain(self, image: str, mounts: list[str], step: str) -> tuple[str, ...]:
+        """Never an image with a volume on, under, or over a path a helper or holder
+        mounts: its cover would hide part of the tree."""
+        declared = await self.declared(image)
+        for path in declared:
+            if any(within(clean(path), m) or within(m, clean(path)) for m in mounts):
+                what = f"hide part of {', '.join(mounts)}"
+                raise base.HostRefused(HIDES.format(image, path, what, step) + AGAIN)
+        return declared
+
     async def hold_templates(self) -> None:
         """Gives each listed version a holder, and removes a holder whose version is
         not listed. Two listings when nothing changed."""
         if self.holding is None:
             return
         listed = await self._held_templates()
-        lost = [t for name, t in self._listed.items() if name not in listed]
-        if [t for t in lost if await self._retag(t)]:
-            listed = await self._held_templates()
-        self._listed = listed
         holders = await self._labelled("containers/json", HOLD)
         older = (c["Names"][0][1:] for c in holders if _unlabelled(c))
         self.older_holders = sorted(older)
         mine = f"/{self._holder('')[:-1]}"
         held = {
-            c["Names"][0][1:]: c["Id"]
+            c["Names"][0][1:]: c
             for c in holders
             if c["Labels"].get(INSTALL) == self.install_id
             and c["Names"][0].startswith(mine) and self.holding(c["Labels"][HOLD])
         }  # fmt: skip
-        gone = held.keys() - listed.keys()
+        other = {n for n, c in held.items() if c.get("Command") != " ".join(HOLDING)}
+        kept = {n for n, c in held.items() if n not in listed and n not in other
+                and await self._retag(n, c)}  # fmt: skip
+        if kept:
+            listed = await self._held_templates()
+        gone = held.keys() - listed.keys() - kept
         # Read again, with no wait before the removal: a create may have named one.
-        named = {self._holder(i, v) for i, v in self.named()} if gone else set()
-        for name in gone - named:
-            await self.engine.request("DELETE", f"/containers/{held[name]}?v=1&force=1")
-        self._missed("templates", listed, listed.keys() - held.keys())
+        named = {self._holder(i, v) for i, v in self.named()}
+        for name in gone - named | other & listed.keys():
+            path = f"/containers/{held.pop(name)['Id']}?v=1&force=1"
+            await self.engine.request("DELETE", path)
+        self._missed("templates", listed, listed.keys() - held.keys() - other)
         for name in listed.keys() - held.keys():
-            await self._hold(name, listed[name])
+            if await self._hold(name, listed[name]):
+                held[name] = {"State": "created"}
+        # What a machine or a snapshot names, and what a create gets, runs: a prune
+        # of stopped containers takes any other holder, and its image with it.
+        newest = set({t.id: name for name, t in listed.items()}.values())
+        def needed() -> set[str]:  # read from the store right at each stop
+            return newest | {self._holder(i, v) for i, v in self.named()}
+        wanted, stopped = named | newest, []
+        for name, c in held.items():
+            running = c.get("State") == "running"
+            if name not in listed or (name in wanted) == running:
+                continue
+            if running and name in needed():
+                continue  # a create named it since the pass began
+            if await self._run_holder(name, "start" if not running else "stop"):
+                stopped += [name] if running else []
+        for name in set(stopped) & needed():  # named while the stop was answered
+            await self._run_holder(name, "start")
+
+    async def _run_holder(self, name: str, verb: str) -> bool:
+        try:  # an image with no `sleep` keeps a stopped holder
+            await self.engine.request("POST", f"/containers/{name}/{verb}")
+        except base.RuntimeUnavailable as why:
+            logging.warning("cannot %s holder %s: %s", verb, name, why)
+            return False
+        return True
 
     def _holder(self, template_id: str, version: str = "") -> str:
         return f"hostbox-hold-{self.install_id}-{template_id}-{version}"
@@ -648,34 +782,96 @@ class DockerRuntime:
             and (not t.before_install or (t.id, t.version) in named)
         }  # fmt: skip
 
-    async def _retag(self, template: Template) -> bool:
-        """An image prune on the containerd image store takes every tag off an image
-        that a guest still runs. Such a version alone gets its own tag back."""
-        query = quote(json.dumps({"ancestor": [template.digest]}))
-        path = f"/containers/json?filters={query}"
-        if not (await self.engine.request("GET", path))[1]:
+    async def _retag(self, name: str, holder: dict[str, Any]) -> bool:
+        """A holder is the lasting record of its version, by its name, `hostbox.hold`
+        and image id: while the image is there, a pruned tag comes back."""
+        digest, template_id = holder.get("ImageID") or "", holder["Labels"][HOLD]
+        version = digest[7:19]
+        before = digest in self.before and (template_id, version) not in self.named()
+        if before or name != self._holder(template_id, version):
             return False
-        repo, tag = f"hostbox-template-{template.id}", template.version
-        path = f"/images/{template.digest}/tag?repo={repo}&tag={tag}"
+        image = await self._image(digest)
+        if (image.get("Labels") or {}).get(TEMPLATE) != template_id:
+            return False  # the image is gone: so is the version
+        path = f"/images/{digest}/tag?repo=hostbox-template-{template_id}&tag={version}"
         self.put_back += 1
-        return (await self.engine.request("POST", path))[0] == 201
+        if (await self.engine.request("POST", path))[0] != 201:
+            logging.warning("cannot tag %s again for %s", digest, name)
+        return True
 
-    async def _hold(self, name: str, template: Template) -> None:
-        """A version listed by `latest` alone has no tag of its own: then its id."""
+    async def _hold(self, name: str, template: Template) -> bool:
+        """A version listed by `latest` alone has no tag of its own: then its id.
+        Nothing the image declares runs or is written: a read-only tmpfs of 4 KiB
+        covers each of its volumes, which the engine would make writable."""
         own = f"hostbox-template-{template.id}:{template.version}"
         labels = {INSTALL: self.install_id, HOLD: template.id}
         for image in (own, template.digest):
+            inspect = f"/images/{quote(image)}/json"
+            found, said = await self.engine.request("GET", inspect)
+            if found == 404:
+                continue
+            seen = found == 200 and isinstance(said, dict)
+            volumes = (said.get("Config") or {}).get("Volumes") if seen else 0
+            if not isinstance(volumes, dict | None):
+                logging.warning("cannot hold %s: %s %s", name, found, said)
+                return False
+            covered = "ro,size=4k,nr_inodes=1,noexec,nosuid,nodev"
+            walled = {
+                "NetworkMode": "none", "CapDrop": ["ALL"], "ReadonlyRootfs": True,
+                "SecurityOpt": ["no-new-privileges"], "Memory": 16 * 2**20,
+                "MemorySwap": 16 * 2**20, "PidsLimit": 8, "NanoCpus": 10**7,
+                "IpcMode": "none", "Init": False,
+                "Tmpfs": dict.fromkeys(sorted(volumes or {}), covered),
+                "RestartPolicy": {"Name": "unless-stopped"},
+                "LogConfig": {"Type": "none"}, "CgroupParent": self.cgroup_parent or "",
+            }  # fmt: skip
             body = {
-                "Image": image, "Entrypoint": [PROCESS_1],
-                "Labels": labels, "HostConfig": {"NetworkMode": "none"},
+                "Image": image, "Entrypoint": HOLDING, "User": "65534:65534",
+                "WorkingDir": "/", "StopSignal": "SIGKILL", "Labels": labels,
+                "Healthcheck": {"Test": ["NONE"]}, "HostConfig": walled,
             }  # fmt: skip
             path = f"/containers/create?name={quote(name)}"
             status, said = await self.engine.request("POST", path, body)
             if status == 201:
-                return
+                return True
             if status != 404:  # 409: a container that is no holder has its name.
-                return logging.warning("cannot hold %s: %s %s", name, status, said)
+                logging.warning("cannot hold %s: %s %s", name, status, said)
+                return False
         logging.warning("cannot hold %s: the engine has no image %s", name, own)
+        return False
+
+    async def watch_prunes(self, again: float = 15) -> None:
+        """Counts each prune the engine reports, which only another tool runs, and
+        wakes the holders' passes at a prune of containers."""
+        path, kinds = f"/events?filters={quote(json.dumps(PRUNED))}", PRUNED["type"]
+        while True:
+            try:
+                reader, writer = await self.engine.request("GET", path, stream=True)
+                try:
+                    while line := await reader.readline():
+                        if (event := json.loads(line)).get("Type") not in kinds:
+                            continue
+                        self.prunes += 1
+                        logging.warning("the engine reports a prune of %ss",
+                                        event.get("Type"))  # fmt: skip
+                        if event.get("Type") == "container":
+                            for woken in self._woken:
+                                woken.set()
+                finally:
+                    writer.close()
+            except (base.RuntimeUnavailable, OSError, ValueError) as why:
+                logging.warning("cannot watch the engine for prunes: %s", why)
+            await asyncio.sleep(again)
+
+    async def until_pruned(self, seconds: float) -> None:
+        """A wait of the holders' passes that a prune of containers cuts short."""
+        woken = asyncio.Event()
+        self._woken.add(woken)
+        try:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(woken.wait(), seconds)
+        finally:
+            self._woken.discard(woken)
 
     async def hold_volumes(self) -> None:
         """Gives each whole disk and each snapshot a holder, and removes one whose
@@ -704,7 +900,8 @@ class DockerRuntime:
             made = [n for n in missing if await self._keep(n, *wanted[n])]
             unheld = {n + ASIDE for n in missing if n not in made}
             for name in held.keys() - wanted.keys() - unheld:
-                await self.engine.request("DELETE", f"/containers/{held[name]}?force=1")
+                path = f"/containers/{held[name]}?v=1&force=1"
+                await self.engine.request("DELETE", path)
         if made:
             logging.warning(
                 "%d disks and snapshots had no holder, so a prune of unused volumes "
@@ -727,8 +924,14 @@ class DockerRuntime:
             if (fresh or self.newest is None) and not await self.list_templates():
                 said = "no template to make it from"
                 break
-            body["Image"] = self.newest
-            status, said = await self.engine.request("POST", path, body)
+            try:
+                image = self.newest or ""
+                declared = await self.plain(image, [f"/{v}" for v in volumes], "hold")
+            except base.RuntimeUnavailable as why:
+                said = why
+                break
+            sent = cover(body | {"Image": image}, declared, COVERED)
+            status, said = await self.engine.request("POST", path, sent)
             if status != 404:
                 break
         if status not in (201, 409):  # 409: made since the listing
@@ -738,7 +941,7 @@ class DockerRuntime:
     async def _unkeep(self, name: str) -> None:
         mine, named = f"{INSTALL}={self.install_id}", [f"^/{name}$"]
         for c in await self._labelled("containers/json", mine, HOLD, name=named):
-            await self.engine.request("DELETE", f"/containers/{c['Id']}?force=1")
+            await self.engine.request("DELETE", f"/containers/{c['Id']}?v=1&force=1")
 
     async def _list(self, kind: str, *labels: str) -> list[dict[str, Any]]:
         return await self._labelled(kind, f"{INSTALL}={self.install_id}", *labels)
@@ -755,8 +958,10 @@ class DockerRuntime:
         status, found = await self.engine.request("GET", path)
         if kind != "volumes":
             return found
+        found = found if isinstance(found, dict) else {}
         if status != 200 or found.get("Warnings"):
-            raise base.RuntimeUnavailable(f"the engine listed volumes in part: {found}")
+            said = "; ".join(map(str, found.get("Warnings") or []))
+            raise base.ListedInPart(PARTIAL, said=said or f"HTTP {status} {found}")
         return found["Volumes"] or []
 
     async def _volume_labels(self, volume_name: str) -> dict[str, str] | None:
@@ -793,9 +998,12 @@ class DockerRuntime:
             raise base.RuntimeUnavailable("no template to run a copy in")
         request, name = self.engine.request, f"copy-{target}"
         path = f"/containers/{name}"
-        await request("DELETE", f"{path}?force=1")
-        image, parent = templates[0].digest, self.cgroup_parent
-        body = copy_body(image, source, target, self.install_id, parent, uids, script)
+        await request("DELETE", f"{path}?v=1&force=1")
+        image, parent = self.newest or "", self.cgroup_parent
+        declared = await self.plain(image, ["/from", "/to"], "copy")
+        body = copy_body(
+            image, source, target, self.install_id, parent, uids, script, declared
+        )
         self._copying.add(name)
         try:
             await request("POST", f"/containers/create?name={name}", body)
@@ -807,7 +1015,7 @@ class DockerRuntime:
             _, ended = await request("POST", f"{path}/wait")
         finally:
             self._copying.discard(name)
-            await request("DELETE", f"{path}?force=1")
+            await request("DELETE", f"{path}?v=1&force=1")
         if ended is None or ended["StatusCode"]:
             raise base.RuntimeUnavailable(f"{name} failed: {said[-200:]!r}")
         return said
@@ -831,14 +1039,13 @@ class DockerRuntime:
             whole = {s.snapshot_id for s in await self.list_snapshots() if s.complete}
             if source not in whole:
                 raise base.DiskMissing(machine_id, SNAPSHOT_GONE)
-        labels = {MACHINE: machine_id}
-        made = [await self._create_volume(n, Labels=labels) for n in layers]
-        labels |= {GIB: str(size_gib)}
-        async with self.picking_uid:
+        async with self.picking_uid:  # its listing comes before anything is made
             uid = await self._free_uid()
-        labels |= {UID: str(uid)}
+        labels = {MACHINE: machine_id, GIB: str(size_gib), UID: str(uid)}
         try:
             try:
+                mine = {MACHINE: machine_id}
+                made = [await self._create_volume(n, Labels=mine) for n in layers]
                 options = (
                     await self.pool.make(machine_id, self.uids.project(uid), size_gib)
                     if self.pool
@@ -908,7 +1115,7 @@ class DockerRuntime:
         label = f"{HELPER}={self.install_id}"
         for helper in await self._labelled("containers/json", label, volume=[volume]):
             if helper["Names"][0][1:] not in self._copying:
-                path = f"/containers/{helper['Id']}?force=1"
+                path = f"/containers/{helper['Id']}?v=1&force=1"
                 await self.engine.request("DELETE", path)
 
     async def _remove_volumes(self, id: str, names: Iterable[str]) -> None:
@@ -1174,11 +1381,21 @@ class DockerRuntime:
             uid = await self._disk_uid(spec.machine_id)
             device = self.pool.device() if self.pool else None
             proxied = isinstance(spec.network, base.ProxyOnly)
+            declared = await self.declared(spec.template_digest)
+            if bad := [(p, why) for p in declared if (why := unfit(p))]:
+                said = HIDES.format(spec.template_digest, *bad[0], "machine")
+                raise base.HostRefused(said + REBUILD)
             network = await self._ensure_network(spec) if proxied else None
-            body = create_body(spec, uid, self.cgroup_parent, device, network)
+            body = create_body(
+                spec, uid, self.cgroup_parent, device, network, declared
+            )
             code, reply = await self.engine.request("POST", create, body)
             if code == 404:
                 why = reply.get("message") if isinstance(reply, dict) else None
+                if str(why).startswith("No such image"):
+                    version = spec.template_digest.removeprefix("sha256:")[:12]
+                    gone = VERSION_GONE.format(spec.template_id, version)
+                    raise base.HostRefused(gone, f"POST {create}: ")
                 raise base.RuntimeUnavailable(
                     why or f"no template {spec.template_digest}", f"POST {create}: "
                 )
@@ -1224,7 +1441,7 @@ class DockerRuntime:
                 await self._deny_dns(inspected["Name"].lstrip("/"))
             except BaseException:
                 self.isolated.pop(guest, None)
-                await self.engine.request("DELETE", f"/containers/{guest}?force=1")
+                await self.engine.request("DELETE", f"/containers/{guest}?v=1&force=1")
                 raise
             self.isolated[guest] = state["StartedAt"]
 
@@ -1440,7 +1657,7 @@ class DockerRuntime:
         """Under `sending`, each try reads the policy again just as its bytes go. A
         proxy that restarted holds no policy until it is sent one again."""
         request = self.engine.request
-        for _ in range(50):
+        for tried in range(1, 51):
             _, before = await request("GET", f"/containers/{self.proxy}/json")
             networks = await self._list("networks", egress.HOSTS)
             ran, reader, writer = await self._start(
@@ -1457,13 +1674,19 @@ class DockerRuntime:
                 raise base.RuntimeUnavailable("the proxy took no policy") from None
             finally:
                 writer.close()
-            if (await request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]:
+            ended = (await request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]
+            if ended:
+                SAID.debug("the proxy took no policy on try %d: exit %d, %r",
+                           tried, ended, said[-200:])  # fmt: skip
                 await asyncio.sleep(0.1)
                 continue
             _, after = await request("GET", f"/containers/{self.proxy}/json")
-            if _started(after) != _started(before):
+            if (started := _started(after)) != _started(before):
                 continue
-            self.sent = (_started(after), sent)
+            if started != self.sent[0]:
+                SAID.info(SENT, self.proxy, len(networks), _since(started), started,
+                          tried)  # fmt: skip
+            self.sent = (started, sent)
             return
         raise base.RuntimeUnavailable(f"the proxy took no policy: {said[-200:]!r}")
 
@@ -1480,6 +1703,7 @@ class DockerRuntime:
                 try:
                     await self._egress()
                     while await reader.readline():
+                        SAID.debug("the engine reported a start of the proxy")
                         await self._egress()
                 finally:
                     writer.close()
@@ -1520,8 +1744,8 @@ class DockerRuntime:
         path = f"/containers/{container}"
         stop = f"{path}/stop?t={grace_seconds}"
         await self.engine.request("POST", stop, timeout=grace_seconds + 30)
-        for _ in range(100):
-            await self.engine.request("DELETE", f"{path}?force=1")
+        for _ in range(100):  # with what the engine made for the image's volumes
+            await self.engine.request("DELETE", f"{path}?v=1&force=1")
             if (await self.engine.request("GET", f"{path}/json"))[0] == 404:
                 return
             await asyncio.sleep(0.05)

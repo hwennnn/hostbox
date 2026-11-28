@@ -10,8 +10,10 @@ import shutil
 import socket
 import subprocess
 import sys
-from pathlib import Path
+from contextlib import suppress
+from pathlib import Path, PurePosixPath
 
+from hostbox import durable
 from hostbox.egress.docker import HERE, PORT, SUBNETS, addresses, granted
 from hostbox.runtime import base
 
@@ -19,6 +21,7 @@ TAP, PEER, OUT = "tap0", "veth0", "out"
 HOST_LINKS = Path("/sys/class/net")
 PROC, NAMES = Path("/proc"), "run/netns"
 HOST_MOUNTS = PROC / "1" / "ns" / "mnt"
+NETNS_FOLDER, NETNS_RECORD = "/run/netns", "netns-mount"
 PREFIX = 29
 GUESTS = range(SUBNETS.num_addresses // 16)
 ROUTES_OUT = range(SUBNETS.num_addresses // 8 - 1, len(GUESTS) - 1, -1)
@@ -106,6 +109,40 @@ def is_namespace(path: Path) -> bool:
         return os.stat(path).st_dev == os.stat(PROC / "self" / "ns" / "net").st_dev
     except OSError:
         return False
+
+
+def _mounts_at(mountinfo: str, place: str) -> tuple[dict[str, list[str]], list]:
+    rows = [line.split(" - ")[0].split() for line in mountinfo.splitlines()]
+    by_id = {row[0]: row for row in rows if len(row) > 4}
+    return by_id, [row for row in by_id.values() if row[4] == place]
+
+
+def self_bound(mountinfo: str, place: str = NETNS_FOLDER) -> bool:
+    """Whether the one mount at `place` is the folder bound on itself, as `ip netns
+    add` binds /run/netns: the file system of the mount beneath, at its own path."""
+    by_id, found = _mounts_at(mountinfo, place)
+    if len(found) != 1 or (below := by_id.get(found[0][1])) is None:
+        return False
+    try:
+        inside = PurePosixPath(below[3]) / PurePosixPath(place).relative_to(below[4])
+    except ValueError:
+        return False
+    return below[2] == found[0][2] and found[0][3] == str(inside)
+
+
+def netns_unmounted() -> bool:
+    with suppress(OSError):
+        return not _mounts_at((PROC / "1" / "mountinfo").read_text(), NETNS_FOLDER)[1]
+    return False
+
+
+def made_netns_mount(record: Path) -> None:
+    """The boot on which an `ip netns add` that found no mount of the folder ended
+    well, synced, in the data folder, which no older release reads entry by entry.
+    The uninstall trusts it only beside the bind's shape."""
+    with suppress(OSError):
+        this_boot = (PROC / "sys/kernel/random/boot_id").read_text().strip()
+        durable.write(record, f"{this_boot}\n".encode())
 
 
 def bind(held: Path, name: str) -> list[str]:

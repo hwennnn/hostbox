@@ -1,7 +1,7 @@
 import sys
 from getpass import getpass
 
-from hostbox.cli.commands import confirmed, given, show, table
+from hostbox.cli.commands import confirmed, given, piped_text, show, table
 from hostbox.cli.tokens import on_the_host, picked
 from hostbox.client.client import Client
 
@@ -9,7 +9,8 @@ from hostbox.client.client import Client
 def value() -> str:
     if sys.stdin.isatty():
         return getpass("Value (not shown): ")
-    return sys.stdin.read().removesuffix("\n").removesuffix("\r")
+    said = piped_text("a secret's value must be UTF-8 text")
+    return said.removesuffix("\n").removesuffix("\r")
 
 
 def put(client: Client, args) -> None:

@@ -35,7 +35,8 @@ class SeeingDocker(FakeDocker):
             self.seen = sorted(p.name for p in context.rglob("*") if p.is_file())
             file = Path(argv[argv.index("-f") + 1]).read_text()
             self.parents = re.findall(r"^FROM (\S+)", file, re.M)
-        if argv[:2] == ("image", "inspect") and argv[-1] not in self.tags:
+        known = {*self.tags, *self.tags.values()}  # by a tag, or by id
+        if argv[:2] == ("image", "inspect") and argv[-1] not in known:
             raise subprocess.CalledProcessError(1, argv, "", "No such image")
         return super().__call__(*argv, text=text)
 

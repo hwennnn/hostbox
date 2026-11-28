@@ -59,7 +59,7 @@ def seen(state) -> Seen:
     return Seen(now, machines, slots, queue, lost, rows + state.reconciler.violations)
 
 
-def pool(state) -> dict[str, object]:
+def pool(state, pages: tuple = (None, {})) -> dict[str, object]:
     budget, reconciler = state.host.budget, state.reconciler
     now, machines, slots, queue, lost, violations = seen(state)
     wants = Counter(op.priority for op in queue)
@@ -82,9 +82,11 @@ def pool(state) -> dict[str, object]:
         "orphans": {"instances24h": lost, **reconciler.orphans},
         "invariantViolations": violations.total(),
         "holdersPutBack": getattr(state.runtime, "put_back", 0),
+        "prunesSeen": getattr(state.runtime, "prunes", 0),
         "outsidePool": outside_pool(state),
         "olderHolders": older_holders(state),
         "oldAgents": old_agents(state, machines),
+        "hugePages": huge_pages(machines, *pages),
         "disk": {
             "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
             "templatesGiB": round(reconciler.template_bytes / 2**30, 1),
@@ -139,8 +141,23 @@ def old_agents(state, machines: list[t.Machine]) -> dict[str, object]:
     return {"count": len(old), "machines": named}
 
 
+def huge_pages(machines: list[t.Machine], host, backed: dict) -> dict[str, object]:
+    """The host's mode for every caller, each running machine's pages for the owner."""
+    caller = CALLER.get(None)
+    if caller is not None and caller.scope is not t.TokenScope.OWNER:
+        return {"host": host}
+    named = [
+        {"id": m.id, "name": m.name, "hugeMiB": backed[m.instance_id][0] // 2**20,
+         "rssMiB": backed[m.instance_id][1] // 2**20}
+        for m in sorted(machines, key=lambda m: m.name) if m.instance_id in backed
+    ]  # fmt: skip
+    return {"host": host, "machines": named}
+
+
 async def get_pool(request: Request) -> Response:
-    return JSONResponse(pool(request.app.state))
+    read = getattr(request.app.state.runtime, "huge_pages", None)
+    pages = await asyncio.to_thread(read) if read else (None, {})
+    return JSONResponse(pool(request.app.state, pages))
 
 
 async def get_metrics(request: Request) -> Response:

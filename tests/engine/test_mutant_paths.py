@@ -278,7 +278,7 @@ async def test_an_image_lost_while_blind_backs_off_until_the_listing_returns(rig
     rig.ask(T.RESUME)
     await rig.until(lambda: len(rig.clock.naps) >= 3)
     assert rig.clock.naps[:3] == [1, 2, 4]
-    assert sum(a["spec"].restore for a in calls(rig, "ensure_instance")) == 2
+    assert sum(a["spec"].restore for a in calls(rig, "ensure_instance")) == 1
     del rig.runtime.list_images
     await rig.converger.settle()
     assert rig.machine().state is S.STOPPED

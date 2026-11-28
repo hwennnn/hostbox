@@ -80,11 +80,11 @@ class Lima:
         )  # fmt: skip
 
 
-@pytest.mark.parametrize(("platform", "run"), [("darwin", mac.install),
-                                               ("linux", host.install)])  # fmt: skip
+@pytest.mark.parametrize(("platform", "run"), [("darwin", "mac.install"),
+                                               ("linux", "host.install")])  # fmt: skip
 def test_host_install_on_a_mac_is_the_mac_install(monkeypatch, platform, run):
     monkeypatch.setattr("hostbox.cli.parser.MAC", platform == "darwin")
-    assert build().parse_args(["host", "install", "--from", "t"]).run is run
+    assert build().parse_args(["host", "install", "--from", "t"]).run.where == run
 
 
 @pytest.mark.parametrize("runtime", ["docker", "firecracker"])

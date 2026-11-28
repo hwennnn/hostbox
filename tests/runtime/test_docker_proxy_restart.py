@@ -3,7 +3,9 @@ within the bound, and refuses every host until then."""
 
 import asyncio
 import json
+import logging
 import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -27,11 +29,12 @@ class Engine:
     new one in its place, holding nothing, as the engine's restart policy does."""
 
     def __init__(self):
-        self.proxy, self.started, self.taken = Proxy(), 1, []
+        self.proxy, self.started, self.taken = Proxy(), datetime.now(UTC), []
         self.networks, self.events = [NETWORK], asyncio.StreamReader()
 
     def restart(self, report: bool = True) -> None:
-        self.proxy, self.started = Proxy(), self.started + 1
+        now = max(datetime.now(UTC), self.started + timedelta(microseconds=1))
+        self.proxy, self.started = Proxy(), now
         if report:
             self.events.feed_data(b'{"status": "start"}\n')
 
@@ -55,7 +58,7 @@ class Engine:
         return 200, {
             "Id": "p", "NetworkSettings": {"Networks": joined},
             "Config": {"Image": egress.tag(), "User": f"{UID}:{UID}"},
-            "State": {"Running": True, "StartedAt": str(self.started)},
+            "State": {"Running": True, "StartedAt": self.started.isoformat()},
         }  # fmt: skip
 
     def runtime(self, allowed) -> DockerRuntime:
@@ -121,6 +124,24 @@ def test_a_restarted_proxy_refuses_until_it_is_sent_its_policy_within_the_bound(
             engine.restart()
             assert await answer(engine.proxy, "a.example") == NO
             assert await held(engine, {"a.example", "b.example"}) < BOUND
+
+    run(scenario)
+
+
+def test_each_send_to_a_restarted_proxy_logs_one_line_with_its_start(caplog):
+    caplog.set_level(logging.INFO)
+
+    async def scenario(engine, now, runtime):
+        caplog.clear()
+        for _ in range(2):
+            engine.restart()
+            await held(engine, {"a.example", "b.example"})
+            await runtime._egress()
+        sent = [r for r in caplog.records if r.module == "docker"]
+        assert len(sent) == 2, caplog.messages
+        said, at = sent[-1].getMessage(), engine.started.isoformat()
+        assert "its policy, 1 machine network(s), " in said
+        assert f" s after it started at {at}, on try 1" in said
 
     run(scenario)
 
@@ -216,3 +237,10 @@ def test_a_send_the_engine_never_ends_is_given_up_and_the_next_goes(monkeypatch)
         stalled.close.assert_called_once()
 
     run(scenario)
+
+
+@pytest.mark.parametrize("started", ["2026-11-27T12:34:56", "soon", None, 7])
+def test_a_start_time_the_log_line_cannot_read_never_raises(started):
+    from hostbox.runtime import docker
+
+    assert docker._since(started) == "a time not known"

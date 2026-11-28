@@ -20,6 +20,7 @@ from hostbox.host.changes import listed, others, taken_from_others
 from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
 from hostbox.host.disk import (
     FRESH,
+    MOUNTS,
     make_pool,
     mount_pool,
     owned_pool,
@@ -108,6 +109,7 @@ from hostbox.host.uids import chosen, reserve
 from hostbox.host.units import FIREWALL_PATH, render_units
 from hostbox.host.units import GUEST_SLICE as GUESTS
 from hostbox.lock import holder
+from hostbox.runtime import microvm_net as net
 from hostbox.runtime.uid_claims import UidBlock, configured
 from hostbox.store.store import META, MIGRATIONS, SCHEMA_VERSION, Store, migrate
 
@@ -1095,16 +1097,19 @@ def uninstall(
     config, service = saved_config(box), box.at(SERVICE).exists()
     limits = read(box, SYSCTL) if box.at(SYSCTL).exists() else None
     stop_machines()
-    docker = bool(install_id) and box.asks("docker", "version")
-    if install_id and docker:
-        stop_containers(box, label)
     if service:
         box.asks("systemctl", "stop", "hostboxd")
     check_stopped(box, "nothing is removed")
     if service:
         box.asks("systemctl", "disable", "hostboxd")
+    # Only now: a running hostboxd starts a needed holder again, and the engine at
+    # its restart starts one with `unless-stopped` that no `docker stop` stopped.
+    docker = bool(install_id) and box.asks("docker", "version")
+    if install_id and docker:
+        stop_containers(box, label)
     if box.at(SLICE).exists():
         box.asks("systemctl", "stop", GUESTS)
+    unbind_netns(box)
     if box.at(FIREWALL_PATH).exists():
         box.asks("nft", "delete", "table", "inet", "hostbox")
     if allowed_hosts(config):
@@ -1131,6 +1136,27 @@ def uninstall(
         purge_data(box, label, docker, config.get("runtime") == "firecracker")
         return []
     return [str(box.at(path)) for path in (DATA, CONFIG_DIR) if box.at(path).exists()]
+
+
+def unbind_netns(box: Box) -> None:
+    """The mount of /run/netns that hostbox's first namespace of this boot made goes
+    once no namespace is named there. Another tool's namespace keeps it, as does one
+    named since the look, whose own mount makes the unmount fail. The record stays
+    while the mount does, for a later purge on this boot."""
+    marker = box.at(DATA) / net.NETNS_RECORD
+    if not marker.is_file():
+        return
+    this_boot = read(box, "/proc/sys/kernel/random/boot_id").strip()
+    folder, mounts = box.at(net.NETNS_FOLDER), read(box, MOUNTS)
+    ours = this_boot and marker.read_text().strip() == this_boot and folder.is_dir()
+    if not (ours and net.self_bound(mounts)):
+        marker.unlink()
+    elif not any(folder.iterdir()):
+        try:
+            box.run(("umount", net.NETNS_FOLDER))
+            marker.unlink()
+        except Failed as failed:
+            print(f"{net.NETNS_FOLDER} stays mounted, which a reboot ends: {failed}")
 
 
 LEFT = (POOL_IMAGE, FRESH, DATA, POOL_UNIT, SERVICE, SLICE, SYSCTL, OPT, LINK)
@@ -1204,7 +1230,7 @@ def purge_data(box: Box, label: str, docker: bool, vm: bool = False) -> None:
     """On Firecracker the engine is another's but for what a `template build` made,
     which the install's records name, so it names no other image and no holder."""
     listing = (
-        (("ps", "-aq"), ("rm", "-f")),
+        (("ps", "-aq"), ("rm", "-f", "-v")),
         (("volume",), ()),
         (("network", "ls", "-q"), ("network", "rm")),
         (("image", "ls", "-q"), ("rmi",)),

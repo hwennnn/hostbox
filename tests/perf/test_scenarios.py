@@ -7,6 +7,7 @@ from hostbox.bench.scenarios import (
     exec_,
     one_create,
     one_exec,
+    resume,
     running,
     split,
     start_exec,
@@ -34,6 +35,12 @@ class Side:
 
     def stop(self, machine):
         pass
+
+    def suspend(self, machine):
+        return 7
+
+    def resume(self, machine, clock):
+        return self.start(machine, clock)
 
     def delete(self, machine):
         self.deleted += 1
@@ -105,7 +112,7 @@ def test_a_run_stops_at_its_first_error():
     assert len(create_exec([Side(said="wrong")], 20)) == 1
 
 
-HOLDING = pytest.mark.parametrize("scenario", [exec_, start_exec])
+HOLDING = pytest.mark.parametrize("scenario", [exec_, start_exec, resume])
 
 
 @HOLDING
@@ -226,3 +233,33 @@ def test_steps_that_outrun_their_converge_are_not_trusted():
     trusted = Sample("hostbox", 2, {}, None, {"launch": 1, "rest": 1})
     untrusted = Sample("hostbox", 2, {}, None, None)
     assert summarize([trusted, untrusted])["steps"] is None
+
+
+def test_a_resume_that_started_fresh_is_an_error():
+    class Woke(Stuck):
+        def act(self, machine, action, body=None):
+            return {"id": "op", "machineId": machine, "state": "queued"}
+
+    fresh = {"id": "m", "runtime": {"processesPreserved": False}}
+    with pytest.raises(WrongWork, match="started fresh"):
+        Hostbox(Woke(fresh), None).resume({"id": "m"}, Clock())
+
+
+def test_a_resume_another_client_did_is_an_error():
+    """The API answers a resume of a running machine with the machine, so the
+    restore happened outside the sample's clock."""
+
+    class Running(Stuck):
+        def act(self, machine, action, body=None):
+            return {"id": machine, "runtime": {"processesPreserved": True}}
+
+    with pytest.raises(WrongWork, match="was not this sample's"):
+        Hostbox(Running({}), None).resume({"id": "m"}, Clock())
+
+
+def test_a_resume_sample_leaves_the_suspend_and_second_exec_out_of_its_total():
+    found = resume([Side()], 2)
+    assert [s.image_bytes for s in found] == [7, 7]
+    for s in found:
+        assert list(s.phases) == ["suspend", "accept", "exec", "second_exec"]
+        assert s.ms == pytest.approx(s.phases["accept"] + s.phases["exec"], abs=0.1)

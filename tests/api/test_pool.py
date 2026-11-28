@@ -257,3 +257,28 @@ def test_old_guest_agents_are_counted_for_all_and_named_to_who_reads_them(store)
         {"id": b.id, "name": "b", "lacks": ["clock"]},
     ]}  # fmt: skip
     assert agent == {"count": 2, "machines": []}
+
+
+def test_huge_pages_say_the_host_setting_and_name_machines_to_the_owner(store):
+    with store.transaction() as tx:
+        tx.insert_token(t.Token(
+            id="tok_probe", name="probe", scope=t.TokenScope.OWN, machine_id=None,
+            max_machines=4, sha256=sha256(b"hba_probe").hexdigest(), created=EPOCH,
+            expires=None, last_used=None, revoked=None,
+        ))  # fmt: skip
+    with serving(store) as client:
+        assert pool(client)["hugePages"] == {"host": None, "machines": []}
+        ids = [machine_id(store, done(client, post(client, n))["id"]) for n in "ba"]
+        with store.read() as tx:
+            b, a = (tx.machine(id) for id in ids)
+        backed = {a.instance_id: (500 * 2**20, 510 * 2**20), b.instance_id: (0, 2**28),
+                  "i_gone": (0, 2**20)}  # fmt: skip
+        client.app.state.runtime.huge_pages = lambda: ("madvise", backed)
+        owner = pool(client)["hugePages"]
+        agent = {"Authorization": "Bearer hba_probe"}
+        agent = client.get("/v1/pool", headers=agent).json()["hugePages"]
+    assert owner == {"host": "madvise", "machines": [
+        {"id": a.id, "name": "a", "hugeMiB": 500, "rssMiB": 510},
+        {"id": b.id, "name": "b", "hugeMiB": 0, "rssMiB": 256},
+    ]}  # fmt: skip
+    assert agent == {"host": "madvise"}

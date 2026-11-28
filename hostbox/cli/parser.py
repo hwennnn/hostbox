@@ -1,33 +1,34 @@
 import re
 import sys
 from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptionalAction
-from importlib.metadata import version
+from importlib import import_module
 from pathlib import Path
 
-from hostbox.cli import (
-    bench,
-    commands,
-    connect,
-    desktop,
-    doctor,
-    expose,
-    files,
-    guest,
-    host,
-    jobs,
-    mac,
-    port,
-    secrets,
-    service,
-    template,
-    tokens,
-)  # fmt: skip
 from hostbox.cli.terminal import inert
-from hostbox.client.tunnel import HERE
-from hostbox.mcp import server as mcp
 
 MAC = sys.platform == "darwin"
+# Copies of bench.CHOICES and tunnel.HERE, whose modules import the client.
+BENCH = (
+    "create-exec start-exec exec resume raw fake burst ceilings compare table".split()
+)
+HERE = "."
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def later(where, *given):
+    """What a command runs, from a module imported only once it runs, so --help
+    and a usage error import no client."""
+    if not isinstance(where, str):
+        return where
+    path, _, name = where.rpartition(".")
+    module = path if path.startswith("hostbox.") else f"hostbox.cli.{path}"
+
+    def run(*args):
+        found = getattr(import_module(module), name)
+        return (found(*given) if given else found)(*args)
+
+    run.where = where
+    return run
 
 
 def duration(text: str) -> int:
@@ -93,7 +94,7 @@ def add_settings(parser: ArgumentParser) -> None:
 
 
 def add_create(add) -> None:
-    parser = add("create", commands.create, "make a machine and start it")
+    parser = add("create", "commands.create", "make a machine and start it")
     parser.set_defaults(maker=True)
     add_settings(parser)
     parser.add_argument("--template", metavar="T", help="id or id@version")
@@ -126,7 +127,7 @@ def no_wait(parser: ArgumentParser) -> None:
 
 
 def add_set(add) -> None:
-    parser = add("set", commands.set_, "change a machine's settings")
+    parser = add("set", "commands.set_", "change a machine's settings")
     parser.add_argument("machine", help="id or name")
     add_settings(parser)
     for flag in ("interactive", "batch"):
@@ -153,10 +154,10 @@ def add_host(add, plain: ArgumentParser) -> None:
 
     def action(name: str, run, said: str) -> ArgumentParser:
         verb = actions.add_parser(name, parents=[plain], help=said, description=said)
-        verb.set_defaults(run=run)
+        verb.set_defaults(run=later(run))
         return verb
 
-    installs = mac.install if MAC else host.install
+    installs = "mac.install" if MAC else "host.install"
     setup = action("install", installs, "make this machine a host, or repair it")
     released(setup, required=True)
     setup.add_argument("--force", action="store_true", help="on an untested system")
@@ -185,27 +186,28 @@ def add_host(add, plain: ArgumentParser) -> None:
     measure = "measure whether this kernel needs them, and keep them only if so"
     setup.add_argument("--measure-dirty-limits", action="store_true", help=measure)
     setup.add_argument("--yes", action="store_true", help="make the changes it lists")
-    newer = action("upgrade", host.upgrade, "move to a newer release, or back")
+    newer = action("upgrade", "host.upgrade", "move to a newer release, or back")
     released(newer, required=False)
     newer.add_argument(
         "--rollback", action="store_true", help="go back to the previous version"
     )
     newer.add_argument("--yes", action="store_true", help="roll back without asking")
-    leaves = mac.uninstall if MAC else host.uninstall
+    leaves = "mac.uninstall" if MAC else "host.uninstall"
     leave = action("uninstall", leaves, "remove hostbox and keep the data")
     leave.add_argument("--purge", action="store_true", help="delete the data too")
     leave.add_argument(
         "--confirm", metavar="HOSTNAME", help="what --purge asks for, off a terminal"
     )
-    action("resize", host.resize, "size the pool again").add_argument(
+    action("resize", "host.resize", "size the pool again").add_argument(
         "--yes", action="store_true", help="do not ask first"
     )
-    shows = mac.inside(("host", "status"), host.status) if MAC else host.status
+    status = later("host.status")
+    shows = later("mac.inside", ("host", "status"), status) if MAC else status
     action("status", shows, "show the version, the pool, and the wall")
     said = "say which runtime made the machines of a database that names none"
     def made_by(client, args) -> int:
-        verb = ("host", "made-by", args.runtime)
-        return mac.inside(verb, host.made_by)(client, args) if MAC else host.made_by(
+        verb, here = ("host", "made-by", args.runtime), later("host.made_by")
+        return later("mac.inside", verb, here)(client, args) if MAC else here(
             client, args
         )
 
@@ -213,12 +215,12 @@ def add_host(add, plain: ArgumentParser) -> None:
         "runtime", choices=["docker", "fake", "firecracker"]
     )
     said = "publish hostboxd inside your tailnet with tailscale serve"
-    action("expose", expose.run, said)
+    action("expose", "expose.run", said)
 
 
 def add_template(add) -> None:
     said = "build a template's image, or export it as a root filesystem"
-    actions = add("template", template.run, said, here=True).add_subparsers(
+    actions = add("template", "template.run", said, here=True).add_subparsers(
         dest="action", required=True
     )
     shown = actions.add_parser("ls", help="each version, its size, and what names it")
@@ -239,7 +241,7 @@ def add_template(add) -> None:
 
 def add_guest(add) -> None:
     command = {"nargs": "+", "metavar": "CMD", "help": "one shell string, or an argv"}
-    run = add("exec", guest.exec_, "run a command in a machine")
+    run = add("exec", "guest.exec_", "run a command in a machine")
     run.add_argument("machine", help="id or name")
     run.add_argument("--cwd", metavar="D", help="an absolute directory")
     many(run, "--env", type=pair, metavar="K=V", help="for this command only")
@@ -248,7 +250,8 @@ def add_guest(add) -> None:
     run.add_argument("--stream", action="store_true", help="print output as it comes")
     raw(run)
     run.add_argument("command", **command)
-    once = add("run", guest.run, "create a machine, run a command, delete the machine")
+    said = "create a machine, run a command, delete the machine"
+    once = add("run", "guest.run", said)
     once.set_defaults(maker=True)
     source = once.add_mutually_exclusive_group()
     source.add_argument("--template", metavar="T", help="id or id@version")
@@ -259,25 +262,25 @@ def add_guest(add) -> None:
     once.add_argument("--keep", action="store_true", help="do not delete the machine")
     raw(once)
     once.add_argument("command", **command)
-    seen = add("metrics", guest.metrics, "show a machine's memory, CPU, and disk")
+    seen = add("metrics", "guest.metrics", "show a machine's memory, CPU, and disk")
     seen.add_argument("machine", help="id or name")
     seen.add_argument("--since", default="1h", metavar="D", help="at most 24h")
-    read = add("logs", guest.logs, "show a machine's last operations")
+    read = add("logs", "guest.logs", "show a machine's last operations")
     read.add_argument("machine", help="id or name")
     read.add_argument("--tail", type=int, default=20, metavar="N", help="how many")
     read.add_argument("-f", "--follow", action="store_true", help="keep printing")
 
 
 def add_files(add) -> None:
-    listing = add("files", files.ls, "list a directory or show a text file")
+    listing = add("files", "files.ls", "list a directory or show a text file")
     listing.add_argument("machine", help="id or name")
     listing.add_argument("path", nargs="?", metavar="PATH", help="default /data/home")
     raw(listing)
-    send = add("push", files.push, "copy a file into a machine")
+    send = add("push", "files.push", "copy a file into a machine")
     send.add_argument("machine", help="id or name")
     send.add_argument("local", metavar="LOCAL", help="a file here")
     send.add_argument("remote", nargs="?", metavar="REMOTE", help="default in home")
-    fetch = add("pull", files.pull, "copy a file out of a machine")
+    fetch = add("pull", "files.pull", "copy a file out of a machine")
     fetch.add_argument("machine", help="id or name")
     fetch.add_argument("remote", metavar="REMOTE", help="an absolute path")
     fetch.add_argument("local", nargs="?", metavar="LOCAL", help="default its name")
@@ -290,7 +293,7 @@ def group(verbs, common: ArgumentParser, name: str, said: str, **defaults):
 
     def verb(name: str, run, said: str, flags=common) -> ArgumentParser:
         parser = verbs.add_parser(name, parents=[flags], help=said, description=said)
-        parser.set_defaults(run=run, parser=parser)
+        parser.set_defaults(run=later(run), parser=parser)
         return parser
 
     return verb
@@ -298,16 +301,16 @@ def group(verbs, common: ArgumentParser, name: str, said: str, **defaults):
 
 def add_snapshot(add, verbs, common: ArgumentParser) -> None:
     verb = group(verbs, common, "snapshot", "save, list, or delete copies of a disk")
-    save = verb("save", commands.snapshot_save, "copy a stopped machine's disk")
+    save = verb("save", "commands.snapshot_save", "copy a stopped machine's disk")
     save.set_defaults(maker=True)
     save.add_argument("machine", help="id or name")
     save.add_argument("--name", required=True, metavar="N", help="what to call it")
-    verb("ls", commands.snapshot_ls, "list snapshots")
-    remove = verb("rm", commands.snapshot_rm, "delete a snapshot for good")
+    verb("ls", "commands.snapshot_ls", "list snapshots")
+    remove = verb("rm", "commands.snapshot_rm", "delete a snapshot for good")
     remove.add_argument("snapshot", help="id or name")
     remove.add_argument("--yes", action="store_true", help="do not ask first")
     said = "copy a stopped machine: snapshot, create from it, delete the snapshot"
-    fork = add("fork", commands.fork, said)
+    fork = add("fork", "commands.fork", said)
     fork.set_defaults(maker=True)
     fork.add_argument("machine", help="id or name")
     fork.add_argument("--name", required=True, metavar="N", help="the new machine")
@@ -315,19 +318,19 @@ def add_snapshot(add, verbs, common: ArgumentParser) -> None:
 
 def add_jobs(verbs, common: ArgumentParser) -> None:
     verb = group(verbs, common, "jobs", "run commands that outlive the connection")
-    start = verb("start", jobs.start, "start a command and answer at once")
+    start = verb("start", "jobs.start", "start a command and answer at once")
     start.add_argument("machine", help="id or name")
     start.add_argument("--cwd", metavar="D", help="an absolute directory")
     many(start, "--env", type=pair, metavar="K=V", help="for this command only")
     start.add_argument(
         "command", nargs="+", metavar="CMD", help="one shell string, or an argv"
     )
-    verb("ls", jobs.ls, "list a machine's jobs").add_argument(
+    verb("ls", "jobs.ls", "list a machine's jobs").add_argument(
         "machine", help="id or name"
     )
-    read = verb("logs", jobs.logs, "show the last 200 lines of a job's log")
-    wait = verb("wait", jobs.wait, "wait for a job, holding a lease")
-    kill = verb("kill", jobs.kill, "signal a job's process group")
+    read = verb("logs", "jobs.logs", "show the last 200 lines of a job's log")
+    wait = verb("wait", "jobs.wait", "wait for a job, holding a lease")
+    kill = verb("kill", "jobs.kill", "signal a job's process group")
     for parser in (read, wait, kill):
         parser.add_argument("machine", help="id or name")
         parser.add_argument("job", help="its id")
@@ -349,8 +352,8 @@ def add_desktop(verbs, common: ArgumentParser) -> None:
         ("open", "watch the screen in a browser, view only"),
         ("screenshot", "save the screen as a PNG"),
     ):  # fmt: skip
-        runs = {"screenshot": desktop.screenshot, "open": desktop.open_screen}
-        parser = verb(name, runs.get(name) or desktop.action(name), said)
+        runs = {"screenshot": "desktop.screenshot", "open": "desktop.open_screen"}
+        parser = verb(name, runs.get(name) or later("desktop.action", name), said)
         parser.add_argument("machine", help="id or name")
         if name == "open":
             said = "and take control from the page at once"
@@ -360,10 +363,11 @@ def add_desktop(verbs, common: ArgumentParser) -> None:
 
 def add_admin(verbs, common: ArgumentParser) -> None:
     verb = group(verbs, common, "admin", "reap, reconcile, or drain this host")
-    verb("reap", commands.reap, "apply the idle, run, and delete rules now")
-    drain = verb("drain", commands.drain, "stop every machine, refuse new starts")
+    verb("reap", "commands.reap", "apply the idle, run, and delete rules now")
+    drain = verb("drain", "commands.drain", "stop every machine, refuse new starts")
     drain.add_argument("--resume", action="store_true", help="end the drain")
-    sweep = verb("gc", commands.gc, "list orphans; with --yes, remove the kinds named")
+    said = "list orphans; with --yes, remove the kinds named"
+    sweep = verb("gc", "commands.gc", said)
     for flag, said in (
         ("--disks", "remove orphan disks"), ("--snapshots", "remove orphan snapshots"),
         ("--templates", "remove template versions nothing names, but the newest"),
@@ -375,7 +379,7 @@ def add_admin(verbs, common: ArgumentParser) -> None:
 def add_tokens(verbs, common: ArgumentParser) -> None:
     said = "let an agent client in, or end its access"
     verb = group(verbs, common, "token", said, credential="quiet")
-    create = verb("create", tokens.create, "make an agent token; prints it once")
+    create = verb("create", "tokens.create", "make an agent token; prints it once")
     create.add_argument("name", help="what to call the client")
     scope = create.add_mutually_exclusive_group()
     scope.add_argument("--machine", type=machine, metavar="M", help="only this machine")
@@ -391,23 +395,23 @@ def add_tokens(verbs, common: ArgumentParser) -> None:
     create.add_argument(
         "--expires", type=expiry, default="90d", metavar="90d|never", help="1 to 365d"
     )
-    shown = verb("ls", tokens.ls, "agent tokens: scope, last used, expiry, machines")
+    shown = verb("ls", "tokens.ls", "agent tokens: scope, last used, expiry, machines")
     by = "only those this owner credential made"
     shown.add_argument("--made-by", metavar="NAME", help=by)
-    end = verb("revoke", tokens.revoke, "end a token now")
+    end = verb("revoke", "tokens.revoke", "end a token now")
     end.add_argument("name", nargs="?", help="id or name")
     end.add_argument("--stop", action="store_true", help="also stop its machines")
     end.add_argument("--made-by", metavar="NAME", help=f"every live one, {by}")
     end.add_argument("--yes", action="store_true", help="with --made-by, do not ask")
     said = "on the host: a new owner token; agent tokens still work"
-    verb("rotate-owner", tokens.rotate_owner, said).set_defaults(here=True)
+    verb("rotate-owner", "tokens.rotate_owner", said).set_defaults(here=True)
 
 
 def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
     said = "store credentials the egress proxy sends"
     verb = group(verbs, common, "secrets", said, credential="quiet")
     said = "store a value from stdin or a hidden prompt; HOSTBOX_HOST picks the host"
-    put = verb("set", secrets.put, said, plain)
+    put = verb("set", "secrets.put", said, plain)
     # The client of a host saved by ssh:// or lima sends this, so the command
     # there goes to that host's own hostboxd and to no host saved on it.
     put.add_argument("--on", dest="host", choices=[HERE], help=SUPPRESS)
@@ -415,16 +419,16 @@ def add_secrets(verbs, common: ArgumentParser, plain: ArgumentParser) -> None:
     many(put, "--host", dest="hosts", required=True, metavar="HOST", help="exact")
     put.add_argument("--header", metavar="H", help="default Authorization")
     put.add_argument("--format", metavar="F", help="default 'Bearer {value}'")
-    verb("ls", secrets.ls, "names, hosts, and versions, never a value")
-    remove = verb("rm", secrets.rm, "delete a secret for good")
+    verb("ls", "secrets.ls", "names, hosts, and versions, never a value")
+    remove = verb("rm", "secrets.rm", "delete a secret for good")
     remove.add_argument("name", help="its name")
     remove.add_argument("--yes", action="store_true", help="do not ask first")
 
 
 def add_bench(add) -> None:
-    parser = add("bench", bench.run, "measure this host; see docs/perf")
+    parser = add("bench", "bench.run", "measure this host; see docs/perf")
     parser.set_defaults(maker=True)
-    parser.add_argument("scenario", choices=bench.CHOICES)
+    parser.add_argument("scenario", choices=BENCH)
     parser.add_argument(
         "--runs", type=positive, default=5, metavar="N", help="at least 5"
     )
@@ -453,15 +457,20 @@ def add_bench(add) -> None:
 
 
 class Parser(ArgumentParser):
+    @property
+    def version(self) -> str:
+        """Read for --version alone: importlib.metadata takes 12 ms to import."""
+        from importlib.metadata import version
+
+        return f"hostbox {version('hostbox')}"
+
     def error(self, message: str):
         super().error(inert(message))
 
 
 def build() -> ArgumentParser:
     parser = Parser(prog="hostbox", description="Computers for agents.")
-    parser.add_argument(
-        "--version", action="version", version=f"hostbox {version('hostbox')}"
-    )
+    parser.add_argument("--version", action="version")
     verbs = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     plain = ArgumentParser(add_help=False)
     plain.add_argument("--json", action="store_true", help="print JSON")
@@ -473,30 +482,32 @@ def build() -> ArgumentParser:
     def add(name: str, run, said: str, here: bool = False) -> ArgumentParser:
         flags = plain if here else common
         verb = verbs.add_parser(name, parents=[flags], help=said, description=said)
-        verb.set_defaults(run=run, parser=verb, here=here)
+        verb.set_defaults(run=later(run), parser=verb, here=here)
         return verb
 
-    start = add("up", mac.up if MAC else service.up, "start hostboxd", here=True)
+    start = add("up", "mac.up" if MAC else "service.up", "start hostboxd", here=True)
     start.add_argument(
         "--runtime", choices=["docker", "fake", "firecracker"],
         help="the runtime for this host; without it, the config's",
     )  # fmt: skip
     start.add_argument("--detach", action="store_true", help="run in the background")
     said = "stop every machine, then hostboxd"
-    stop = add("down", mac.down if MAC else service.down, said, here=True)
+    stop = add("down", "mac.down" if MAC else "service.down", said, here=True)
     said = "leave the machines as they are"
     stop.add_argument("--keep", action="store_true", help=said)
     for verb, does in ((start, "and at every login"), (stop, "and not at login")):
         verb.add_argument("--at-login", action="store_true", help=f"a Mac: {does}")
-    joining = add("connect", connect.connect, "pair with a host and save it", here=True)
+    said = "pair with a host and save it"
+    target, named = later("connect.target"), later("connect.host_name")
+    joining = add("connect", "connect.connect", said, here=True)
     joining.add_argument(
-        "target", type=connect.target, help="ssh://USER@ADDR, https://NAME, or local"
+        "target", type=target, help="ssh://USER@ADDR, https://NAME, or local"
     )
     joining.add_argument(
         "--pair", metavar="CODE", help="a pairing code; leave it out to be asked"
     )
     joining.add_argument(
-        "--name", type=connect.host_name, metavar="N", help="what to call this host"
+        "--name", type=named, metavar="N", help="what to call this host"
     )
     joining.add_argument(
         "--machine", type=machine, metavar="M",
@@ -509,33 +520,35 @@ def build() -> ArgumentParser:
     )
     add_host(add, plain)
     saved = group(verbs, plain, "hosts", "the hosts connect saved; * is the default")
-    saved("ls", connect.hosts, "each saved host").set_defaults(here=True)
-    picked = saved("use", connect.use, "make a saved host the default")
+    saved("ls", "connect.hosts", "each saved host").set_defaults(here=True)
+    picked = saved("use", "connect.use", "make a saved host the default")
     picked.set_defaults(here=True)
-    picked.add_argument("name", type=connect.host_name, help="a saved host")
+    picked.add_argument("name", type=named, help="a saved host")
     said = "forget a saved host here, and revoke its owner credential"
-    dropped = saved("rm", connect.forget, said)
+    dropped = saved("rm", "connect.forget", said)
     dropped.set_defaults(here=True)
-    dropped.add_argument("name", type=connect.host_name, help="a saved host")
+    dropped.add_argument("name", type=named, help="a saved host")
     dropped.add_argument(
         "--force", action="store_true", help="forget it here though the revoke failed"
     )
-    add("pair", connect.pair, "print a one-use pairing code for a new client")
-    add("open", connect.open_page, "open the dashboard in a browser, signed in")
+    add("pair", "connect.pair", "print a one-use pairing code for a new client")
+    add("open", "connect.open_page", "open the dashboard in a browser, signed in")
     said = "probe this host and say what would stop an install"
-    checks = mac.inside(("doctor",), doctor.run) if MAC else doctor.run
+    checks = later("doctor.run")
+    checks = later("mac.inside", ("doctor",), checks) if MAC else checks
     add("doctor", checks, said, here=True).add_argument(
         "--isolation", action="store_true",
         help="run the contained attacks on this install, with machines of its own",
     )  # fmt: skip
-    add("status", service.status, "show the host, the pool, and whether hostboxd is up")
-    add("pool", service.pool, "show slots, the queue, and machine counts")
+    said = "show the host, the pool, and whether hostboxd is up"
+    add("status", "service.status", said)
+    add("pool", "service.pool", "show slots, the queue, and machine counts")
     add_template(add)
     add_create(add)
-    listing = add("ls", commands.ls, "list machines")
+    listing = add("ls", "commands.ls", "list machines")
     many(listing, "--meta", type=pair, metavar="K=V", help="only these labels")
     listing.add_argument("--state", metavar="S", help="only this state")
-    add("get", commands.get, "show one machine").add_argument(
+    add("get", "commands.get", "show one machine").add_argument(
         "machine", help="id or name"
     )
     for name, said in (
@@ -544,19 +557,19 @@ def build() -> ArgumentParser:
         ("suspend", "save a machine's memory and free its slot"),
         ("resume", "bring a suspended machine back"),
     ):
-        verb = add(name, commands.action(name), said)
+        verb = add(name, later("commands.action", name), said)
         verb.add_argument("machine", help="id or name")
         no_wait(verb)
-    remove = add("rm", commands.rm, "delete a machine and its disk for good")
+    remove = add("rm", "commands.rm", "delete a machine and its disk for good")
     remove.add_argument("machine", help="id or name")
     remove.add_argument("--yes", action="store_true", help="do not ask first")
     add_set(add)
     add_guest(add)
     add_files(add)
-    forward = add("port", port.run, "serve a guest's port on this computer")
+    forward = add("port", "port.run", "serve a guest's port on this computer")
     forward.add_argument("machine", help="id or name")
-    forward.add_argument("port", type=port.number, help="the guest's port")
-    forward.add_argument("--listen", type=port.listen, metavar="HOST:PORT",
+    forward.add_argument("port", type=later("port.number"), help="the guest's port")
+    forward.add_argument("--listen", type=later("port.listen"), metavar="HOST:PORT",
                          help="default 127.0.0.1 and the same port")  # fmt: skip
     add_snapshot(add, verbs, common)
     add_jobs(verbs, common)
@@ -565,7 +578,8 @@ def build() -> ArgumentParser:
     add_tokens(verbs, common)
     add_secrets(verbs, common, plain)
     add_bench(add)
-    server = add("mcp", mcp.run, "serve every control as an MCP tool on stdio")
+    said = "serve every control as an MCP tool on stdio"
+    server = add("mcp", "hostbox.mcp.server.run", said)
     server.set_defaults(agent=True)
     reach = server.add_mutually_exclusive_group()
     reach.add_argument(

@@ -11,7 +11,7 @@ import pytest
 
 from hostbox.bench import run as bench_run
 from hostbox.bench.report import Sample
-from hostbox.bench.run import bursts, compared, linux_facts, measure
+from hostbox.bench.run import CannotMeasure, bursts, compared, linux_facts, measure
 from hostbox.bench.sides import Hostbox, WrongWork, held_by, runtime_view
 from hostbox.cli.bench import said
 from hostbox.cli.parser import build
@@ -73,6 +73,34 @@ def test_exec_and_start_exec_and_burst_on_fake(tmp_path):
     assert [run["settings"]["n"] for run in runs] == [1, 2, 4, 8, 16, 32] * 2
     assert all(run["rate_per_second"] > 0 for run in runs)
     assert [run["settings"]["samples"] for run in runs[:6]] == [1, 2, 4, 8, 16, 32]
+
+
+def test_resume_times_from_the_resume_to_the_first_exec_on_fake(tmp_path):
+    out = tmp_path / "resume.jsonl"
+    done = bench(tmp_path, "resume", "--runtime", "fake", *QUICK, "--out", str(out))
+    assert done.returncode == 0, done.stdout + done.stderr
+    first = lines(out)[0]
+    assert first["status"] == "ok"
+    assert first["image_bytes"] == 512 * 2**20
+    assert "image 512 MiB" in done.stdout
+    names = {"suspend", "accept", "converge", "exec", "second_exec"}
+    assert set(first["phases"]["hostbox"]) == names
+    for sample in first["samples"]:
+        timed = sample["phases"]["accept"] + sample["phases"]["converge"]
+        assert sample["ms"] == pytest.approx(timed + sample["phases"]["exec"], abs=0.1)
+        assert sample["image_bytes"] == 512 * 2**20
+        assert set(sample["steps"]) == {"launch", "rest"}
+    assert set(first["steps"]) == {"launch", "rest"}
+
+
+def test_resume_is_refused_where_the_runtime_cannot_suspend():
+    class Docker:
+        def host(self):
+            return {"runtime": {"kind": "docker"}, "installId": "i",
+                    "capabilities": {"suspend": False}}  # fmt: skip
+
+    with pytest.raises(CannotMeasure, match="resume needs a runtime that can suspend"):
+        list(measure(Docker(), "resume", 1, 1, None))
 
 
 def test_raw_on_fake_is_refused(tmp_path):
@@ -247,3 +275,13 @@ def test_a_firecracker_machine_is_held_by_its_record_and_its_disk(tmp_path):
     gone = lambda path: (path.stem == "i-b" and path.unlink(), read(path))[1]  # noqa: E731
     with patch.object(Path, "read_bytes", gone):
         assert asyncio.run(held_by(view(), "m-a")) == 2
+
+
+def test_a_firecracker_memory_image_is_the_size_of_its_files(tmp_path):
+    image = tmp_path / "installs" / "ours" / "images" / "m-a"
+    image.mkdir(parents=True)
+    (image / "mem").write_bytes(b"x" * 300)
+    (image / "state").write_bytes(b"x" * 20)
+    (image.parent / ".m-b").mkdir()
+    listed = asyncio.run(runtime_view("firecracker", "ours", tmp_path)().list_images())
+    assert [(i.machine_id, i.size_bytes) for i in listed] == [("m-a", 320)]

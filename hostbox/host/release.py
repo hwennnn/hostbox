@@ -190,7 +190,7 @@ def unhold(box: Box) -> None:
     rows = (row.partition("\t") for row in box.run(listing).splitlines())
     found = [name for name, _, owner in rows if owner in ours]
     if found:
-        box.run(("docker", "rm", "--volumes", *found))
+        box.run(("docker", "rm", "--force", "--volumes", *found))
 
 
 def keep_tags(box: Box, template_id: str) -> None:

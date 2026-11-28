@@ -74,8 +74,8 @@ class Machine:
             self.images.update(argv[2:4])
         elif said.startswith("docker image inspect") and argv[-1] not in self.images:
             raise Failed("no such image")
-        elif argv[:3] == ("docker", "rm", "--volumes"):
-            self.containers -= set(argv[3:])
+        elif argv[:4] == ("docker", "rm", "--force", "--volumes"):
+            self.containers -= set(argv[4:])
         elif said.startswith("docker ps -a --filter label=hostbox.hold "):
             rows = (f"{n}\t{self.owners.get(n, '')}\n" for n in sorted(self.containers))
             return "".join(rows)

@@ -1,13 +1,12 @@
 import asyncio
 from unittest.mock import AsyncMock, Mock
-from urllib.parse import unquote
 
 import pytest
 from test_docker_volume_holders import IMAGE, Engine, made_and_snapshotted
 
 from hostbox.runtime import base
 from hostbox.runtime.disk_pool import DiskPool
-from hostbox.runtime.docker import SNAPSHOT, DockerRuntime
+from hostbox.runtime.docker import HOLD, INSTALL, SNAPSHOT, DockerRuntime
 from hostbox.runtime.docker import disk_volumes as disk
 from hostbox.runtime.docker import snapshot_volumes as snapshot
 
@@ -88,15 +87,19 @@ def test_a_holder_another_tool_removed_is_counted_as_put_back_once():
     assert docker.put_back == 2
 
 
-def test_a_version_a_guest_runs_gets_its_tag_back_after_an_image_prune():
+def test_a_version_whose_holder_stands_gets_its_tag_back_after_an_image_prune():
     image, version = IMAGE["Id"], IMAGE["Id"][7:19]
-    tags, running = {f"hostbox-template-base:{version}"}, [{"Id": "g"}]
+    tags = {f"hostbox-template-base:{version}"}
+    held = {"Names": [f"/hostbox-hold-ours-base-{version}"], "ImageID": image,
+            "Labels": {INSTALL: "ours", HOLD: "base"}, "State": "running"}  # fmt: skip
 
     async def request(method, path, body=None, **_):
         if path.startswith("/images/json"):
             return 200, [IMAGE | {"RepoTags": sorted(tags)}]
+        if path == f"/images/{image}/json":
+            return 200, {"RepoTags": sorted(tags), "Config": IMAGE}
         if path.startswith("/containers/json"):
-            return 200, running if "ancestor" in unquote(path) else []
+            return 200, [held | {"Id": "h", "Command": "sleep 2147483647"}]
         if path.startswith(f"/images/{image}/tag?"):
             tags.add("hostbox-template-base:" + path.rpartition("tag=")[2])
         return 201, {}
@@ -106,6 +109,3 @@ def test_a_version_a_guest_runs_gets_its_tag_back_after_an_image_prune():
     tags.clear()  # docker system prune -a, on the containerd image store
     asyncio.run(docker.hold_templates())
     assert tags == {f"hostbox-template-base:{version}"}
-    running.clear(), tags.clear()  # by hand, with no guest on it: it stays untagged
-    asyncio.run(docker.hold_templates())
-    assert tags == set()

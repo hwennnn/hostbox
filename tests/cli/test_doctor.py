@@ -165,6 +165,29 @@ def test_doctor_warns_when_hostboxd_had_to_put_back_holders(monkeypatch, capsys)
         assert ("put back 3" in said and "label!=hostbox.hold" in said) is warned
 
 
+def test_doctor_warns_when_the_engine_reported_a_prune_and_says_what_it_can_take(
+    monkeypatch, capsys
+):
+    docker = {"runtime": {"kind": "docker"}, "capabilities": {"diskLimit": True}}
+    bare = docker | {"capabilities": {"diskLimit": False}}
+    for pool, host, verdict, said_it in (
+        ({"prunesSeen": 2}, docker, "warn", "reported 2 prunes"),
+        ({"prunesSeen": 2}, bare, "warn", "every stopped machine's disk"),
+        ({"prunesSeen": 0}, bare, "note", "every stopped machine's disk"),
+        ({"prunesSeen": 0}, docker, None, None),
+        ({}, {"runtime": {"kind": "firecracker"}}, None, None),
+    ):
+        answers = {"/v1/pool": pool, "/v1/host": host}
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+        doctor.run(None, Namespace(isolation=False, json=True))
+        found = json.loads(capsys.readouterr().out)["findings"]
+        rows = [f for f in found if f["check"] == "Prunes"]
+        assert [r["verdict"] for r in rows] == ([verdict] if verdict else [])
+        if rows:
+            assert said_it in rows[0]["said"]
+            assert "prune --filter label!=hostbox.hold" in rows[0]["said"]
+
+
 def test_doctor_counts_missing_snapshots_and_says_to_delete_them(monkeypatch, capsys):
     listed = [{"name": n, "state": s} for n, s in (("a", "missing"), ("b", "ready"))]
     for snapshots, said_it in ((listed, "1 snapshot is missing"), (listed * 2, "2")):
@@ -298,3 +321,30 @@ def test_doctor_warns_of_machines_whose_guest_agent_predates_the_release(
     clock_only = doctor.old_agents_said({"count": 1, "machines": old[2:3]})
     assert clock_only.startswith("1 machine runs") and "random" not in clock_only
     assert doctor.old_agents_said({"count": 2}).startswith("2 machines run")
+
+
+@pytest.mark.parametrize(("found", "verdict", "says"), [
+    ({"host": "never", "machines": []}, "warn",
+     ["set to never", "4 KiB pages", "minutes",
+      "echo madvise > /sys/kernel/mm/transparent_hugepage/enabled"]),
+    ({"host": "madvise", "machines": [
+        {"name": "a", "hugeMiB": 500, "rssMiB": 510},
+        {"name": "b", "hugeMiB": 0, "rssMiB": 256},
+    ]}, "note", ["1 machine has less than half", "b (0 of 256 MiB)",
+                 "older release or resumed from a suspend", "stopped and started"]),
+    ({"host": "madvise", "machines": [{"name": "a", "hugeMiB": 500, "rssMiB": 510}]},
+     "ok", ["madvise", "500 of the 510 MiB"]),
+    ({"host": "always"}, "ok", ["always", "at their start"]),
+    ({"host": None, "machines": []}, None, []),
+    (None, None, []),
+])  # fmt: skip
+def test_doctor_says_whether_guest_memory_is_on_huge_pages(
+    monkeypatch, capsys, found, verdict, says
+):
+    answers = {"/v1/pool": {"hugePages": found}}
+    monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a.get(path))
+    doctor.run(None, Namespace(isolation=False, json=True))
+    rows = [f for f in json.loads(capsys.readouterr().out)["findings"]
+            if f["check"] == "Huge pages"]  # fmt: skip
+    assert [r["verdict"] for r in rows] == [verdict] * bool(verdict)
+    assert all(s in rows[0]["said"] for s in says), rows

@@ -1,3 +1,4 @@
+import codecs
 import json
 import sys
 from datetime import datetime
@@ -5,11 +6,38 @@ from uuid import uuid4
 
 from hostbox.cli import acting
 from hostbox.cli.terminal import inert, legible
-from hostbox.client.client import Client, HostboxError
+from hostbox.client.client import Client, HostboxError, made_here
 
 
 def show(args, value: object, text: str) -> None:
     print(json.dumps(value, indent=2) if args.json else legible(text))
+
+
+PIPED = 2**20  # what the API takes as exec's stdin, and more than any JSON body's value
+
+
+def piped_text(refusal: str, line: bool = False) -> str:
+    """Stdin's bytes as UTF-8, whatever the locale, or a refusal before any request:
+    read in pieces, so input that is not text, or is too long, is refused where that
+    shows and the rest is never read."""
+    decoder, text, size = codecs.getincrementaldecoder("utf-8")(), [], 0
+    try:
+        while piece := _piece(line):
+            if (size := size + len(piece)) > PIPED:
+                why = "input from stdin is over 1 MiB; hostbox push sends a file"
+                raise HostboxError(made_here("too_large", why, False), 413)
+            text.append(decoder.decode(piece))
+            if line and piece.endswith(b"\n"):
+                break
+        text.append(decoder.decode(b"", final=True))
+    except UnicodeDecodeError:
+        raise HostboxError(made_here("bad_request", refusal, False), 400) from None
+    return "".join(text)
+
+
+def _piece(line: bool) -> bytes:
+    pipe = sys.stdin.buffer
+    return pipe.readline(2**16) if line else pipe.read(2**16)
 
 
 def given(**fields: object) -> dict:

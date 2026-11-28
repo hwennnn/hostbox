@@ -2,7 +2,7 @@ import json
 import sys
 from time import sleep
 
-from hostbox.cli.commands import given, show
+from hostbox.cli.commands import given, piped_text, show
 from hostbox.cli.terminal import inert, write
 from hostbox.client.client import Client, HostboxError, made_here
 from hostbox.client.wake import woken
@@ -13,7 +13,12 @@ CANNOT_RUN = 125
 MIB = 2**20
 NO_SAMPLES = "no samples: a running machine gets one every 30 seconds"
 CUT = "hostbox: output was cut at 1 MiB a stream; --stream gets all of it"
+NOT_TEXT = "stdin must be UTF-8 text; hostbox push MACHINE FILE sends a file as it is"
 NO_PROCESS_LOG = "hostbox: process 1's output has no route yet; these are operations"
+
+
+def fresh(said: str) -> None:
+    print(f"hostbox: {said}", file=sys.stderr)
 
 
 def waking(run):
@@ -21,7 +26,7 @@ def waking(run):
     more. The CLI waits for the wake as long as hostbox start does."""
 
     def woke(client: Client, args) -> int | None:
-        return woken(client, args.machine, lambda _: run(client, args), None)
+        return woken(client, args.machine, lambda _: run(client, args), None, fresh)
 
     return woke
 
@@ -33,7 +38,7 @@ def command(words: list[str]) -> dict:
 def exec_body(args) -> dict:
     return command(args.command) | given(
         cwd=args.cwd, envs=args.env and dict(args.env), timeoutSeconds=args.timeout,
-        stdin=sys.stdin.read() if args.stdin else None,
+        stdin=piped_text(NOT_TEXT) if args.stdin else None,
     )  # fmt: skip
 
 
@@ -69,7 +74,7 @@ def exec_(client: Client, args) -> int:
         return shown(args, client.exec(args.machine, body))
 
     try:
-        return woken(client, args.machine, once, None)
+        return woken(client, args.machine, once, None, fresh)
     except KeyboardInterrupt:
         print("hostbox: interrupted; the command is killed", file=sys.stderr)
         return 1

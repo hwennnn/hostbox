@@ -232,6 +232,7 @@ class Weakened(Engine):
     """The test's connection to the engine, minus one field of the create body."""
 
     def __init__(self, change):
+        super().__init__()
         self.change = change
 
     async def request(self, method, path, body=None, **options):

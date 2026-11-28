@@ -279,3 +279,30 @@ def test_a_swept_leftover_gives_its_files_back_before_its_uid_goes(given, tmp_pa
     kept = [again._disk("m-a"), *(again.images / "m-a").iterdir()]
     assert {dict(given.chowned).get(path.stat().st_ino, 0) for path in kept} == {0}
     assert not (uid_claims.CLAIMS / str(uid)).exists()
+
+
+@pytest.mark.parametrize("unread", ["ours/disks", "ours/snapshots", "theirs/disks"])
+def test_a_folder_that_cannot_be_read_decides_nothing(given, monkeypatch, unread):
+    """A folder read is whole or fails: one that fails is no empty listing, so no
+    disk or snapshot is listed gone and no uid is handed out from it."""
+    _built(given.installs.parent, "theirs", "m-z")
+    folder, iterdir = given.installs / unread, fc.Path.iterdir
+
+    def refused(path):
+        if path == folder:
+            raise PermissionError(errno.EACCES, "refused", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(fc.Path, "iterdir", refused)
+    uid_claims.CLAIMS.mkdir(exist_ok=True)
+    claims = set(uid_claims.CLAIMS.iterdir())
+    calls = {"ours/disks": [given.list_disks, given.measure_disks],
+             "ours/snapshots": [given.list_snapshots]}.get(unread, [])  # fmt: skip
+    for call in calls:
+        with pytest.raises(base.RuntimeUnavailable, match="refused"):
+            asyncio.run(call())
+    if unread.endswith("disks"):
+        with pytest.raises(base.RuntimeUnavailable, match="refused"):
+            _restore(given)
+        assert set(uid_claims.CLAIMS.iterdir()) == claims
+        assert not list((given.jails / "firecracker").iterdir())

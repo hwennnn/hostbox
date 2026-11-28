@@ -482,7 +482,7 @@ def test_https_with_no_code_reads_it_from_stdin_not_the_command_line(home, monke
         "hostbox.cli.connect.client_at",
         lambda url: nullcontext(Client(url, None, transport=seen)),
     )
-    monkeypatch.setattr("sys.stdin", io.StringIO("7K3M-Q9XA\n"))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"7K3M-Q9XA\n")))
     assert main(["connect", "https://devbox.example"]) == 0
     assert json.loads(seen.requests[0].content) == {"code": "7K3M-Q9XA"}
 
@@ -519,7 +519,7 @@ def test_a_hostname_with_a_leading_underscore_still_saves(home):
 
 
 def test_https_with_no_code_at_all_says_where_to_get_one(home, monkeypatch, capsys):
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO()))
     assert main(["connect", "https://devbox.example"]) == 2
     assert "sudo hostbox pair" in capsys.readouterr().err
 
@@ -910,7 +910,7 @@ def test_a_command_reads_the_default_host_once(home, monkeypatch, capsys):
         hosts.mark("b")  # another shell runs `hostbox hosts use b` meanwhile
         return nullcontext(Client(f"https://{name}.example", TOKEN))
 
-    monkeypatch.setattr("hostbox.cli.main.reach", switched)
+    monkeypatch.setattr("hostbox.client.hosts.reach", switched)
     assert main(["token", "create", "laptop"]) == 2
     said = capsys.readouterr().err
     assert "a holds no owner token" in said and "b holds" not in said

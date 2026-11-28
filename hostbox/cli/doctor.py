@@ -23,10 +23,21 @@ NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Lin
 ALLOWLIST = {"mode": "allowlist", "hosts": ["pypi.org"]}
 ON_A_NETWORK = (9, 10, 11)
 PRUNES = (
-    "hostboxd put back {} holders or template tags since it started: another tool "
-    "here prunes Docker. Pool disks and snapshots are safe, but a template version no "
-    "machine runs can go, and what needs it cannot start; have that tool skip "
-    "hostbox's holders, as `docker container prune --filter label!=hostbox.hold` does"
+    "the engine reported {} prunes, and hostboxd put back {} holders or template tags, "
+    "since hostboxd started: another tool here prunes Docker"
+)
+TAKES = (
+    "Pool disks and snapshots, and each template version a machine or a snapshot names "
+    "or a create gets, are safe, but an older version nothing names can go"
+)
+BARE = (
+    "With no disk pool, a prune of stopped containers and then of volumes, before "
+    "hostboxd puts the holders back, takes every stopped machine's disk and every "
+    "snapshot: `docker system prune --volumes` does both in one command"
+)
+SKIP = (
+    "have that tool skip hostbox's holders, as "
+    "`docker container prune --filter label!=hostbox.hold` does"
 )
 
 MOVE = (
@@ -36,6 +47,19 @@ MOVE = (
     "on the newest version, with a new id and the settings create gives it"
 )
 OLD_AGENTS = "{0} a guest agent from before this release: {2}"
+HUGE_NEVER = (
+    "The host's transparent huge pages are set to never, so every machine's memory "
+    "is in 4 KiB pages, and on a nested host a guest that touches much memory is "
+    "slow: a cold build takes minutes instead of seconds. As root, echo madvise > "
+    "/sys/kernel/mm/transparent_hugepage/enabled gives them to the processes that ask, "
+    "as each microVM does, until a reboot; a machine gets them at its next start"
+)
+HUGE_LOW = (
+    "{0} less than half of {1} memory on huge pages: {2}. A machine booted by an "
+    "older release or resumed from a suspend stays on 4 KiB pages until it is stopped "
+    "and started, and one with an odd memMiB always does; otherwise the host had too "
+    "few free 2 MiB blocks as it booted"
+)
 CLOCK_BEHIND = (
     "After a resume from a suspend, a guest's clock stays behind by the time it was "
     "suspended"
@@ -79,9 +103,17 @@ def answer(box, path: str) -> dict | None:
 
 
 def pruned(box) -> tuple[Finding, ...]:
-    """A holder put back since hostboxd started is evidence another tool prunes."""
-    count = (answer(box, "/v1/pool") or {}).get("holdersPutBack", 0)
-    return (Finding("Prunes", Verdict.WARN, PRUNES.format(count)),) if count else ()
+    """A prune the engine reported, or a holder put back, since hostboxd started is
+    evidence another tool prunes. Without a pool one would take disks."""
+    pool, host = answer(box, "/v1/pool") or {}, answer(box, "/v1/host") or {}
+    seen, back = pool.get("prunesSeen", 0), pool.get("holdersPutBack", 0)
+    docker = (host.get("runtime") or {}).get("kind") == "docker"
+    bare = docker and not (host.get("capabilities") or {}).get("diskLimit")
+    said = [PRUNES.format(seen, back)] * bool(seen or back) + [BARE if bare else TAKES]
+    if not (seen or back or bare):
+        return ()
+    verdict = Verdict.WARN if seen or back else Verdict.NOTE
+    return (Finding("Prunes", verdict, ". ".join([*said, SKIP])),)
 
 
 def orphaned(box) -> tuple[Finding, ...]:
@@ -158,6 +190,31 @@ def old_agents_said(found: dict) -> str:
 def old_agents(box) -> tuple[Finding, ...]:
     said = old_agents_said((answer(box, "/v1/pool") or {}).get("oldAgents") or {})
     return (Finding("Guest agents", Verdict.WARN, said),) if said else ()
+
+
+def huge_pages_said(found: dict) -> tuple[Verdict, str] | None:
+    host, machines = found.get("host"), found.get("machines") or []
+    if host is None:
+        return None
+    if host == "never":
+        return Verdict.WARN, HUGE_NEVER
+    low = [f"{m['name']} ({m['hugeMiB']} of {m['rssMiB']} MiB)"
+           for m in machines if m["hugeMiB"] * 2 < m["rssMiB"]]  # fmt: skip
+    if low:
+        many = len(low) > 1
+        shown = ", ".join(low[:5]) + ", and more" * (len(low) > 5)
+        count = f"{len(low)} machine{'s have' if many else ' has'}"
+        return Verdict.NOTE, HUGE_LOW.format(count, "their" if many else "its", shown)
+    if not machines:
+        return Verdict.OK, f"{host}: machines get them at their start"
+    huge, rss = (sum(m[k] for m in machines) for k in ("hugeMiB", "rssMiB"))
+    said = f"{huge} of the {rss} MiB running machines use are on them"
+    return Verdict.OK, f"{host}: {said}"
+
+
+def huge_pages(box) -> tuple[Finding, ...]:
+    said = huge_pages_said((answer(box, "/v1/pool") or {}).get("hugePages") or {})
+    return (Finding("Huge pages", *said),) if said else ()
 
 
 def missing(box) -> tuple[Finding, ...]:
@@ -335,7 +392,7 @@ def run(_: None, args) -> int:
     found = report(facts, brief=not args.json, now=now)
     more = upgrade_left(box) + copies_left(box) + packages(box) + pruned(box)
     more += missing(box) + orphaned(box) + outside_pool(box) + older_machines(box)
-    more += older_holders(box) + old_agents(box)
+    more += older_holders(box) + old_agents(box) + huge_pages(box)
     found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))

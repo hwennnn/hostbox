@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hostbox.cli import main as cli
+from hostbox.client import hosts
 from hostbox.client.client import HostboxError
 from hostbox.engine.reasons import clean_reason
 from hostbox.mcp.server import outcome
@@ -42,8 +43,8 @@ def test_start_reason_reaches_every_surface(fake, monkeypatch, capsys, caplog,
     naps = fast_retries(fake.server.app.state.converger)
     refusal = RuntimeUnavailable(reason, "POST /containers/create: ")
     monkeypatch.setattr(fake.runtime, "ensure_instance", AsyncMock(side_effect=refusal))
-    monkeypatch.setattr(cli, "reach", lambda *_: nullcontext(client))
-    monkeypatch.setattr(cli, "chosen", lambda *_: None)
+    monkeypatch.setattr(hosts, "reach", lambda *_: nullcontext(client))
+    monkeypatch.setattr(hosts, "chosen", lambda *_: None)
     argv = ["create", "--name", "c"] if action == "create" else ["start", "t"]
     if action == "create":
         argv += ["--env", "DEBUG=1", "--env", "LANG=C", "--env", "X=a"]
@@ -80,8 +81,8 @@ def test_a_failure_that_holds_only_an_id_is_put_in_words(
     fast_retries(fake.server.app.state.converger)
     refusal = error(client.machine("t")["id"])
     monkeypatch.setattr(fake.runtime, "ensure_instance", AsyncMock(side_effect=refusal))
-    monkeypatch.setattr(cli, "reach", lambda *_: nullcontext(client))
-    monkeypatch.setattr(cli, "chosen", lambda *_: None)
+    monkeypatch.setattr(hosts, "reach", lambda *_: nullcontext(client))
+    monkeypatch.setattr(hosts, "chosen", lambda *_: None)
     assert cli.main(["start", "t"]) != 0
     message = client.operations("t")[0]["error"]["message"]
     assert message.startswith(said) and message in capsys.readouterr().err
@@ -118,8 +119,8 @@ def test_real_engine_start_refusal(docker, monkeypatch, capsys):
     docker.client.settle(docker.client.act("t", "stop"))
     fast_retries(docker.server.app.state.converger)
     monkeypatch.setattr(docker.runtime, "_disk_uid", AsyncMock(return_value=2**31))
-    monkeypatch.setattr(cli, "reach", lambda *_: nullcontext(docker.client))
-    monkeypatch.setattr(cli, "chosen", lambda *_: None)
+    monkeypatch.setattr(hosts, "reach", lambda *_: nullcontext(docker.client))
+    monkeypatch.setattr(hosts, "chosen", lambda *_: None)
     assert cli.main(["start", "t"]) == 75
     assert ENGINE in capsys.readouterr().err
     assert ENGINE == docker.client.operations("t")[0]["error"]["message"]

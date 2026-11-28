@@ -40,11 +40,9 @@ def test_two_installs_on_one_engine_each_hold_and_release_only_their_own():
     asyncio.run(ours.hold_templates())
     assert held(engine, "theirs", NEW)  # the one it lost is its own to make again
     asyncio.run(theirs.hold_templates())
-    engine.find(f"hostbox-template-dev:{OLD}")["RepoTags"] = []  # untagged by hand
+    engine.find(f"hostbox-template-dev:{OLD}")["RepoTags"] = []  # a prune's untag
     asyncio.run(ours.hold_templates())
-    assert held(engine, "ours", NEW) and held(engine, "theirs", OLD, NEW)
-    asyncio.run(theirs.hold_templates())
-    assert held(engine, "theirs", NEW)
+    assert held(engine, "ours", OLD, NEW) and held(engine, "theirs", OLD, NEW)
 
 
 def test_a_version_another_install_holds_is_kept_and_says_so():

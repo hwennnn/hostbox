@@ -204,6 +204,10 @@ def measure(
             client, data = stack.enter_context(mine)
         host = client.host()
         kind = host["runtime"]["kind"]
+        if scenario == "resume" and not host["capabilities"]["suspend"]:
+            raise CannotMeasure(
+                f"resume needs a runtime that can suspend, and hostboxd runs {kind}"
+            )
         if scenario in ON_FAKE and kind != "fake":
             raise CannotMeasure(f"hostboxd runs {kind}")
         hostbox = Hostbox(client, runtime_view(kind, host["installId"], data), template)

@@ -2,7 +2,7 @@ import json
 import sys
 
 from hostbox.cli.commands import given
-from hostbox.cli.guest import command, waking
+from hostbox.cli.guest import command, fresh, waking
 from hostbox.cli.terminal import inert, write
 from hostbox.client import jobs
 from hostbox.client.client import Client
@@ -74,7 +74,7 @@ def wait(client: Client, args) -> int:
     def once(seconds: float | None) -> dict:
         return jobs.wait(client, args.machine, args.job, seconds)
 
-    job = woken(client, args.machine, once, args.timeout)
+    job = woken(client, args.machine, once, args.timeout, fresh)
     if "machineId" in job:
         said = f"hostbox: {args.machine} is still waking: {job['type']} {job['id']}"
         print(json.dumps(job, indent=2) if args.json else inert(said))

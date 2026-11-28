@@ -354,3 +354,14 @@ def test_exec_gets_longer_than_the_clients_default_read():
     client = Client("http://x", "t", httpx.MockTransport(answer))
     offered()["exec"].run(client, {"machine": "t", "cmd": "x", "timeout_seconds": 600})
     assert seen["read"] > 600
+
+
+def test_a_string_that_is_not_utf8_is_refused_before_anything_is_sent(offline):
+    for tool, asked in (
+        ("exec", {"machine": "t", "cmd": "cat", "stdin": "\udcb7"}),
+        ("exec", {"machine": "t", "cmd": "echo \udcff"}),
+        ("get_machine", {"machine": "\udcff"}),
+        ("get_operation", {"operation": "\udcff"}),
+    ):  # fmt: skip
+        said = offline.refusal(tool, **asked)
+        assert (said["code"], "UTF-8 text" in said["message"]) == ("bad_request", True)

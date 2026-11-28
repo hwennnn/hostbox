@@ -29,11 +29,16 @@ class Clock:
         self.phases: dict[str, float] = {}
         self.total: float | None = None
         self.steps: list = []  # the runtime's, as its operation says
+        self.image_bytes: int | None = None
 
     def mark(self, name: str) -> None:
         now = perf_counter()
         self.phases[name] = round((now - self.last) * 1000, 3)
         self.last = now
+
+    def restart(self) -> None:
+        """The phases marked so far stay, and the total leaves them out."""
+        self.began = self.last = perf_counter()
 
     def finish(self) -> None:
         self.total = round((perf_counter() - self.began) * 1000, 3)
@@ -71,6 +76,16 @@ class Folders:
     async def list_disks(self) -> list[base.DiskInfo]:
         return [base.DiskInfo(p.stem, 0) for p in self.install.glob("disks/*.ext4")]
 
+    async def list_images(self) -> list[base.ImageInfo]:
+        found = []
+        for image in self.install.glob("images/[!.]*"):
+            if image.is_symlink():
+                continue
+            with suppress(FileNotFoundError):
+                size = sum(file.lstat().st_size for file in image.iterdir())
+                found.append(base.ImageInfo(image.name, "", size))
+        return found
+
 
 def _record(path: Path) -> dict | None:
     """None for a record its runtime removed since the listing."""
@@ -83,6 +98,14 @@ async def held_by(runtime: base.Runtime, machine_id: str) -> int:
     instances = await runtime.list_instances()
     disks = await runtime.list_disks()
     return sum(item.machine_id == machine_id for item in (*instances, *disks))
+
+
+async def image_of(runtime: base.Runtime, machine_id: str) -> int:
+    images = await runtime.list_images()
+    sizes = [image.size_bytes for image in images if image.machine_id == machine_id]
+    if not sizes:
+        raise WrongWork(f"the runtime lists no memory image of {machine_id}")
+    return sizes[0]
 
 
 async def clear(runtime: base.Runtime) -> None:
@@ -128,11 +151,30 @@ class Hostbox:
             raise WrongWork(f"the template changed: {self.digest} to {digest}")
         return machine
 
-    def start(self, machine: dict, clock: Clock) -> dict:
-        answer = self.client.act(machine["id"], "start")
+    def start(self, machine: dict, clock: Clock, action: str = "start") -> dict:
+        answer = self.client.act(machine["id"], action)
         clock.mark("accept")
         machine = self.settled(answer, clock)
         clock.mark("converge")
+        return machine
+
+    def suspend(self, machine: dict) -> int:
+        """The memory image's size, as the runtime lists it."""
+        self.settled(self.client.act(machine["id"], "suspend"))
+        return asyncio.run(image_of(self.view(), machine["id"]))
+
+    def resume(self, machine: dict, clock: Clock) -> dict:
+        answer = self.client.act(machine["id"], "resume")
+        clock.mark("accept")
+        if "machineId" not in answer:
+            said = (
+                f"{machine['id']} was already running: the resume was not this sample's"
+            )
+            raise WrongWork(said)
+        machine = self.settled(answer, clock)
+        clock.mark("converge")
+        if not machine["runtime"]["processesPreserved"]:
+            raise WrongWork(f"{machine['id']} started fresh: no memory came back")
         return machine
 
     def stop(self, machine: dict) -> None:

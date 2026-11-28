@@ -53,7 +53,7 @@ SAYS = {
         "again; if not, delete the machine, or make it again from a snapshot."
     ),
     MachineError.IMAGE_MISSING: (
-        f"Its saved memory is gone, so it could not resume. {KEPT} "
+        f"Its saved memory is gone or cannot be resumed, and is removed. {KEPT} "
         "A start boots it afresh."
     ),
     MachineError.DISK_OVER_LIMIT: (
@@ -102,6 +102,7 @@ class Observed(NamedTuple):
     gave_up: bool
     drained: bool = False
     reason: str | None = None
+    host_failed: bool = False  # this observation met a listing the engine gave in part
 
 
 def snapshot_of(operation: Operation) -> types.SnapshotId:
@@ -259,6 +260,8 @@ def _commit(kind: StepKind, machine: Machine, op: Operation, seen: Observed) -> 
         elif said and reason is not MachineError.DISK_MISSING:
             said = f"{SAYS[reason]} Cause: {said}"
         machine = with_error(machine, reason, seen.at, said)
+        if seen.host_failed and seen.gave_up:
+            code = OpError.HOST_UNAVAILABLE
     if seen.drained:
         code = OpError.HOST_UNAVAILABLE
     row = replace(

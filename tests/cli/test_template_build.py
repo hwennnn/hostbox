@@ -33,6 +33,7 @@ class FakeDocker:
 
     def __init__(self, contents):
         self.contents, self.tags, self.containers, self.calls = contents, {}, {}, []
+        self.config = "null\tnull"  # the image's declared volumes and healthcheck
 
     def __call__(self, *argv, text=True, step=None):
         self.calls.append(argv)
@@ -59,6 +60,8 @@ class FakeDocker:
             assert "--volumes" in rest, "a check container keeps no volume"
             if self.containers.pop(rest[-1], None) is None and "-f" not in rest:
                 raise subprocess.CalledProcessError(1, argv, "", "No such container")
+        elif argv[:3] == ("image", "inspect", "--format") and "json" in argv[3]:
+            out = f"{self.config}\n"
         elif argv[:3] == ("image", "inspect", "--format"):
             out = f"{self.tags[argv[-1]]}\n"
         elif verb == "tag":
@@ -105,6 +108,39 @@ def test_an_owners_dockerfile_becomes_a_template(dockerfile, monkeypatch, capsys
         f"hostbox-template-shop:{digest[7:19]}": digest,
     }
     assert docker.containers == {}  # hostboxd holds a version, not the build
+
+
+def test_a_build_says_what_a_machine_makes_of_declared_volumes_and_healthcheck(
+    dockerfile, monkeypatch, capsys
+):
+    docker = FakeDocker(GOOD)
+    docker.config = '{"/spill":{},"/var/cache":{}}\t{"Test":["CMD","dd"]}'
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 0
+    said = capsys.readouterr().err
+    for path in ("/spill", "/var/cache"):
+        assert f"declares VOLUME {path}: a machine gets a tmpfs of 64 MiB" in said
+    assert "keep what must last under /data" in said
+    assert "declares a HEALTHCHECK, which no machine runs" in said
+
+
+@pytest.mark.parametrize(
+    ("path", "why"),
+    [("/usr/local/bin", "hide /usr/local/bin/hostbox-init"), ("/", "hide /usr/local"),
+     ("/etc/", "hide /etc/hostbox/passwd"), ("/data/db", "under /data"),
+     ("/proc", "on /proc"), ("/run/hostbox", "under /run")],
+)  # fmt: skip
+def test_a_declared_volume_that_would_break_a_machine_is_refused(
+    dockerfile, monkeypatch, capsys, path, why
+):
+    docker = FakeDocker(GOOD)
+    docker.config = f'{{"/spill":{{}},"/tmp":{{}},"{path}":{{}}}}\tnull'
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 1
+    said = capsys.readouterr().err
+    assert f"declares VOLUME {path}, which would" in said and why in said, said
+    assert "VOLUME /spill," not in said and "VOLUME /tmp" not in said
+    assert "not a template" in said and docker.tags == {}
 
 
 def test_the_version_is_the_id_the_engine_gives_the_image(dockerfile, monkeypatch):

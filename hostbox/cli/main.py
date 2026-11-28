@@ -1,15 +1,17 @@
+from __future__ import annotations
+
 import json
 import shlex
 import signal
 import sys
+from typing import TYPE_CHECKING
 
-from hostbox.cli import acting
 from hostbox.cli.parser import build
 from hostbox.cli.terminal import inert
-from hostbox.client.client import HostboxError, made_here
-from hostbox.client.hosts import chosen, reach, saved
 from hostbox.dirs import dirs
-from hostbox.host import opt
+
+if TYPE_CHECKING:
+    from hostbox.client.client import HostboxError
 
 NO_TOKEN = (
     "no token: run hostbox connect, set HOSTBOX_TOKEN, or run hostbox up to make {}"
@@ -65,8 +67,19 @@ def as_root(argv: list[str], host: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if sys.platform == "darwin":
+        from hostbox.host import opt
+
         opt.on_path()
     args = build().parse_args(argv)
+    # Only now, so --help and a usage error import no client.
+    # httpx imports its own command line, and with it click, rich, and pygments
+    # wherever they are installed, 4 to 30 ms. This process is hostbox's command
+    # and never runs httpx's; a program that imports the client is left alone.
+    sys.modules.setdefault("httpx._main", None)
+    from hostbox.cli import acting
+    from hostbox.client.client import HostboxError, made_here
+    from hostbox.client.hosts import chosen, reach, saved
+
     try:
         if args.here:
             return args.run(None, args) or 0

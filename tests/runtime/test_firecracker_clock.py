@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import json
 import os
 import re
 import struct
@@ -179,4 +180,74 @@ def test_an_old_agent_is_kept_by_what_it_lacks_until_its_record_goes(
 
 def test_a_new_agent_is_no_old_agent(guest):
     assert restore(guest, STATS, SET, SEEDED) == "ready"
+    assert guest.runtime.old_agents == {}
+
+
+def anew(guest):
+    return FirecrackerRuntime("ours", guest.runtime.root, *["/usr/bin/true"] * 2)
+
+
+def stopped(guest, monkeypatch, vm):
+    for name in ("_owns", "_give_back", "_unlock"):
+        monkeypatch.setattr(guest.runtime, name, lambda *_: False)
+    guest.runtime._reclaim(vm)
+
+
+def test_what_an_old_agent_lacks_ends_with_an_instance_on_another_root(
+    guest, monkeypatch
+):
+    guest.vm = replace(guest.vm, root="base-aaaa.ext4")
+    assert restore(guest, STATS, SET, CLOSE) == "ready"
+    stopped(guest, monkeypatch, guest.vm)
+    guest.vm = replace(guest.vm, instance_id="i_2", root="base-bbbb.ext4")
+    ready(guest, STATS, SET)
+    assert guest.runtime.old_agents == {}
+    stopped(guest, monkeypatch, guest.vm)
+    guest.vm = replace(guest.vm, instance_id="i_3", root="base-aaaa.ext4")
+    ready(guest, STATS, SET)
+    assert guest.runtime.old_agents == {}
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "unknown"])
+def test_an_older_releases_record_gets_the_root_its_jail_links(
+    guest, monkeypatch, linked
+):
+    runtime, named = guest.runtime, "base-aaaa.ext4" if linked else ""
+    runtime.templates.mkdir()
+    (runtime.templates / "base-aaaa.ext4").write_bytes(b"root")
+    (jail := runtime._jail(guest.vm)).mkdir(parents=True)
+    if linked:
+        os.link(runtime.templates / "base-aaaa.ext4", jail / "rootfs")
+    older = {"instance_id": "i_1", "machine_id": "m_1", "uid": 1000, "run": "run",
+             "env": {}, "started_at": "2026-11-14T00:00:00+00:00", "phase": "paused",
+             "mem_mib": 256, "net": None, "hosts": [], "secrets": {}}  # fmt: skip
+    runtime._record("i_1").write_text(json.dumps(older))
+    guest.vm = runtime._read("i_1")
+    assert anew(guest)._read("i_1").root == named
+    assert restore(guest, STATS, SET, CLOSE, found=True) == "ready"
+    kept = json.loads((runtime.agents / "m_1.json").read_text())
+    assert kept == {"root": named, "lacks": ["reseed"]}
+    assert anew(guest).old_agents == {"i_1": ("reseed",)}
+    stopped(guest, monkeypatch, guest.vm)
+    guest.vm = replace(guest.vm, instance_id="i_2", root="base-aaaa.ext4")
+    ready(guest, STATS, SET)
+    assert runtime.old_agents == ({"i_2": ("reseed",)} if linked else {})
+
+
+def test_a_lack_a_tick_learns_is_kept_until_the_machines_disk_goes(
+    guest, monkeypatch
+):
+    guest.vm = replace(guest.vm, root="base-aaaa.ext4")
+    ready(guest, STATS, *[HANG] * firecracker.CLOCK_TRIES)
+    guest.replies[:] = [CLOSE]
+    asyncio.run(guest.runtime.set_clocks())
+    assert anew(guest).old_agents == {"i_1": ("clock",)}
+    stopped(guest, monkeypatch, guest.vm)
+    guest.vm = replace(guest.vm, instance_id="i_2")
+    ready(guest, STATS, SET)
+    assert guest.runtime.old_agents == {"i_2": ("clock",)}
+    stopped(guest, monkeypatch, guest.vm)
+    asyncio.run(guest.runtime.remove_disk("m_1"))
+    guest.vm = replace(guest.vm, instance_id="i_3")
+    ready(guest, STATS, SET)
     assert guest.runtime.old_agents == {}

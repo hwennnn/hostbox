@@ -48,8 +48,12 @@ PHASES = {
 _SAID = {
     base.DiskMissing: "the machine's disk is missing",
     base.DiskBusy: "the machine's disk is in use",
-    base.ImageMissing: "the machine's suspended image is missing or cannot be resumed",
 }
+LOST = (
+    "the machine's suspended image is missing or cannot be resumed, and what its "
+    "memory held is lost: the image is removed, and `hostbox start {}` boots the "
+    "machine from its disk{}"
+)
 
 
 def _said(error: Exception) -> str:
@@ -73,6 +77,7 @@ class _Parked(Exception):
 class _Attempt:
     deadline: datetime | None = None
     delay: int = 1
+    refused: bool = False
 
     def gave_up(self, now: datetime) -> bool:
         return self.deadline is not None and now >= self.deadline
@@ -125,6 +130,8 @@ class Converger:
         self._tasks: dict[t.MachineId, asyncio.Task[None]] = {}
         self._images: dict[t.MachineId, asyncio.Lock] = {}
         self._diagnostics: dict[t.MachineId, tuple[str, str, set[str]]] = {}
+        # Whether the active operation's ensure_disk ever got past its listing.
+        self._made: dict[t.MachineId, tuple[t.OperationId, bool]] = {}
         self._steps: dict[t.MachineId, tuple[t.OperationId, list[list]]] = {}
         self._image_users: Counter[t.MachineId] = Counter()
         self._admitting: set[asyncio.Task[None]] = set()
@@ -180,9 +187,13 @@ class Converger:
                 await self._write(machine_id, owner, lambda _: None)  # it ended
             if operation is None:
                 self._diagnostics.pop(machine_id, None)
+                self._made.pop(machine_id, None)
                 return
             if operation.id != active:
                 attempt, active = _Attempt(), operation.id
+                if self._made.get(machine_id, (None,))[0] != active:
+                    # One begun before this process may have made its disk.
+                    self._made[machine_id] = (active, operation.phase is not None)
                 prior, reason, causes = self._diagnostics.get(
                     machine_id, (None, None, set())
                 )
@@ -204,7 +215,12 @@ class Converger:
                 why = "machine no longer fits the pool"
             if drained:
                 why = "host is draining"
-            seen = seen._replace(gave_up=gave_up, drained=drained, reason=why)
+            partial = isinstance(listing_error, base.ListedInPart)
+            seen = seen._replace(
+                gave_up=gave_up, drained=drained, reason=why, host_failed=partial
+            )
+            if attempt.refused:  # ImageMissing took nothing, and no image resumes.
+                seen = seen._replace(image=False, instance=None)
             step = next_step(machine, operation, seen)
             if step is None:
                 return
@@ -215,7 +231,11 @@ class Converger:
                     operation=replace(step.operation, error_message=why),
                 )
             try:
-                blind = not listed and not (step.kind in ENDS_ONLY and gave_up)
+                # A create that has made nothing ends though the listing is partial.
+                made = self._made[machine_id][1]
+                refused = partial and not made and step.kind is K.CREATE_FAIL
+                ends = step.kind in ENDS_ONLY or refused
+                blind = not listed and not (ends and gave_up)
                 if not blind or step.machine.state not in t.RESTING_STATES:
                     await self._perform(machine, seen, step)
                     if failing:
@@ -231,13 +251,18 @@ class Converger:
                 with self._store.read() as tx:
                     values = [s.value for s in tx.secrets()]
                 said = getattr(error, "reason", None) or _said(error)
+                if isinstance(error, base.ImageMissing):
+                    cause = f" ({error.reason})" if error.reason else ""
+                    said = LOST.format(machine.name, cause)
                 reason = clean_reason(said or type(error).__name__, values)
                 if reason not in causes:
                     logging.warning("%s runtime failure: %s", operation.id,
                                     clean_reason(str(error), values))
                     causes.add(reason)
                 self._diagnostics[machine_id] = (active, reason, causes)
-                if isinstance(error, (base.DiskMissing, base.Unsupported)):
+                attempt.refused = isinstance(error, base.ImageMissing)
+                if isinstance(error, (base.DiskMissing, base.ImageMissing,
+                                      base.Unsupported)):
                     attempt.deadline = now
                 else:
                     delay = attempt.next_delay(now)
@@ -322,8 +347,15 @@ class Converger:
                     self._park(step.operation)
             case K.MAKE_DISK:
                 self._refuse_unsaved(m, step)
-                with self._timed(step.operation, "disk"):
-                    await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
+                try:
+                    with self._timed(step.operation, "disk"):
+                        await runtime.ensure_disk(m.id, m.disk_gib, m.snapshot_id)
+                except base.ListedInPart:
+                    raise  # It lists before it makes anything.
+                except BaseException:
+                    self._made[m.id] = (step.operation.id, True)
+                    raise
+                self._made[m.id] = (step.operation.id, True)
             case K.LAUNCH:
                 if why := self.unwalled():
                     raise base.RuntimeUnavailable(why)

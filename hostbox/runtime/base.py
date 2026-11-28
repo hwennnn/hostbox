@@ -110,6 +110,7 @@ class DiskMissing(Exception):
 @dataclass(eq=False)
 class ImageMissing(Exception):
     machine_id: str
+    reason: str = ""
 
 
 @dataclass(eq=False)
@@ -119,6 +120,19 @@ class RuntimeUnavailable(Exception):
 
     def __str__(self):
         return self.context + self.reason
+
+
+@dataclass(eq=False)
+class ListedInPart(RuntimeUnavailable):
+    """A listing the engine marked incomplete. ensure_disk lists before it makes
+    anything, so from there it means nothing was made in that call.
+    `said` is the engine's own words, which can name the host's paths and another
+    install's volumes: hostboxd's log carries them, and no answer does."""
+
+    said: str = ""
+
+    def __str__(self):
+        return f"{self.context}{self.reason}: {self.said}"
 
 
 class HostRefused(RuntimeUnavailable):

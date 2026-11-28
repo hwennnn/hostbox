@@ -131,8 +131,23 @@ dirty() { sysctl -n vm.dirty_bytes vm.dirty_background_bytes vm.dirty_ratio vm.d
 # The microVMs running, each a firecracker process: the same pid and start is the same boot.
 vmms() { ps -C firecracker -o pid=,lstart= | sort; }
 container() { sudo docker inspect -f '{{.Id}} {{.State.StartedAt}}' "hostbox-$(field "$1" "['id']")"; }
+# What the engine and this install's records hold at a point, under $state/seen.*: every
+# image id, hostbox's template images with each tag, the holders, and the two records.
+seen() {
+    {
+        sudo docker images -aq --no-trunc | sort -u
+        sudo docker images -a --no-trunc --filter label=hostbox.template \
+            --format '{{.ID}} {{.Repository}}:{{.Tag}} {{.CreatedAt}}' | sort
+        sudo docker ps -a --filter label=hostbox.hold \
+            --format '{{.Names}} {{.Image}} {{.State}} install={{.Label "hostbox.install"}}' | sort
+        for record in images built; do
+            echo "$record.json: $(sudo cat /var/lib/hostbox/$record.json 2>/dev/null || echo none)"
+        done
+    } >"$state/seen.$(echo "$1" | tr -c 'a-z0-9.\n' -)"
+}
 # Which image dev's latest names, beside the dev each release built.
 devs() {
+    seen "$1"
     at=$(sudo docker image inspect -f '{{.Id}}' hostbox-template-dev:latest 2>/dev/null | cut -c8-19)
     echo "dev after $1: latest ${at:-none}, $(version_of "$old")'s $(cat "$state/dev.old" 2>/dev/null || echo none)," \
         "$(version_of .)'s $(cat "$state/dev.new.id" 2>/dev/null || echo none);" \
@@ -373,8 +388,13 @@ newer() {
     check "$(version_of "$old")'s $old_count holders that name no install are all still there" "${lost:-ok}"
     mine=$(echo "$now" | awk -v id="$id" '$2 == id && index($1, "hostbox-hold-" id "-") == 1' | wc -l)
     check "beside them, $mine holders labelled with this install" "$([ "$mine" -gt 0 ] && echo ok || echo none)"
+    # OLD's hostboxd runs on while the upgrade loads the new base, and may hold it too.
+    older=$(echo "$now" | awk '$2 == "" && $1 ~ /^hostbox-hold-/ { print $1 }')
+    since=$(echo "$older" | comm -13 "$state/holders.old" - | paste -sd' ' -)
+    [ -z "$since" ] || echo "holders that name no install, made since $(version_of "$old") was listed: $since"
     count=$(api /v1/pool | python3 -c "import json,sys; print(json.load(sys.stdin)['olderHolders']['count'])")
-    check "GET /v1/pool olderHolders.count is $old_count" "$([ "$count" = "$old_count" ] && echo ok || echo "$count")"
+    check "GET /v1/pool olderHolders.count is $(echo "$older" | grep -c .)" \
+        "$([ "$count" = "$(echo "$older" | grep -c .)" ] && echo ok || echo "$count")"
     check "doctor has the Older holders note" "$(grep '^note *Older holders' "$state/doctor" >/dev/null && echo ok || echo silent)"
     lost=$({
         api /v1/machines | python3 -c "import json,sys; [print(m['template']['version']) for m in json.load(sys.stdin)['machines']]"
@@ -725,6 +745,7 @@ purge)
     fi
     id=$(cat "$state/install_id")
     if [ -e /opt/hostbox ]; then
+        seen "the purge"
         for record in images built; do
             echo "/var/lib/hostbox/$record.json before the purge: $(sudo cat /var/lib/hostbox/$record.json 2>/dev/null || echo none)"
         done
@@ -764,6 +785,7 @@ purge)
         check "the purge's docker rmi --no-prune line removes all $(echo "$named" | wc -w) it names" \
             "$([ "$code" = 0 ] && [ -z "$left" ] && echo ok || echo "exit $code, left $left: $said")"
     fi
+    seen "the purge's commands"
     for path in /opt/hostbox /etc/hostbox /var/lib/hostbox /usr/local/bin/hostbox /run/hostbox \
         /{run,etc}/systemd/system.control/hostbox.slice.d/50-{MemoryMax,AllowedCPUs}.conf; do
         [ ! -e "$path" ] || fail "purge left $path"

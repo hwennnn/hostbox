@@ -97,11 +97,14 @@ class Engine:
         return 200, {"Volumes": []} if url.path == "/volumes" else []
 
     def run(self, name, image_id, labels, body=None):
-        mounts = [{"Type": "volume", "Name": m["Source"]} for m in (body or {}).get(
-            "HostConfig", {}).get("Mounts", [])]  # fmt: skip
+        sent = (body or {}).get("HostConfig", {}).get("Mounts", [])
+        mounts = [{"Type": "volume", "Name": m["Source"],
+                   "Destination": m.get("Target", f"/{m['Source']}")}
+                  for m in sent]  # fmt: skip
+        command = " ".join((body or {}).get("Entrypoint") or ())
         self.containers[name] = {"Id": f"id-{name}", "Names": [f"/{name}"],
                                  "Labels": labels, "ImageID": image_id,
-                                 "Mounts": mounts}  # fmt: skip
+                                 "Mounts": mounts, "Command": command}  # fmt: skip
 
 
 def runtime_on(engine):
@@ -176,7 +179,8 @@ def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
     engine = Engine(dev(OLD, OLD), dev(NEW, NEW, "latest"))
     runtime, old = runtime_on(engine), engine.images[0]["Id"]
     labels, mounts = {INSTALL: "ours", HOLD: "disk"}, [{"Source": "hostbox-m1-home"}]
-    engine.run(DISK, old, labels, {"HostConfig": {"Mounts": mounts}})
+    anonymous = {"Source": "0" * 64, "Target": "/spill"}  # an image's, before covers
+    engine.run(DISK, old, labels, {"HostConfig": {"Mounts": [*mounts, anonymous]}})
     newest = engine.images.pop()  # so the new holder lands on the version itself
     with pytest.raises(base.RuntimeUnavailable, match=DISK):
         asyncio.run(runtime.remove_template("dev", old))
@@ -188,7 +192,8 @@ def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
     assert set(engine.containers) == {DISK, f"hostbox-hold-ours-dev-{NEW}"}
     keep = engine.containers[DISK]
     assert keep["ImageID"][7:19] == NEW and labels.items() <= keep["Labels"].items()
-    assert keep["Mounts"] == [{"Type": "volume", "Name": "hostbox-m1-home"}]
+    assert keep["Mounts"] == [{"Type": "volume", "Name": "hostbox-m1-home",
+                               "Destination": "/hostbox-m1-home"}]  # fmt: skip
 
 
 def test_a_tag_moved_after_the_checks_never_sends_a_removal_to_another_image():

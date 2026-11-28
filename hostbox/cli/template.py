@@ -26,6 +26,7 @@ from hostbox.host.install import add_named_template, saved_config
 from hostbox.host.own import DATA
 from hostbox.host.plan import Refused
 from hostbox.host.release import add_rootfs
+from hostbox.runtime.docker import OWN_MOUNTS, clean, unfit
 
 USERS = {"agent": "1000", "init": "1001", "desktop": "1002"}
 PASSWD, PROCESS_1 = "/etc/hostbox/passwd", "/usr/local/bin/hostbox-init"
@@ -129,7 +130,8 @@ FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.I | re.
 def bases(file: Path) -> set[str]:
     """The images a Dockerfile's FROM lines name, by id, but not its own stages."""
     stages, found = set(), set()
-    for ref, stage in FROM.findall(file.read_text()):
+    text = file.read_bytes().decode(errors="replace")  # Docker takes any bytes
+    for ref, stage in FROM.findall(text):
         if ref.lower() not in stages:
             found.add(image_id(ref))
         stages.add(stage.lower())
@@ -179,6 +181,25 @@ def missing(digest: str, label: str, run: str) -> list[str]:
     return said
 
 
+SPILL = (
+    "the image declares VOLUME {0}: a machine gets a tmpfs of 64 MiB there, empty at "
+    "each start and counted against its memory; keep what must last under /data"
+)
+
+
+def declared(digest: str) -> tuple[list[str], list[str]]:
+    said = "{{json .Config.Volumes}}\t{{json .Config.Healthcheck}}"
+    found = docker("image", "inspect", "--format", said, digest).stdout
+    volumes, check = found.strip("\n").split("\t")
+    paths = sorted(json.loads(volumes) or {})
+    refused = [f"it declares VOLUME {p}, which would {why}" for p in paths
+               if (why := unfit(p))]  # fmt: skip
+    notes = [SPILL.format(p) for p in paths if clean(p) not in OWN_MOUNTS]
+    if (json.loads(check) or {}).get("Test", ["NONE"]) != ["NONE"]:
+        notes.append("the image declares a HEALTHCHECK, which no machine runs")
+    return notes, refused
+
+
 def build(
     template_id: str, folder: str | None = None, dockerfile: Path | None = None,
     run: str = "", keep: bool = False,
@@ -188,8 +209,11 @@ def build(
     one = f"hostbox-candidate-{template_id}:{run}"
     digest = image(folder or template_id, one, label, dockerfile)
     try:
-        if lacking := missing(digest, label, run):
+        notes, refused = declared(digest)
+        if lacking := missing(digest, label, run) + refused:
             raise Refused(f"{'; and '.join(lacking)}, so this is not a template")
+        for note in notes:
+            print(f"hostbox: {note}", file=sys.stderr)
         if keep:
             return digest
         tags = [f"{tag}:latest", f"{tag}:{digest.removeprefix('sha256:')[:12]}"]

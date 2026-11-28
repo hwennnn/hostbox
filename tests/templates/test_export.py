@@ -102,6 +102,21 @@ def test_kernel_config_has_no_module_loading_and_has_vsock():
     assert {"clocksource=kvm-clock", f"init={AGENT_PATH}"} <= set(args)
 
 
+def test_kernel_config_runs_no_boot_self_tests_and_keeps_the_random_source():
+    config = set((KERNEL / "hostbox.config").read_text().splitlines())
+    assert {
+        "CONFIG_CRYPTO_MANAGER_DISABLE_TESTS=y",
+        "# CONFIG_CRYPTO_DRBG_MENU is not set",
+        "# CONFIG_CRYPTO_SEQIV is not set",
+        "# CONFIG_CRYPTO_DH is not set",
+        "# CONFIG_CRYPTO_ECDH is not set",
+        "# CONFIG_CRYPTO_JITTERENTROPY is not set",
+        "CONFIG_BLK_DEV_LOOP_MIN_COUNT=0",
+        "# CONFIG_SECURITY_SELINUX is not set",
+    } <= config
+    assert not {line for line in config if "RANDOM" in line or "HW_RANDOM" in line}
+
+
 def test_the_export_image_builds_without_buildkit():
     dockerfile = (ROOT / "templates/export/Dockerfile").read_text()
     assert "--chmod" not in dockerfile and "--chown" not in dockerfile

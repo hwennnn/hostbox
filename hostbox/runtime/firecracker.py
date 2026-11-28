@@ -31,7 +31,7 @@ from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress import authority
 from hostbox.runtime import agent_client as wire
-from hostbox.runtime import base, uid_claims
+from hostbox.runtime import base, huge_pages, uid_claims
 from hostbox.runtime import microvm_net as net
 from hostbox.runtime.held_output import HeldOutput
 
@@ -114,7 +114,10 @@ def vm_config(spec: base.InstanceSpec, boot_args: str) -> dict[str, Any]:
                 "rate_limiter": rate_limiter(),
             },
         ],
-        "machine-config": {"vcpu_count": spec.vcpus, "mem_size_mib": spec.mem_mib},
+        "machine-config": {
+            "vcpu_count": spec.vcpus, "mem_size_mib": spec.mem_mib,
+            **huge_pages.asked(spec.mem_mib),
+        },  # fmt: skip
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
     } | ({"network-interfaces": [device]} if wired else {})
 
@@ -274,8 +277,13 @@ def _run(*argv: object) -> None:
         raise base.RuntimeUnavailable(f"{argv[0]}: {tail[-300:]}")
 
 
-def _name(name: str) -> None:
+def _name(name: str, record: Path | None = None) -> None:
+    # Recorded only once the add ended well: a mount a failed or interrupted add may
+    # have left is not known to be hostbox's, and stays until a reboot.
+    first = record is not None and net.netns_unmounted()
     _run(*net.on_host(["ip", "netns", "add", name]))
+    if first:
+        net.made_netns_mount(record)
     if step := net.recovered(NETNS, name):
         _run(*step)
 
@@ -294,12 +302,14 @@ class _Vm:
     hosts: tuple[str, ...] = ()
     secrets: dict[str, str] = field(default_factory=dict)
     lacks: tuple[str, ...] = ()
+    root: str = ""
 
 
 _SHAPE: dict[str, Any] = {
     "instance_id": str, "machine_id": str, "uid": int, "run": str, "env": dict,
     "started_at": str, "phase": str, "mem_mib": int, "net": (int, type(None)),
     "hosts": (list, tuple), "secrets": dict, "lacks": (list, tuple),
+    "root": str,
 }  # fmt: skip
 
 
@@ -374,18 +384,22 @@ class FirecrackerRuntime:
         self.images = self.installs / install_id / "images"
         self.snapshots = self.installs / install_id / "snapshots"
         self.records = self.installs / install_id / "instances"
-        self.blanks = root / "blank"
+        self.agents = self.installs / install_id / "agents"
+        self.blanks, self.netns_record = root / "blank", root / net.NETNS_RECORD
         self.locks: dict[str, int] = {}
         # A new hostboxd cannot know which sets failed, so its first tick tries each.
         self.unclocked = {vm.instance_id for vm in self._vms() if vm.phase == "ready"}
-        # The frames each guest's agent closed on, by instance, as `GET /v1/pool` says.
-        self.old_agents = {vm.instance_id: tuple(vm.lacks) for vm in self._vms()
-                           if vm.lacks}  # fmt: skip
         self.wiring, self.claiming = threading.Lock(), threading.Lock()
         for folder in (
             self.disks, self.images, self.snapshots, self.records, self.blanks,
+            self.agents,
         ):  # fmt: skip
             folder.mkdir(parents=True, exist_ok=True)
+        # The frames each guest's agent closed on, by instance, as `GET /v1/pool` says.
+        self.old_agents: dict[str, tuple[str, ...]] = {}
+        for vm in map(self._rooted, self._vms()):
+            if lacks := {*vm.lacks, *self._found(vm)}:
+                self._lacks(vm, *lacks)
         (self.jails / "firecracker").mkdir(parents=True, exist_ok=True)
         names = [f"hostbox-{vm.uid}" for vm in self._vms()]
         for name in (net.proxy_netns(install_id), *names):
@@ -435,6 +449,24 @@ class FirecrackerRuntime:
                 if self._holds(uid := int(folder.name)):
                     found[uid] = self._named(uid).read_text()
         return found
+
+    def huge_pages(self) -> tuple[str | None, dict[str, tuple[int, int]]]:
+        """The host's mode, and each running microVM's guest memory on huge pages
+        and resident, read from its VMM's smaps, which only root may."""
+        backed = {}
+        for vm in (vm for vm in self._vms() if vm.phase == "ready"):
+            with suppress(OSError):
+                listed = self._group(vm) / "cgroup.procs"
+                procs = listed.read_text().split() if self._owns(vm) else []
+                smaps = [(PROC / pid / "smaps").read_text() for pid in procs]
+                found = [huge_pages.guest_backing(m, vm.mem_mib) for m in smaps]
+                # A uid released during the read may be another install's by now, and
+                # a pid another process's: only a sample nothing changed under counts.
+                same = self._owns(vm) and listed.read_text().split() == procs
+                again = self._read(vm.instance_id)
+                if found and same and again and again.uid == vm.uid:
+                    backed[vm.instance_id] = max(found, key=lambda f: f[1])
+        return huge_pages.setting(), backed
 
     def _group(self, vm: _Vm) -> Path:
         return SLICE / str(vm.uid)
@@ -613,6 +645,7 @@ class FirecrackerRuntime:
             raise base.DiskBusy(machine_id)
         self._disk(machine_id).unlink(missing_ok=True)
         self._disk(machine_id).with_suffix(".tmp").unlink(missing_ok=True)
+        (self.agents / f"{machine_id}.json").unlink(missing_ok=True)
 
     @_declared
     async def list_disks(self) -> list[base.DiskInfo]:
@@ -701,7 +734,7 @@ class FirecrackerRuntime:
             os.close(into)
         fsize = max(disk_bytes, spec.mem_mib * 2**20)
         vmm_args = () if spec.restore else ("--config-file", "vm.json")
-        _name(f"hostbox-{vm.uid}")
+        _name(f"hostbox-{vm.uid}", self.netns_record)
         if vm.net is not None:
             base.step("network")
             self._join(vm)
@@ -740,7 +773,7 @@ class FirecrackerRuntime:
                 link = net.out_link(self.install_id)
                 if (net.HOST_LINKS / link).exists():
                     raise base.RuntimeUnavailable(f"{link} is another install's link")
-                _name(net.proxy_netns(self.install_id))
+                _name(net.proxy_netns(self.install_id), self.netns_record)
                 for step in net.made_proxy(
                     self.install_id, net.route_out(net.host_addresses())
                 ):
@@ -997,7 +1030,7 @@ class FirecrackerRuntime:
             "`hostbox start %s` boots it from its disk without what its memory held",
             path, why, machine, machine,
         )  # fmt: skip
-        raise base.ImageMissing(machine)
+        raise base.ImageMissing(machine, f"{path.name}: {why}")
 
     def _kept(self, machine: str, proxied: bool) -> tuple[int | None, dict, Path]:
         """The network and placeholders the guest's memory holds, from a record the
@@ -1070,7 +1103,7 @@ class FirecrackerRuntime:
             vm = _Vm(
                 spec.instance_id, machine, uid, spec.run, env,
                 datetime.now(UTC).isoformat(), phase, spec.mem_mib, index, hosts,
-                chosen,
+                chosen, root=self._root(spec.template_id, spec.template_digest).name,
             )  # fmt: skip
             try:
                 return self._save(vm)
@@ -1100,8 +1133,11 @@ class FirecrackerRuntime:
                 if time.monotonic() > deadline or not self._alive(vm):
                     raise base.RuntimeUnavailable(str(error)) from error
                 await asyncio.sleep(0.002)
-        if reply.status_code >= 300:
+        if 400 <= reply.status_code < 500:
             raise _Refused(f"{path}: {reply.text[:300]}")
+        if reply.status_code >= 300:
+            said = f"{path}: {reply.status_code} {reply.text[:300]}"
+            raise base.RuntimeUnavailable(said)
 
     def _drop_image(self, machine_id: str) -> None:
         doomed = self.images / f".{machine_id}"
@@ -1143,6 +1179,7 @@ class FirecrackerRuntime:
         raise base.RuntimeUnavailable("the guest agent is not listening")
 
     async def _wait_ready(self, vm: _Vm, restored: bool = False) -> _Vm:
+        vm = await asyncio.to_thread(self._rooted, vm)
         deadline = time.monotonic() + BOOT_SECONDS
         while self._alive(vm):
             base.step("boot" if vm.phase == "booting" else "wake")
@@ -1166,12 +1203,42 @@ class FirecrackerRuntime:
             return vm
         if restored:
             await self._reseed(vm)
-        lacks = self.old_agents.get(vm.instance_id, ())
+        lacks = await asyncio.to_thread(self._lacks, vm)
         return await self._saved(replace(vm, phase="ready", lacks=lacks))
 
-    def _lacks(self, vm: _Vm, frame: str) -> None:
-        had = self.old_agents.get(vm.instance_id, ())
-        self.old_agents[vm.instance_id] = tuple(sorted({*had, frame}))
+    def _rooted(self, vm: _Vm) -> _Vm:
+        """A record from before `root` names none: the jail's link to the root file
+        the instance booted names it, and the record is written with it."""
+        if vm.root:
+            return vm
+        with suppress(OSError):
+            held = (self._jail(vm) / "rootfs").stat()
+            for path, found in _sized(self.templates, "*.ext4"):
+                if (found.st_dev, found.st_ino) == (held.st_dev, held.st_ino):
+                    return self._save(replace(vm, root=path.name))
+        return vm
+
+    def _found(self, vm: _Vm) -> set[str]:
+        """What an instance on the machine's root learned its agent lacks."""
+        with suppress(OSError, ValueError, TypeError, AttributeError):
+            found = json.loads((self.agents / f"{vm.machine_id}.json").read_bytes())
+            if found.get("root") == vm.root:
+                return {f for f in found.get("lacks") if f in ("clock", "reseed")}
+        return set()
+
+    def _lacks(self, vm: _Vm, *frames: str) -> tuple[str, ...]:
+        """Each frame learned lacking is kept for the machine's root, since a boot
+        sends no reseed to find out again; an instance on another root lacking none
+        ends that."""
+        lacks = {*self.old_agents.get(vm.instance_id, ()), *frames, *self._found(vm)}
+        record = self.agents / f"{vm.machine_id}.json"
+        if not lacks:
+            record.unlink(missing_ok=True)
+            return ()
+        known = {"root": vm.root, "lacks": sorted(lacks)}
+        durable.write(record, json.dumps(known).encode())
+        self.old_agents[vm.instance_id] = tuple(sorted(lacks))
+        return self.old_agents[vm.instance_id]
 
     async def _reseed(self, vm: _Vm) -> None:
         """A restored guest is not ready until its kernel has fresh random bytes."""
@@ -1183,7 +1250,7 @@ class FirecrackerRuntime:
                 finally:
                     connection[1].close()
             except wire.NoReseed:
-                self._lacks(vm, "reseed")
+                await asyncio.to_thread(self._lacks, vm, "reseed")
                 return logging.warning("%s: %s", vm.instance_id, OLD_SEED)
             except base.RuntimeUnavailable as error:
                 why = error
@@ -1200,7 +1267,7 @@ class FirecrackerRuntime:
             finally:
                 connection[1].close()
         except wire.NoClock:
-            self._lacks(vm, "clock")
+            await asyncio.to_thread(self._lacks, vm, "clock")
             logging.warning("%s: %s", vm.instance_id, OLD_AGENT)
             return None
         except base.RuntimeUnavailable as error:

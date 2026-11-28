@@ -7,10 +7,9 @@ from functools import cache
 from math import inf
 from string import Formatter
 from time import monotonic
-from urllib.parse import quote
 
 from hostbox.client import jobs
-from hostbox.client.client import UP, Client, HostboxError, made_here
+from hostbox.client.client import UP, Client, HostboxError, made_here, quoted
 from hostbox.client.wake import woken
 
 TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict, "array": list}
@@ -155,10 +154,11 @@ def delete_snapshot(client: Client, arguments: dict) -> dict:
 
 def waking(call: Callable[[Client, dict], dict]):
     def answer(client: Client, arguments: dict) -> dict:
-        seconds = arguments.get("wait_seconds", DEFAULT_WAIT_SECONDS)
-        return woken(client, arguments["machine"], lambda left: call(
+        seconds, said = arguments.get("wait_seconds", DEFAULT_WAIT_SECONDS), []
+        result = woken(client, arguments["machine"], lambda left: call(
             client, arguments | {"wait_seconds": left}
-        ), seconds)  # fmt: skip
+        ), seconds, said.append)  # fmt: skip
+        return result | {"next": said[0]} if said else result
 
     return answer
 
@@ -320,7 +320,7 @@ def list_operations(client: Client, arguments: dict) -> dict:
 
 
 def get_operation(client: Client, arguments: dict) -> dict:
-    path = f"/v1/operations/{quote(arguments['operation'], safe='')}"
+    path = f"/v1/operations/{quoted(arguments['operation'])}"
     wait = f"{arguments.get('wait_seconds', 0)}s"
     return client.request("GET", path, params={"wait": wait})
 

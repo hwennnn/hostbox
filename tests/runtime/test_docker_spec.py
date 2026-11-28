@@ -113,6 +113,7 @@ def test_create_body_has_every_isolation_setting():
                 "Config": {"max-size": "1m", "max-file": "1", "compress": "false"},
             },
         },
+        "Healthcheck": {"Test": ["NONE"]},
     }
 
 
@@ -339,7 +340,7 @@ def test_destroy_passes_the_grace_period():
         ("POST", "/containers/c/exec"),
         ("POST", "/containers/c/exec"),
         ("POST", "/containers/c/stop?t=5"),
-        ("DELETE", "/containers/c?force=1"),
+        ("DELETE", "/containers/c?v=1&force=1"),
         ("GET", "/containers/c/json"),
     ]
 

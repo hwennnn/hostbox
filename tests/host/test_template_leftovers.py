@@ -163,6 +163,30 @@ def test_a_rollback_removes_the_step_images_and_names_the_versions_built_since(
     assert json.loads((data / "images.json").read_text())["images"] == [NEW]
 
 
+def test_a_built_templates_latest_stays_on_its_build_through_a_rollback_and_back(
+    machine, release, tmp_path
+):
+    """No release carries dev, so neither the rollback nor the upgrade after it moves
+    its `latest`: the older release creates on the newer build, and a purge puts the
+    tag back on the dev the older release built."""
+    engine, box = engine_box(machine, [OLD, NEW], {f"{DEV}:latest": OLD})
+    host.install(box, release, FACTS)
+    engine.archive = "bbbbbbbbbbbb"
+    newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
+    host.upgrade(box, newer, FACTS)
+    data = machine.root / "var/lib/hostbox"
+    builds.made(data, NEW)
+    built = [f"{DEV}:latest", f"{DEV}:{NEW[7:19]}"]
+    builds.note(data, built, NEW, lambda tag: engine.tags.get(tag, ""))
+    engine.tags |= dict.fromkeys(built, NEW)
+    host.rollback(box)
+    assert engine.tags[f"{DEV}:latest"] == NEW
+    host.upgrade(box, newer, FACTS)
+    assert engine.tags[f"{DEV}:latest"] == NEW
+    purge(box)
+    assert engine.tags[f"{DEV}:latest"] == OLD
+
+
 def test_an_engine_that_stops_answering_hides_no_image_and_offers_no_removal():
     from hostbox.host import builds
     from hostbox.host.box import Failed

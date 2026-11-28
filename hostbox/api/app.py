@@ -112,7 +112,8 @@ def create_app(
         )  # fmt: skip
         if hasattr(runtime, "hold_volumes"):  # Docker's alone
             holds = runtime.hold_templates, runtime.hold_volumes
-            tasks += (*(keep_held(hold) for hold in holds), runtime.keep_policy())
+            tasks += tuple(keep_held(hold, runtime.until_pruned) for hold in holds)
+            tasks += (runtime.keep_policy(), runtime.watch_prunes())
         if app.state.firewall:
             tasks += (app.state.firewall.run(),)
         ticking = [asyncio.create_task(task) for task in tasks]

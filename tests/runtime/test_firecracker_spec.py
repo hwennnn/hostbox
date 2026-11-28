@@ -29,7 +29,8 @@ LIMITER = {
 }
 
 
-def test_vm_config_has_every_isolation_setting():
+def test_vm_config_has_every_isolation_setting(monkeypatch):
+    monkeypatch.setattr(fc.huge_pages, "THP", Path(__file__))
     assert vm_config(SPEC, "panic=1 8250.nr_uarts=0") == {
         "boot-source": {
             "kernel_image_path": "vmlinux",
@@ -52,7 +53,9 @@ def test_vm_config_has_every_isolation_setting():
                 "rate_limiter": LIMITER,
             },
         ],
-        "machine-config": {"vcpu_count": 2, "mem_size_mib": 256},
+        "machine-config": {
+            "vcpu_count": 2, "mem_size_mib": 256, "huge_pages": "Transparent",
+        },
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
     }
 

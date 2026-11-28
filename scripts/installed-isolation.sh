@@ -15,9 +15,9 @@
 #     within a minute, and on a failure too.
 #   proxy-restart [BOUND]: on Docker, the engine restarts the proxy three times under an
 #     allowlist machine, which asks an allowed and a refused host from outside hostbox
-#     throughout. Each time an answer from the allowed host completes within BOUND
+#     throughout. Each time the allowed host answers a HEAD request within BOUND
 #     seconds of the proxy's start, 3 by default, and the refused host is never tunnelled
-#     to or answered.
+#     to or answered. A failed step keeps the probe's answers in a file it names.
 #   purge: removes hostbox with --purge, and checks that nothing is left.
 set -eu
 runtime=${HOSTBOX_ISOLATION_RUNTIME:-firecracker}
@@ -189,8 +189,13 @@ proxy-restart)
     bound=${2:-3} name=proxy-$$ probes=$(mktemp -d)
     made=$name
     gone() {
+        local ended=$?
         [ ! -e "$probes/pid" ] || kill "$(cat "$probes/pid")" 2>/dev/null || true
-        rm -rf "$probes"
+        if [ "$ended" = 0 ]; then
+            rm -rf "$probes"
+        else
+            echo "installed-isolation: the probe's answers are kept in $probes/said" >&2
+        fi
         [ -z "$made" ] || sudo hostbox rm --yes "$made" >/dev/null 2>&1 ||
             echo "installed-isolation: $made may be left: sudo hostbox rm --yes $made" >&2
     }
@@ -201,9 +206,12 @@ proxy-restart)
     proxy=$(sudo docker ps -q --filter name=hostbox-egress-)
     [ -n "$guest" ] && [ "$(printf '%s\n' "$proxy" | grep -c .)" = 1 ] ||
         fail "not one guest ($guest) and one proxy ($proxy) run"
+    # The allowed ask is a HEAD, so its end is the host's answer and not the 49 MB of
+    # pypi.org/simple/. Each line is the end, both answers, and the allowed ask's start.
     # shellcheck disable=SC2016
-    asks='ask() { curl -s --max-time 5 -o /dev/null -w "%{http_code}/%{http_connect}" "https://$1/"; }
-while :; do a=$(ask pypi.org/simple); t=$(date +%s.%N); echo "$t $a $(ask example.com)"; done'
+    asks='ask() { curl -s --max-time 5 -o /dev/null -w "%{http_code}/%{http_connect}" "$@"; }
+while :; do s=$(date +%s.%N); a=$(ask -I https://pypi.org/simple/); t=$(date +%s.%N)
+echo "$t $a $(ask https://example.com/) $s"; done'
     # shellcheck disable=SC2024
     sudo docker exec "$guest" sh -c "$asks" >"$probes/said" 2>&1 &
     echo $! >"$probes/pid"
@@ -224,7 +232,7 @@ while :; do a=$(ask pypi.org/simple); t=$(date +%s.%N); echo "$t $a $(ask exampl
         sleep 3
     done
     kill "$(cat "$probes/pid")" && rm "$probes/pid"
-    echo "asked: $(grep -c . "$probes/said") times; answers: $(cut -d' ' -f2- "$probes/said" |
+    echo "asked: $(grep -c . "$probes/said") times; answers: $(cut -d' ' -f2-3 "$probes/said" |
         sort | uniq -c | tr -s ' \n' ' ')"
     ! awk '$3 ~ /^200|\/200$/' "$probes/said" | grep . || fail "a refused host answered, above"
     [ -z "${status:-}" ] || fail "an allowed host stayed refused past $bound s"

@@ -650,3 +650,26 @@ def test_a_dedicated_host_sizes_from_its_whole_disk_and_keeps_the_rule(
     assert path.read_text() == before
     host.upgrade(box, release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb"), MAC_VM)
     assert tomllib.loads(path.read_text())["pool"] == config["pool"]
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["uninstall", "purge"])
+def test_no_holder_can_run_once_uninstall_is_done(box, machine, release, purge):
+    """While `hostboxd` runs, a pass between any two commands starts a stopped holder;
+    the engine's restart starts one with `unless-stopped` no `docker stop` stopped."""
+    done = host.install(box, release, FACTS)
+    holder = f"hostbox-hold-{done.install_id}-base-{'a' * 12}"
+    machine.containers.add(holder)
+    machine.owners[holder] = done.install_id
+    held = {"now": "running"}  # with `unless-stopped`: armed until a `docker stop`
+
+    def run(argv):
+        if machine.running and held["now"] == "exited":
+            held["now"] = "running"  # a holder pass
+        if argv[:3] == ("docker", "ps", "-q") and held["now"] == "running":
+            return holder
+        if argv[:2] in (("docker", "stop"), ("docker", "rm")) and holder in argv:
+            held["now"] = "exited" if argv[1] == "stop" else "removed"
+        return machine(argv)
+
+    host.uninstall(replace(box, run=run), lambda: None, "host", purge, "host")
+    assert held["now"] == ("removed" if purge else "exited")

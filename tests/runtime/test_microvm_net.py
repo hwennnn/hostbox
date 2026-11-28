@@ -842,3 +842,36 @@ def test_two_starts_at_once_never_share_a_network(runtime, monkeypatch):
 
     one, two = asyncio.run(scenario())
     assert one != two
+
+
+def test_only_an_add_that_ended_well_records_the_netns_mount_as_hostboxs(
+    tmp_path, wires, monkeypatch
+):
+    proc, record = tmp_path / "proc", tmp_path / "netns-mount"
+    (proc / "1").mkdir(parents=True)
+    (proc / "sys/kernel/random").mkdir(parents=True)
+    (proc / "sys/kernel/random/boot_id").write_text("b1\n")
+    run = "26 25 0:23 / /run rw shared:5 - tmpfs tmpfs rw\n"
+    bound = "612 26 0:23 /netns /run/netns rw shared:350 - tmpfs tmpfs rw\n"
+    (info := proc / "1" / "mountinfo").write_text(run)
+    monkeypatch.setattr(net, "PROC", proc)
+    synced, seen, write = [], [], net.durable.write
+    noted = lambda path, data: synced.append(path) or write(path, data)  # noqa: E731
+    monkeypatch.setattr(net.durable, "write", noted)
+
+    def add(*argv):
+        seen.append(record.exists())
+        info.write_text(run + bound)
+        if argv[-1] == "hostbox-200007":
+            raise base.RuntimeUnavailable("ip: a partial add")
+
+    monkeypatch.setattr(fc, "_run", add)
+    fc._name("hostbox-200005", record)
+    assert seen == [False] and record.read_text() == "b1\n" and synced == [record]
+    record.unlink()
+    fc._name("hostbox-200006", record)
+    assert not record.exists()
+    info.write_text(run)
+    with pytest.raises(base.RuntimeUnavailable):
+        fc._name("hostbox-200007", record)
+    assert seen == [False, False, False] and not record.exists()  # not known to be ours

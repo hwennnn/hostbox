@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from hostbox.cli import service
 from hostbox.cli.parser import build
 from hostbox.daemon import host_from
 from hostbox.dirs import INSTALL
@@ -91,7 +90,7 @@ def test_exec_start_is_the_installed_entry_point_and_the_parser_takes_it(
     command, *rest = rendered_argv()
     scripts = tomllib.loads(PYPROJECT.read_text())["project"]["scripts"]
     assert scripts[Path(command).name] == "hostbox.cli.main:main"
-    assert build().parse_args(rest).run is service.up
+    assert build().parse_args(rest).run.where == "service.up"
 
 
 def test_hostboxd_binds_loopback(started):
