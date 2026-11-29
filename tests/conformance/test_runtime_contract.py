@@ -8,6 +8,7 @@ import pytest
 
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
+from hostbox.host.plan import Refused
 from hostbox.runtime import base, fake, firecracker
 from hostbox.runtime.fake import COUNTER, TRAP_TERM, Crashed, FakeHost, FakeRuntime
 
@@ -503,6 +504,160 @@ async def test_exec_honours_cwd_env_and_user(runtime):
     assert (await sh(runtime, "cat /tmp/note"))[1] == b"here\n"
 
 
+@pytest.fixture(
+    params=[
+        pytest.param("docker", marks=pytest.mark.docker),
+        pytest.param("firecracker", marks=pytest.mark.kvm),
+    ]
+)
+def from_image(request, tmp_path):
+    """Makes a template on the runtime under test from the lines of a Dockerfile after
+    `FROM hostbox-template-base`, and gives the runtime and an instance on it."""
+    run = request.getfixturevalue(f"{request.param}_runtimes")
+
+    def made(*lines):
+        dockerfile = tmp_path / "Dockerfile"
+        dockerfile.write_text("\n".join(["FROM hostbox-template-base", *lines, ""]))
+        runtime, (template_id, digest) = run(), run.template(dockerfile)
+        chosen = replace(spec(runtime), template_id=template_id, template_digest=digest)
+        return runtime, chosen
+
+    return made
+
+
+@contract
+async def test_a_templates_egress_hosts_are_its_images_label(from_image):
+    hosts = """'["a.example", "b.example"]'"""
+    runtime, chosen = from_image(f"LABEL hostbox.egress_hosts={hosts}")
+    found = {t.id: t for t in await runtime.list_templates()}
+    assert found[chosen.template_id].digest == chosen.template_digest
+    assert found[chosen.template_id].egress_hosts == ("a.example", "b.example")
+    assert found["base"].egress_hosts == ()
+
+
+@contract
+async def test_each_path_the_image_declares_is_a_bounded_tmpfs(from_image):
+    runtime, chosen = from_image("VOLUME /spill /var/cache/spill")
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(chosen)
+    for path in ("/spill", "/var/cache/spill"):
+        line = f"touch {path}/x && stat -c %a {path} && grep ' {path} ' /proc/mounts"
+        status, out, err = await sh(runtime, line)
+        assert status.exit_code == 0, err
+        mode, mounted = out.decode().splitlines()
+        assert mode == "1777"
+        assert mounted.startswith(f"tmpfs {path} tmpfs rw,nosuid,nodev,noexec,")
+        assert ",size=65536k,nr_inodes=4096" in mounted
+
+
+LINKED = (
+    "it declares VOLUME {0}, and {1} is a link to {2} in the image, which the guest "
+    "agent would not mount through, so this is not a template: declare the folder the "
+    "link names"
+)
+
+
+@pytest.mark.parametrize(("lines", "link"), [
+    (["VOLUME /spill /var/cache/spill"], None),
+    (["RUN ln -s data /spill", "VOLUME /spill"], ("/spill", "/spill", "data")),
+    (["RUN mkdir /a && ln -s /data /a/spill", "VOLUME /a/spill"],
+     ("/a/spill", "/a/spill", "/data")),
+    (["RUN ln -s /data /a", "VOLUME /a/spill"], ("/a/spill", "/a", "/data")),
+])  # fmt: skip
+@contract
+async def test_data_is_the_disk_on_any_template_a_build_takes(from_image, lines, link):
+    if link:
+        with pytest.raises(Refused) as said:
+            from_image(*lines)
+        assert str(said.value) == LINKED.format(*link)
+        return
+    runtime, chosen = from_image(*lines)
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(chosen)
+    await sh(runtime, "echo kept > /data/kept")
+    await runtime.destroy_instance("i-a")
+    await runtime.ensure_instance(replace(chosen, instance_id="i-b"))
+    line = "cat /data/kept; awk '$2 == \"/data\" {print $3}' /proc/mounts"
+    kept, *mounted = (await sh(runtime, line, "i-b"))[1].decode().splitlines()
+    assert kept == "kept" and "tmpfs" not in mounted, mounted
+
+
+@pytest.fixture
+def own_home(from_image):
+    """A template whose image names its own home and stop signal."""
+    return from_image("ENV HOME=/opt/x", "STOPSIGNAL SIGINT")
+
+
+@contract
+async def test_home_is_hostboxs_whatever_the_image_says(own_home):
+    runtime, chosen = own_home
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(chosen)
+    for user, home in (("agent", b"/data/home\n"), ("desktop", b"/data/desktop\n"),
+                       ("init", b"/\n")):  # fmt: skip
+        assert await printed(runtime, "HOME", user=user) == home
+        sent = {"HOME": "/sent"}
+        assert await printed(runtime, "HOME", user=user, env=sent) == b"/sent\n"
+
+
+@contract
+async def test_a_stop_is_sigterm_whatever_the_image_says(own_home):
+    runtime, chosen = own_home
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(chosen)
+    await arm_term_trap(runtime)
+    began = time.monotonic()
+    await runtime.destroy_instance("i-a", grace_seconds=10)
+    assert time.monotonic() - began < 5  # process 1 ends on SIGTERM, not at the kill
+    await runtime.ensure_instance(replace(chosen, instance_id="i-b"))
+    assert (await sh(runtime, "cat /data/term", "i-b"))[0].exit_code == 0
+
+
+@pytest.fixture
+def image_env(from_image):
+    """A template whose image sets an `ENV`."""
+    return from_image(
+        "RUN mkdir /opt/image /opt/locked && printf '#!/bin/sh\\necho tool\\n' > /tool"
+        " && install -m 755 /tool /opt/image && install -m 700 /tool /opt/locked",
+        'ENV FOO=bar BAZ="a b=c" PATH=/opt/locked:/opt/image:$PATH',
+    )
+
+
+async def printed(runtime, name, **fields):
+    status, out, _ = await sh(runtime, "", **({"argv": ["printenv", name]} | fields))
+    return out if status.exit_code == 0 else None
+
+
+@contract
+async def test_every_exec_gets_the_images_env_under_its_own(image_env):
+    runtime, chosen = image_env
+    await runtime.ensure_disk("m-a", 1, None)
+    await runtime.ensure_instance(chosen)
+
+    for user in ("agent", "desktop", "init"):
+        assert await printed(runtime, "FOO", user=user) == b"bar\n"
+        assert await printed(runtime, "BAZ", user=user) == b"a b=c\n"
+        assert (await printed(runtime, "PATH", user=user)).startswith(b"/opt/locked:")
+    assert await printed(runtime, "FOO", env={"FOO": "exec"}) == b"exec\n"
+    assert await printed(runtime, "NOT_SET") is None
+
+    async def ran(argv, **fields):
+        status, out, _ = await sh(runtime, "", argv=argv, **fields)
+        return status.exit_code, out
+
+    for argv in (["tool"], ["bash", "-lc", "tool"]):
+        for user in ("agent", "desktop", "init"):
+            assert await ran(argv, user=user) == (0, b"tool\n")
+        assert await ran(argv, env={"PATH": "/usr/bin:/bin"}) == (127, b"")
+        assert await ran(argv, env={"PATH": "/opt/locked:/usr/bin"}) == (126, b"")
+    shell = ["bash", "-lc", 'echo "$PATH"']
+    assert await ran(shell, env={"PATH": "/sent:/usr/bin"}) == (0, b"/sent:/usr/bin\n")
+    await sh(runtime, "cp /opt/image/tool /data/here")
+    for path in ("/usr/bin:.", ":/usr/bin"):
+        assert await ran(["here"], env={"PATH": path}) == (0, b"tool\n")
+    assert await ran(["./here"], cwd="/data") == (0, b"tool\n")
+
+
 @pytest.mark.parametrize(
     ("argv", "line", "exit_code", "stdout"),
     [
@@ -654,6 +809,23 @@ async def test_a_process_ends_with_a_kill_or_with_its_instance(runtime):
     runtime.lose_every_instance()
     assert (await lost.wait()).signal == 9
     assert await disk_ids(runtime) == ["m-a"]
+
+
+async def hidden_sizes(runtime):
+    return [len((await sh(runtime, f"cat {path}"))[1]) for path in fake.HIDDEN_FILES]
+
+
+@contract
+async def test_a_kill_ends_the_commands_group_whatever_their_environment(runtime):
+    await launch(runtime)
+    killed = await runtime.exec("i-a", guest(fake.HIDDEN))
+    for path in fake.HIDDEN_FILES:
+        await appears(runtime, path)
+    await killed.kill()
+    assert (await killed.wait()).signal == 9
+    ended = await hidden_sizes(runtime)
+    await asyncio.sleep(0.5)
+    assert await hidden_sizes(runtime) == ended
 
 
 @contract

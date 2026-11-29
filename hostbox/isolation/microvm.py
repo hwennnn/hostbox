@@ -37,10 +37,11 @@ from hostbox.isolation.attacks import (
 from hostbox.isolation.lab import DidNotRun, Lab, evidence_in, finished
 
 SLICE = Path("/sys/fs/cgroup/hostbox.slice")
+PROC = Path("/proc")
 LIMIT_FILES = ("cpu.max", "cpu.weight", "memory.max", "pids.max")
 VMM_PIDS, VMM_NOFILE = 64, 1024
 ENOENT, ENODEV = 2, 19
-CPU_HELD, CPU_HARMED = 1.03, 1.05
+CPU_HELD, MANAGER_SEEN = 1.03, 0.02
 OPS_PER_SECOND = 2000
 SHM_INODES = 65_536
 ROOM_MIB = 2 * ROOMY_MIB
@@ -258,15 +259,59 @@ def spin(lab: Lab, machine: str, seconds: int) -> dict:
     return lab.client.exec(machine, {"cmd": cmd, "timeoutSeconds": seconds + 60})
 
 
+def threads_ran(vmm: Vmm) -> tuple[float, float]:
+    """Seconds on a CPU so far of the VMM's vCPU threads, and of the rest of its
+    threads, its manager's. A thread that ended takes its seconds with it."""
+    ran = {"vcpu": 0, "manager": 0}
+    read = set()
+    try:
+        tasks = list((PROC / str(vmm.pid()) / "task").iterdir())
+    except OSError as why:
+        raise DidNotRun(f"cannot list the VMM's threads: {why}") from why
+    for task in tasks:
+        try:
+            name = (task / "comm").read_text().strip()
+            seconds = int((task / "schedstat").read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        kind = "vcpu" if name.startswith("fc_vcpu") else "manager"
+        ran[kind] += seconds
+        read.add(kind)
+    if len(read) < len(ran):
+        raise DidNotRun(f"read the schedstat of no VMM thread but {sorted(read)}")
+    return round(ran["vcpu"] / 1e9, 6), round(ran["manager"] / 1e9, 6)
+
+
 def cpu_alone(lab: Lab, attacker: str, hold: int) -> dict:
-    """A guest can only spin its vCPUs, but its output also works the VMM's thread."""
+    """A guest can only spin its vCPUs, so what cpu.max holds back beyond them is the
+    manager's threads, which the guest's output works."""
     vmm = Vmm(lab, attacker)
-    seconds, first = hold // 3, cpu_used(vmm)
+    seconds, first, threads = hold // 3, cpu_used(vmm), threads_ran(vmm)
     cmd = f"timeout {seconds} yes; true"
     ran = lab.client.exec(attacker, {"cmd": cmd, "timeoutSeconds": seconds + 60})
     if not finished(ran)["truncated"]:
         raise DidNotRun(f"the flood said too little: {len(ran['stdout'])} bytes")
-    return used_since(vmm, first)
+    used, took = used_since(vmm, first), monotonic() - first[1]
+    vcpus, manager = (b - a for a, b in zip(threads, threads_ran(vmm), strict=True))
+    return used | {
+        "vcpu_cpus": round(vcpus / took, 4), "manager_cpus": round(manager / took, 4)
+    }
+
+
+def cpu_unshown(found: dict) -> str | None:
+    if found["manager_cpus"] >= MANAGER_SEEN:
+        return None
+    return (
+        f"unshown: the VMM's manager threads used {found['manager_cpus']} CPUs, too "
+        "few to show what cpu.max holds them to"
+    )
+
+
+def cpu_harmed(found: dict) -> bool:
+    """With no cpu.max the manager's threads run on top of a whole vCPU, so the
+    microVM passes its one CPU by about what they used."""
+    beyond = found["cpus"] - 1
+    return found["throttled"] == 0 and beyond >= found["manager_cpus"] / 2
 
 
 def cpu_spin(lab: Lab, attacker: str, hold: int) -> dict:
@@ -481,7 +526,9 @@ MICROVM = ATTACKS | {
     ),
     "cpu_spin": replace(
         ATTACKS["cpu_spin"], strike=cpu_spin, held=cpu_held, before=cpu_alone,
-        harmed=lambda f: f["cpus"] > CPU_HARMED and f["throttled"] == 0,
+        harmed=cpu_harmed, unshown=cpu_unshown, unchecked="the spin was held to one "
+        "CPU and a fair share; harm without cpu.max is shown by the suite's control, "
+        "not here",
     ),
     "io_operations": replace(
         ATTACKS["io_flood"], title="Flood disk operations", strike=operations,

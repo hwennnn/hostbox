@@ -213,7 +213,7 @@ def test_template_build_needs_no_hostboxd(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("HOSTBOX_HOST", "nowhere")
     build_ = "hostbox.cli.template.build"
     monkeypatch.setenv("HOSTBOX_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(build_, lambda name, dockerfile, run: f"built {name}")
+    monkeypatch.setattr(build_, lambda name, dockerfile, run, base: f"built {name}")
     assert main(["template", "build", "base"]) == 0
     assert capsys.readouterr().out == "built base\n"
 

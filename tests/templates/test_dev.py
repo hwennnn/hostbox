@@ -9,13 +9,14 @@ ROOT = Path(__file__).parents[2] / "templates"
 
 def test_dev_is_built_on_base_with_persistent_toolchain_caches():
     source = (ROOT / "dev/Dockerfile").read_text()
-    assert "\nFROM hostbox-template-base\n" in source
+    assert source.startswith("ARG HOSTBOX_BASE=hostbox-template-base\n")
+    assert "\nFROM $HOSTBOX_BASE\n" in source
     profile = (ROOT / "dev/toolchains.sh").read_text()
     for name in ("CARGO_HOME", "GOPATH", "UV_CACHE_DIR", "npm_config_cache"):
         assert f"{name}=${{{name}:-/data/home/" in profile
     assert 'hostbox.min_mem_mib="1024"' in source
     assert "COPY toolchains.sh /etc/profile.d/" in source
-    assert "chmod -R go-w" in source.split("FROM hostbox-template-base")[0]
+    assert "chmod -R go-w" in source.split("FROM $HOSTBOX_BASE")[0]
 
 
 @pytest.mark.parametrize("file", sorted(ROOT.rglob("Dockerfile")))
@@ -28,7 +29,7 @@ def test_debian_packages_use_the_shared_signed_snapshot(file):
         assert len(re.findall(r"\d{8}T000000Z", snapshot)) == 1
         assert "trusted=yes" not in snapshot and "allow-unauthenticated" not in snapshot
     elif "apt-get" in source:
-        if "FROM hostbox-template-base\n" not in source:
+        if "FROM $HOSTBOX_BASE\n" not in source:
             assert "COPY base/snapshot.sh /etc/apt/" in source
             assert "RUN sh /etc/apt/snapshot.sh && apt-get update" in source
         assert "sources.list" not in source and "snapshot.debian.org" not in source

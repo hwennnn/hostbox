@@ -16,10 +16,29 @@ HERE = Path(__file__).parent
 PORT = 3128
 SUBNETS = ipaddress.ip_network("10.201.0.0/16")
 HOSTS = "hostbox.egress_hosts"
+HOSTS_MOST = 2**16  # of a template's hosts as JSON, what a Firecracker host reads
 HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 SECRETS = "hostbox.secrets"
 BRIDGE = "com.docker.network.bridge.name"
 DENY_DNS = ["ip", "route", "replace", "prohibit", "127.0.0.11/32", "table", "local"]
+
+
+def named(host: object) -> bool:
+    """A host as a create takes it: lower case, exact, no wildcard."""
+    return isinstance(host, str) and len(host) <= 253 and bool(HOSTNAME.fullmatch(host))
+
+
+def listed(said: str | bytes) -> tuple[str, ...] | None:
+    """A template's hosts from its label `hostbox.egress_hosts`, each once, as a create
+    keeps them, or None where that is not a JSON array of names, and the image is not
+    a template."""
+    try:
+        hosts = json.loads(said)
+    except ValueError:
+        return None
+    if not isinstance(hosts, list) or not all(named(x) for x in hosts):
+        return None
+    return tuple(dict.fromkeys(hosts))
 
 
 def files() -> list[Path]:

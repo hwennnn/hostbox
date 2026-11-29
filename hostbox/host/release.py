@@ -1,18 +1,23 @@
 import csv
 import hashlib
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import time
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from os.path import lexists
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryFile
 
 from hostbox import durable
 from hostbox.host import builds
-from hostbox.host.box import Box, Failed, read
+from hostbox.host.box import Box, Failed, environment, read
 from hostbox.host.own import (
     DATABASE,
     DONE_MARK,
@@ -259,7 +264,9 @@ def note_found(box: Box, template_id: str, version: str) -> None:
     write(box, FOUND, json.dumps(found))
 
 
-def add_template(box: Box, home: Path, release: Release, template_id: str) -> None:
+def add_template(
+    box: Box, home: Path, release: Release, template_id: str, named: str = ""
+) -> None:
     entry = release.templates.get(template_id)
     if entry is None:
         raise Refused(f"this release has no template {template_id}")
@@ -288,15 +295,64 @@ def add_template(box: Box, home: Path, release: Release, template_id: str) -> No
     note_engine(box)
     note_found(box, template_id, entry["version"])
     keep_tags(box, template_id)
-    box.run(("docker", "load", "-i", str(source)))
+    if named:
+        load_as(source, named)
+    else:
+        box.run(("docker", "load", "-i", str(source)))
     box.run(("docker", "tag", entry["version"], f"{repo}:{entry['version']}"))
     write(box, marker, f"{entry['sha256']}\n")
+
+
+def load_as(source: Path, name: str) -> None:
+    """The archive loaded as `name` alone, from a copy streamed to the engine, so the
+    tag it names, `latest`, never moves, however the load ends."""
+    argv = ["docker", "load"]
+    pipe, quiet = subprocess.PIPE, subprocess.DEVNULL
+    with TemporaryFile() as said:
+        with subprocess.Popen(argv, stdin=pipe, stdout=quiet, stderr=said,
+                              env=environment(argv)) as child:  # fmt: skip
+            with suppress(BrokenPipeError), child.stdin:
+                retag(source, child.stdin, name)
+        said.seek(0)
+        if child.returncode:
+            raise Failed(f"docker load failed: {said.read().decode().strip()}")
+
+
+def retag(saved: Path, output, name: str) -> None:
+    """The saved image named `name` in each file of the archive that names it, with
+    its members sorted and timeless, so one image is one tar, byte for byte."""
+    with tarfile.open(saved) as source, tarfile.open(fileobj=output, mode="w|") as made:
+        for member in sorted(source.getmembers(), key=lambda m: m.name):
+            data = source.extractfile(member) if member.isfile() else None
+            if data and member.name in ("manifest.json", "repositories", "index.json"):
+                found = renamed(member.name, json.load(data), name)
+                text = json.dumps(found, separators=(",", ":")).encode()
+                member.size, data = len(text), io.BytesIO(text)
+            member.mtime = member.uid = member.gid = 0
+            member.uname = member.gname = ""
+            made.addfile(member, data)
+
+
+def renamed(file: str, found, name: str):
+    """The classic store loads by `manifest.json`, containerd's by `index.json`."""
+    repo, tag = name.rsplit(":", 1)
+    if file == "manifest.json":
+        return [entry | {"RepoTags": [name]} for entry in found]
+    if file == "repositories":
+        [layer] = [layer for tags in found.values() for layer in tags.values()]
+        return {repo: {tag: layer}}
+    names = {"io.containerd.image.name": f"docker.io/library/{name}"}
+    names["org.opencontainers.image.ref.name"] = tag
+    for entry in found.get("manifests", []):
+        said = entry.get("annotations", {})
+        said |= {key: value for key, value in names.items() if key in said}
+    return found
 
 
 def add_vm(box: Box, home: Path, release: Release) -> None:
     """Firecracker and the jailer beside hostbox, and the kernel and the base rootfs
     where the runtime looks for them."""
-    kernel, rootfs = vm_places(release)
+    kernel, rootfs = vm_places(box, release)
     for place in (kernel, rootfs):
         claim(box, place)
     for name, target, mode in (
@@ -321,9 +377,22 @@ def add_vm(box: Box, home: Path, release: Release) -> None:
     make_newest(box, release)
 
 
-def vm_places(release: Release) -> tuple[str, str]:
-    kernel = f"{TEMPLATES}/{PurePosixPath(release.vm['kernel']['file']).name}"
-    return kernel, f"{TEMPLATES}/base-{release.vm['rootfs']['sha256']}.ext4"
+def vm_places(box: Box, release: Release) -> tuple[str, str]:
+    rootfs = f"{TEMPLATES}/base-{release.vm['rootfs']['sha256']}.ext4"
+    return kernel_place(box, release), rootfs
+
+
+def kernel_place(box: Box, release: Release) -> str:
+    """Where the manifest names it, or, where another build of that kernel version holds
+    the name, as the release before may, beside it by its digest's first 12 characters,
+    so that a rollback still boots its own."""
+    entry = release.vm["kernel"]
+    named = f"{TEMPLATES}/{PurePosixPath(entry['file']).name}"
+    places = (named, f"{named}-{entry['sha256'][:12]}")
+    for place in places:
+        if (path := box.at(place)).is_file() and sha256(path) == entry["sha256"]:
+            return place
+    return places[box.at(named).exists()]
 
 
 def make_newest(box: Box, release: Release) -> None:
@@ -331,7 +400,7 @@ def make_newest(box: Box, release: Release) -> None:
     mtime, so the release that runs has its own, after a rollback or an upgrade again
     to a release whose files the host still holds. A rerun finds them so, and changes
     nothing."""
-    for place in vm_places(release) if release.vm else ():
+    for place in vm_places(box, release) if release.vm else ():
         if not (path := box.at(place)).is_file():
             continue
         kind, mtime = path.name.split("-")[0], path.stat().st_mtime_ns
@@ -352,6 +421,11 @@ def add_rootfs(box: Box, template_id: str, made: Path) -> str:
     claim(box, place)
     made.chmod(0o644)
     durable.sync(made)
+    if (hosts := made.with_suffix(".hosts")).is_file():  # first, so a root has them
+        claim(box, beside := f"{TEMPLATES}/{template_id}-{digest}.hosts")
+        hosts.chmod(0o644)
+        durable.sync(hosts)
+        hosts.replace(box.at(beside))
     made.replace(box.at(place))
     durable.sync(box.at(TEMPLATES))
     return digest

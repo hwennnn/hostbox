@@ -30,6 +30,8 @@ def runs_there(reference: str, local: dict[str, set[str]]) -> bool:
 
 
 def firecracker_pairs(cell: str, owed: list[str]) -> list[list[str]]:
+    cell, _, docker_only = cell.partition("On Docker also")
+    owed = owed[: len(owed) - len(NAME.findall(docker_only))]
     tail = cell.partition("On Firecracker")[2]
     named = len(NAME.findall(tail))
     tests = owed[-named:] if named and not tail.startswith(" also") else owed
@@ -121,6 +123,19 @@ def test_d_harms(lab): ...
 @pytest.mark.parametrize('network', ['none'])
 def test_c_is_contained(lab, network): ...
 """
+
+
+def test_a_pair_on_docker_alone_owes_nothing_on_firecracker():
+    tests = TESTS + "".join(
+        f"@pytest.mark.runs_on('docker')\ndef test_e_{n}(lab): ...\n"
+        for n in ("is_contained", "harms")
+    )
+    row = "| 4 | a | b | Structural | `test_d_is_contained`, `test_d_harms`{}"
+    pair = " `test_e_is_contained`, `test_e_harms` |\n"
+    assert problems(SPEC_ROWS + row.format(". On Docker also") + pair, tests) == []
+    assert problems(SPEC_ROWS + row.format(",") + pair, tests) == [
+        "attack 4 has no contained test on Firecracker"
+    ]
 
 
 def test_a_full_table_passes():

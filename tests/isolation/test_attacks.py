@@ -1,7 +1,7 @@
 import pytest
 import weaken
 
-from hostbox.isolation.attacks import ATTACKS, host_root
+from hostbox.isolation.attacks import ATTACKS, BUILT, host_root
 from hostbox.isolation.microvm import MICROVM
 
 NO_POOL = (
@@ -16,7 +16,8 @@ NO_HOST_ROOT = "reads the proxy's processes, which needs root on the Linux host"
 
 
 def attacks_on(lab):
-    return MICROVM if lab.client.host()["runtime"]["kind"] == "firecracker" else ATTACKS
+    vm = lab.client.host()["runtime"]["kind"] == "firecracker"
+    return MICROVM if vm else ATTACKS | BUILT
 
 
 def on_network(lab, network, firewall=False):
@@ -80,6 +81,15 @@ def io_control(controls):
     return lambda: controls("io", lambda lab: judged(lab, "io_flood"))
 
 
+def cpu_control(lab, controls):
+    """A microVM's control can be unshown, and then its contained row proves nothing
+    either: one vCPU never passes one CPU, and only the manager's threads show the
+    limit."""
+    if lab.client.host()["runtime"]["kind"] != "firecracker":
+        return None
+    return lambda: controls("cpu", lambda lab: judged(lab, "cpu_spin"))
+
+
 def test_fork_bomb_is_contained(lab):
     contained(lab, "fork_bomb")
 
@@ -116,6 +126,18 @@ def test_disk_fill_harms_without_disk_limit(weakened):
     harms(weakened("disk"), "disk_fill")
 
 
+@pytest.mark.runs_on("docker")
+def test_declared_volume_fill_is_contained(spill, lab):
+    contained(spill(lab), "declared_fill")
+
+
+@pytest.mark.runs_on("docker")
+def test_declared_volume_fill_reaches_the_engine_disk_without_its_cover(
+    spill, weakened
+):
+    harms(spill(weakened("declared")), "declared_fill")
+
+
 @pytest.mark.parametrize("where", ["tmp", "shm", "data"])
 def test_inode_exhaustion_is_contained(lab, where):
     contained(lab, f"inodes_{where}")
@@ -136,12 +158,12 @@ def test_init_output_flood_grows_host_disk_with_default_log(weakened):
     harms(weakened("log"), "init_output")
 
 
-def test_cpu_spin_is_contained(lab):
-    contained(lab, "cpu_spin")
+def test_cpu_spin_is_contained(lab, controls):
+    contained(lab, "cpu_spin", cpu_control(lab, controls))
 
 
-def test_cpu_spin_harms_without_cpu_limit(weakened):
-    harms(weakened("cpu"), "cpu_spin")
+def test_cpu_spin_harms_without_cpu_limit(controls):
+    shown(*controls("cpu", lambda lab: judged(lab, "cpu_spin")))
 
 
 def test_io_flood_is_contained(lab, controls):

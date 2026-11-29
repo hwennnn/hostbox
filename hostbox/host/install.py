@@ -96,6 +96,7 @@ from hostbox.host.release import (
     found_before,
     keep_tags,
     kept_before,
+    kernel_place,
     labelled_before,
     make_newest,
     numbers,
@@ -845,7 +846,7 @@ def prune_vm_files(
 ) -> list[tuple[str, int]]:
     """A machine and a snapshot name the rootfs `<id>-<sha256>.ext4` as the runtime
     lists it, by its digest's first 12 characters. A kernel only a release names."""
-    kernels = {PurePosixPath(r.vm["kernel"]["file"]).name for r in releases if r.vm}
+    kernels = {PurePosixPath(kernel_place(box, r)).name for r in releases if r.vm}
     keep |= {("base", r.vm["rootfs"]["sha256"][:12]) for r in releases if r.vm}
     removed = []
     for path in sorted(box.at(TEMPLATES).glob("[!.]*")):
@@ -1396,13 +1397,13 @@ def resize(box: Box, facts: HostFacts, confirmed: Callable[[Pool, Pool], bool]) 
     return True
 
 
-def add_named_template(box: Box, template_id: str) -> None:
+def add_named_template(box: Box, template_id: str, named: str = "") -> None:
     check_host(box)
     version = installed_version(box)
     if version is None:
         raise Refused("hostbox is not installed here; run the installer first")
     home = box.at(OPT) / version
-    add_template(box, home, Release.at(home / "release"), template_id)
+    add_template(box, home, Release.at(home / "release"), template_id, named)
 
 
 def connect_lines(

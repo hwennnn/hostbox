@@ -26,6 +26,7 @@ class SeeingDocker(FakeDocker):
 
     def __init__(self, contents):
         super().__init__(contents)
+        self.resolved: list[list[str]] = []  # each build's parents
         self.tags |= {"hostbox-template-base:aaaaaaaaaaaa": PINNED}
         self.tags["hostbox-template-base:latest"] = MOVED
 
@@ -34,7 +35,17 @@ class SeeingDocker(FakeDocker):
             context = Path(argv[-1])
             self.seen = sorted(p.name for p in context.rglob("*") if p.is_file())
             file = Path(argv[argv.index("-f") + 1]).read_text()
-            self.parents = re.findall(r"^FROM (\S+)", file, re.M)
+            given = dict(re.findall(r"^ARG (\w+)=(\S+)", file, re.M))
+            for i, word in enumerate(argv[:-1]):  # as the engine resolves a FROM
+                if word == "--build-arg":
+                    given.update([argv[i + 1].split("=", 1)])
+            named = re.findall(r"^FROM \$\{?(\w+)\}?|^FROM (\S+)", file, re.M)
+            self.parents = [given[arg] if arg else ref for arg, ref in named]
+            self.resolved.append(self.parents)
+            if "hostbox-template-base" in self.parents:
+                if "hostbox-template-base:latest" not in self.tags:
+                    said = "pull access denied for hostbox-template-base"
+                    raise subprocess.CalledProcessError(1, ("docker", *argv), "", said)
         known = {*self.tags, *self.tags.values()}  # by a tag, or by id
         if argv[:2] == ("image", "inspect") and argv[-1] not in known:
             raise subprocess.CalledProcessError(1, argv, "", "No such image")
@@ -155,7 +166,46 @@ def test_a_manifest_that_names_no_base_builds_nothing(release, base, capsys):
     assert not [call for call in docker.calls if call[0] == "build"]
 
 
-def test_a_parent_named_with_a_platform_is_pinned_too():
-    line = "FROM --platform=linux/arm64 hostbox-template-base AS x\nFROM a\n"
-    pinned = template.BARE.sub(r"\g<1>hostbox-template-base:aaaaaaaaaaaa", line)
-    assert pinned.startswith("FROM --platform=linux/arm64 hostbox-template-base:aaa")
+OWNERS = {
+    "named": "ARG HOSTBOX_BASE=hostbox-template-base\nFROM $HOSTBOX_BASE\n",
+    "bare": "FROM hostbox-template-base\r\nCOPY note /etc/note\n",
+}
+RELEASES = "HOSTBOX_BASE=hostbox-template-base:aaaaaaaaaaaa"
+
+
+def owners(tmp_path, form):
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "Dockerfile").write_bytes(OWNERS[form].encode())
+    (mine / "note").write_text("from the owner")
+    return mine / "Dockerfile"
+
+
+def building(docker):
+    """The owner's file, its folder, and the build argument the build gave."""
+    argv = next(call for call in docker.calls if call[0] == "build")
+    arg = argv[argv.index("--build-arg") + 1] if "--build-arg" in argv else None
+    return Path(argv[argv.index("-f") + 1]), Path(argv[-1]), arg
+
+
+@pytest.mark.parametrize(("form", "parent"), [
+    ("named", "hostbox-template-base:aaaaaaaaaaaa"), ("bare", "hostbox-template-base"),
+])  # fmt: skip
+def test_a_docker_install_builds_the_owners_file_as_it_is(release, tmp_path, form,
+                                                         parent):  # fmt: skip
+    """This release's base reaches the file only through the argument it may name."""
+    _, docker = release
+    file = owners(tmp_path, form)
+    assert main(["template", "build", "mine", "--dockerfile", str(file)]) == 0
+    assert building(docker) == (file.resolve(), file.parent.resolve(), RELEASES)
+    assert docker.parents == [parent]
+    assert file.read_bytes() == OWNERS[form].encode()
+
+
+def test_steps_on_the_base_the_argument_names_are_the_builds(tmp_path, monkeypatch):
+    monkeypatch.setattr(template, "image_id", lambda ref: f"sha256:{ref}")
+    file = tmp_path / "Dockerfile"
+    file.write_text(OWNERS["named"] + "FROM ${HOSTBOX_BASE} AS b\nFROM b\n")
+    release = "hostbox-template-base:aaaaaaaaaaaa"
+    assert template.bases(file, release) == {f"sha256:{release}"}
+    assert template.bases(file) == {"sha256:hostbox-template-base"}

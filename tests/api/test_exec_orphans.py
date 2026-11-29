@@ -72,10 +72,11 @@ def test_an_orphan_stays_open_until_the_runtime_answers(tmp_path, monkeypatch):
     assert open_rows(given.store) == []
 
 
-def test_a_kill_that_timed_out_is_tried_again(tmp_path, monkeypatch):
+def test_a_kill_is_tried_again_until_it_says_nothing_is_left(tmp_path, monkeypatch):
     monkeypatch.setattr(orphans, "KILL_RETRY_SECONDS", 0.01)
     given = state(tmp_path)
-    ended = [ExitStatus(124, None, True, False), ExitStatus(0, None, False, False)]
+    ended = [ExitStatus(124, None, True, False), ExitStatus(1, None, False, False)]
+    ended += [ExitStatus(137, 9, False, False), ExitStatus(0, None, False, False)]
 
     class Guest:
         async def list_images(self):
@@ -85,6 +86,7 @@ def test_a_kill_that_timed_out_is_tried_again(tmp_path, monkeypatch):
             return [InstanceStatus("i-a", "m_gone", "ready", None, ROW.started_at)]
 
         async def exec(self, instance_id, spec):
+            assert spec.argv == orphans.kill_by_token("ex_1")
             return self
 
         async def wait(self):
@@ -94,6 +96,42 @@ def test_a_kill_that_timed_out_is_tried_again(tmp_path, monkeypatch):
     asyncio.run(sweep(given, [ROW]))
     assert ended == []
     assert open_rows(given.store) == []
+
+
+def test_an_orphan_closes_only_on_the_runtimes_word_with_its_exit_code(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(orphans, "KILL_RETRY_SECONDS", 0.01)
+    given = state(tmp_path)
+    said = [orphans.RuntimeUnavailable("still runs")] * 2 + [3]
+
+    class Guest:
+        async def list_images(self):
+            return []
+
+        async def list_instances(self):
+            return [InstanceStatus("i-a", "m_gone", "ready", None, ROW.started_at)]
+
+        async def end_orphan(self, instance_id, token):
+            assert (instance_id, token) == ("i-a", "ex_1")
+            answer = said.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    given.runtime = Guest()
+
+    async def scenario():
+        killing = asyncio.create_task(sweep(given, [ROW]))
+        async with asyncio.timeout(5):
+            while len(said) > 1 and not killing.done():
+                await asyncio.sleep(0.01)
+        assert [row.id for row in open_rows(given.store)] == ["ex_1"]
+        await asyncio.wait_for(killing, 5)
+
+    asyncio.run(scenario())
+    with given.store.transaction() as tx:
+        assert tx.execs("m_gone")[0].exit_code == 3
 
 
 def test_an_orphan_in_an_image_ends_when_the_image_goes(tmp_path, monkeypatch):

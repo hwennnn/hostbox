@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 FOLDER = ROOT / "templates" / "desktop"
 DOCKERFILE = (FOLDER / "Dockerfile").read_text()
+NAMED = "ARG HOSTBOX_BASE=hostbox-template-base\nFROM $HOSTBOX_BASE\n"
 SCRIPT = (FOLDER / "hostbox-desktop").read_text()
 SPEC = (ROOT / "docs/spec/desktop.md").read_text()
 
@@ -18,7 +19,7 @@ def xvnc_flags() -> list[str]:
 
 
 def test_the_desktop_is_base_with_its_users_and_files_and_starts_nothing():
-    assert DOCKERFILE.startswith("FROM hostbox-template-base\n")
+    assert DOCKERFILE.startswith(NAMED)
     assert "\nLABEL hostbox.desktop=true hostbox.min_mem_mib=2048\n" in DOCKERFILE
     assert "mv /etc/passwd /etc/group /etc/hostbox/" in DOCKERFILE
     assert "ln -s ../run/passwd /etc/passwd" in DOCKERFILE

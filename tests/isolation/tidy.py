@@ -32,3 +32,10 @@ def forget_template(name, tag, run=docker, seconds=60, tick=0.5):
         if monotonic() > ends:
             raise AssertionError(f"the engine kept what the suite made: {left}")
         sleep(tick)
+
+
+def forget_volumes(names, run=docker):
+    """Only the volumes the suite saw its own machine mount, by id, and no other."""
+    for name in names:
+        if run("volume", "ls", "-q", "--filter", f"name=^{name}$").split():
+            run("volume", "rm", name)

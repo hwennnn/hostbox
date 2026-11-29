@@ -12,6 +12,8 @@ from uuid import uuid4
 import pytest
 from test_runtime_contract import appears, contract, guest, sh, spec
 
+from hostbox.api import wire as api
+from hostbox.api.routes import egress_hosts
 from hostbox.engine.firewall import CHECK_SECONDS, Firewall
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime import microvm_net as net
@@ -205,6 +207,27 @@ async def test_a_guest_reaches_its_listed_hosts_through_a_proxy_in_its_namespace
     assert namespace not in tables.stdout
     rules = subprocess.run(["iptables", "-S"], capture_output=True, text=True)
     assert net.out_link(runtime.install_id) not in rules.stdout
+
+
+@contract
+async def test_an_allowlist_machine_reaches_its_templates_hosts_with_none_sent(
+    firecracker_runtimes, tmp_path
+):
+    dockerfile = tmp_path / "Dockerfile"
+    label = f"LABEL hostbox.egress_hosts='{json.dumps([LISTED])}'"
+    dockerfile.write_text(f"FROM hostbox-template-base\n{label}\n")
+    template_id, digest = firecracker_runtimes.template(dockerfile)
+    runtime = firecracker_runtimes()
+    [template] = [t for t in await runtime.list_templates() if t.digest == digest]
+    hosts = egress_hosts(template, api.Egress(mode="allowlist"))
+    assert hosts == (LISTED,)
+    runtime.allowed = lambda: {"m-a": list(hosts)}
+    await runtime.ensure_disk("m-a", 1, None)
+    chosen = replace(spec(runtime), template_id=template_id, template_digest=digest)
+    await runtime.ensure_instance(replace(chosen, network=base.ProxyOnly(hosts)))
+    found = await through(runtime, LISTED, OTHER)
+    assert found[LISTED].startswith(OPENED)
+    assert found[OTHER] == "HTTP/1.1 403 Forbidden"
 
 
 def flush(install_id):

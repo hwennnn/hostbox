@@ -30,6 +30,7 @@ from hostbox import durable
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 from hostbox.egress import authority
+from hostbox.egress import docker as egress
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base, huge_pages, uid_claims
 from hostbox.runtime import microvm_net as net
@@ -48,7 +49,6 @@ OLD_SEED = "the guest agent predates the reseed frame: it keeps its image's rand
 CPU_PERIOD_USEC, CPU_WEIGHT, VMM_NOFILE = 100_000, 100, 1024
 VOLUME_NAME = 1024 + 120  # s_volume_name, 16 bytes, in the ext4 superblock
 DRIVE_BYTES_PER_SECOND, DRIVE_OPS_PER_SECOND = 50 * 2**20, 2000
-HOMES = {"agent": "/data/home", "desktop": "/data/desktop", "init": "/"}
 PHASES: dict[str, Literal["starting", "ready", "exited"]] = {
     "booting": "starting",
     "loading": "starting",
@@ -207,6 +207,23 @@ def _labels(path: Path) -> tuple[bool, int, int] | None:
     if int(mem) >= MIN_MEM_MIB and int(vcpus) >= 1:
         return desktop, int(mem), int(vcpus)
     return None
+
+
+def _hosts(root: Path) -> tuple[str, ...] | None:
+    """The hosts of the image's label, which the build writes beside the root, so the
+    host reads them without mounting it. A root with no such file has none, as one
+    built before the file was; a file that is not such a list is not a template."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        descriptor = os.open(root.with_suffix(".hosts"), flags)
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as file:
+        regular = S_ISREG(os.fstat(descriptor).st_mode)
+        said = file.read(egress.HOSTS_MOST + 1) if regular else b""
+    return egress.listed(said) if regular and len(said) <= egress.HOSTS_MOST else None
 
 
 def _open_file(name: str, folder: int, refusal: Exception, single: bool) -> int:
@@ -565,11 +582,12 @@ class FirecrackerRuntime:
         for path, stat in files:
             id, hexdigest = path.stem.rsplit("-", 1)
             with suppress(FileNotFoundError):
-                if labels := _labels(path):
+                labels, hosts = _labels(path), _hosts(path)
+                if labels and hosts is not None:
                     found.append(Template(
                         id=id, version=hexdigest[:12], digest=f"sha256:{hexdigest}",
                         desktop=labels[0], min_mem_mib=labels[1], vcpus=labels[2],
-                        bytes=stat.st_blocks * 512,
+                        egress_hosts=hosts, bytes=stat.st_blocks * 512,
                     ))  # fmt: skip
         return found
 
@@ -580,6 +598,7 @@ class FirecrackerRuntime:
         with suppress(FileNotFoundError):
             found = (path := self._root(template_id, digest)).stat()
             path.unlink()
+            path.with_suffix(".hosts").unlink(missing_ok=True)
             await asyncio.to_thread(durable.sync, self.templates)
             return found.st_blocks * 512 if found.st_nlink == 1 else 0
         return 0
@@ -1500,7 +1519,8 @@ class FirecrackerRuntime:
     async def _exec(self, vm: _Vm, spec: base.ExecSpec) -> _Exec:
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
         machine = vm.env if spec.user == "agent" else {}
-        env = {"HOME": HOMES[spec.user]} | machine | spec.env | {base.EXEC_TOKEN: token}
+        env = {"HOME": base.HOMES[spec.user]} | machine | spec.env
+        env |= {base.EXEC_TOKEN: token}
         with base.unsent():
             reader, writer = await self._connect(vm)
         request = {

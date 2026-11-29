@@ -77,6 +77,8 @@ class Engine:
             return 200, {"StatusCode": 0}
         if path.startswith("/exec/"):
             return 200, {"ExitCode": 0}
+        if path.startswith("/images/sha256%3A"):  # the guest's, declaring no volume
+            return 200, {"Config": {"Volumes": None}}
         return 200, {}
 
     def helpers(self):

@@ -11,7 +11,8 @@ from uuid import uuid4
 import pytest
 import weaken
 from cli_rig import Rig
-from tidy import docker, forget_template
+from tally import *  # noqa: F403 - the suite's last line
+from tidy import docker, forget_template, forget_volumes
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
@@ -191,6 +192,35 @@ def docker_template():
     image("base", tag, f"hostbox.template={name}")
     yield name, None
     forget_template(name, tag)
+
+
+@pytest.fixture(scope="session")
+def declared_template(docker_template, tmp_path_factory):
+    """The suite's template, with a volume its image declares."""
+    name = f"{docker_template[0]}-spill"
+    file = tmp_path_factory.mktemp("spill") / "Dockerfile"
+    file.write_text(
+        f"FROM hostbox-template-{docker_template[0]}\n"
+        "RUN install -d -m 1777 /spill\nVOLUME /spill\n"
+    )
+    image("base", f"hostbox-template-{name}", f"hostbox.template={name}", file)
+    yield name
+    forget_template(name, f"hostbox-template-{name}")
+
+
+@pytest.fixture
+def spill(declared_template):
+    """Puts a lab on the template that declares /spill. Named first, it ends after the
+    lab, and then removes each volume the engine made for the lab's machines."""
+    labs = []
+
+    def on(lab):
+        lab.template = declared_template
+        labs.append(lab)
+        return lab
+
+    yield on
+    forget_volumes([name for lab in labs for name in lab.caused])
 
 
 @pytest.fixture(scope="module")

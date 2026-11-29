@@ -1,4 +1,5 @@
-FROM hostbox-template-base
+ARG HOSTBOX_BASE=hostbox-template-base
+FROM $HOSTBOX_BASE
 LABEL hostbox.min_mem_mib="1024" \
     hostbox.egress_hosts='["api.anthropic.com","pypi.org","files.pythonhosted.org","registry.npmjs.org"]'
 ENV DISABLE_AUTOUPDATER=1

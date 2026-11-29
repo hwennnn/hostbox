@@ -228,7 +228,8 @@ def add_template(add) -> None:
     shown.add_argument("--json", **json)
     image = actions.add_parser("build", help="build the image")
     image.add_argument("template", help="the template's id")
-    mine = "your own, in place of hostbox's"
+    mine = "your own, in place of hostbox's: FROM $HOSTBOX_BASE, after ARG "
+    mine += "HOSTBOX_BASE=hostbox-template-base, builds on this release's base"
     image.add_argument("--dockerfile", type=Path, metavar="PATH", help=mine)
     fetch = actions.add_parser("install", help="add a template from the release")
     fetch.add_argument("template", help="the template's id")

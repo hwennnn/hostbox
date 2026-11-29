@@ -39,10 +39,11 @@ class Engine:
         self.socket = socket
 
     async def request(
-        self, method, path, body=None, attach=False, timeout=30, stream=False
+        self, method, path, body=None, attach=False, timeout=30, stream=False,
+        bare=False,
     ):
         """`stream` answers the reader past the head, for an answer that goes on, such
-        as the engine's events."""
+        as the engine's events, and `bare` the head and the body's bytes."""
         tar, ahead = isinstance(body, bytes), attach or stream
         payload = body if tar else b"" if body is None else json.dumps(body).encode()
         upgrade = "1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nHost: x"
@@ -78,4 +79,6 @@ class Engine:
         if ahead:
             return reader, writer
         writer.close()
+        if bare:
+            return status, (head.decode(errors="replace"), reply)
         return status, json.loads(reply) if reply[:1] in (b"{", b"[") else None

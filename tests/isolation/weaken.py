@@ -56,6 +56,14 @@ def no_new_privileges_off(body):
     body["HostConfig"]["SecurityOpt"].remove("no-new-privileges")
 
 
+def without_declared_covers(body):
+    """A machine's body loses the tmpfs at each path its image declares a volume at."""
+    if body.get("Entrypoint") == ["/usr/local/bin/hostbox-init"]:
+        tmpfs = body["HostConfig"]["Tmpfs"]
+        for path in set(tmpfs) - {"/tmp", "/run", "/run/hostbox-desktop", "/dev/shm"}:
+            del tmpfs[path]
+
+
 STAND_INS = {"listed.hostbox.test": "11.88.0.2", "second.hostbox.test": "11.88.0.3"}
 
 
@@ -81,6 +89,7 @@ CHANGES = {
     "no_new_privileges": no_new_privileges_off,
     "nofile": without("Ulimits"),
     "stand_ins": stand_ins,
+    "declared": without_declared_covers,
 }
 SHARED_UID = "201000"
 READY_SECONDS = 30

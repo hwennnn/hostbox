@@ -12,7 +12,16 @@ from contextlib import nullcontext
 
 import httpx
 import pytest
-from test_template_sources import MOVED, PINNED, REPO, release  # noqa: F401
+from test_template_sources import (  # noqa: F401
+    MOVED,
+    OWNERS,
+    PINNED,
+    RELEASES,
+    REPO,
+    building,
+    owners,
+    release,
+)
 
 from hostbox.cli import template
 from hostbox.cli.host import URL
@@ -49,10 +58,10 @@ def host(release, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(template, "as_root", lambda: None)
     loaded = []
 
-    def load(_box, template_id):
+    def load(_box, template_id, named=None):
         loaded.append(template_id)
         docker.tags["hostbox-template-base:aaaaaaaaaaaa"] = PINNED
-        docker.tags["hostbox-template-base:latest"] = PINNED  # as docker load does
+        docker.tags[named or "hostbox-template-base:latest"] = PINNED  # as it loads
 
     monkeypatch.setattr(template, "add_named_template", load)
     exports = []
@@ -107,7 +116,7 @@ def test_a_build_on_firecracker_gives_a_root_the_runtime_lists(host, capsys):
     assert out.strip() == found.digest and f"dev {found.version}" in err
     assert loaded == ["base"] and exports == ["dev"]
     assert root.stat().st_mode & 0o777 == 0o644
-    assert not [tag for tag in docker.tags if "dev" in tag or "export" in tag]
+    assert {tag for tag in docker.tags if "dev" in tag or "export" in tag} == set(KEPT)
     assert not [p for p in box.at(DATA).iterdir() if p.name.startswith(".export-")]
 
 
@@ -115,8 +124,10 @@ def test_a_build_moves_or_removes_no_tag_it_did_not_make(host, capsys):
     _, docker, box, loaded, _ = host
     before = dict(docker.tags)
     assert main(["template", "build", "dev"]) == 0 and loaded == ["base"]
-    assert docker.tags == before | {"hostbox-template-base:aaaaaaaaaaaa": PINNED}
     [digest] = {call[-1] for call in docker.calls if call[0] == "create"}
+    tools = docker.tags[KEPT[1]]
+    assert docker.tags == before | {"hostbox-template-base:aaaaaaaaaaaa": PINNED} | {
+        KEPT[0]: digest, KEPT[1]: tools}
     short = digest.removeprefix("sha256:")[:12]
     docker.tags |= {
         "hostbox-template-dev:latest": digest, f"hostbox-template-dev:{short}": digest,
@@ -192,10 +203,57 @@ def test_an_interrupted_export_leaves_no_container_running(monkeypatch, tmp_path
     monkeypatch.setattr(template.subprocess, "Popen", lambda *_a, **_k: tree)
     monkeypatch.setattr(template, "volume_name", lambda ref: "hostbox:1024")
     monkeypatch.setattr(template, "stamp", lambda ref: ("0", str(uuid.UUID(int=0))))
+    monkeypatch.setattr(template, "image_env", lambda ref: b"[]")
+    monkeypatch.setattr(template, "image_hosts", lambda ref: b"")
+    monkeypatch.setattr(template, "image_volumes", lambda ref: [])
     with pytest.raises(KeyboardInterrupt):
         template.export("dev", tmp_path / "agent", tmp_path / "root", "tools", "ref")
     [name] = [argv[argv.index("--name") + 1] for argv in ran if argv[1] == "run"]
     assert ["docker", "rm", "-f", name] in ran
+
+
+KEPT = "hostbox-candidate-dev:kept", "hostbox-export-tools:kept"
+
+
+def test_an_unchanged_rebuild_on_the_legacy_builder_is_no_new_version(
+    host, monkeypatch
+):
+    """The legacy builder's cache is the step images under an image the engine
+    keeps: with none kept, every step runs again and gives a new image and root."""
+    _, docker, box, _, _ = host
+    cache, fresh, changed = {}, (f"sha256:{n:064x}" for n in range(1, 99)), []
+
+    def legacy(*argv, text=True, step=None):
+        if argv[:4] == ("image", "inspect", "--format", "{{len .RepoTags}}"):
+            tags = sum(image == argv[4] for image in docker.tags.values())
+            return subprocess.CompletedProcess(argv, 0, f"{tags}\n", "")
+        said = docker(*argv, text=text)
+        if argv[0] == "build":
+            natural = docker.tags[tag := argv[argv.index("-t") + 1]]
+            if changed or cache.get(natural) not in docker.tags.values():
+                cache[natural] = next(fresh)
+            docker.tags[tag] = cache[natural]
+        return said
+
+    def export(template_id, agent, output, helper, ref, run):
+        said = b"hostbox:1024".ljust(16, b"\0")
+        output.write_bytes(bytes(1144) + said + docker.tags[ref].encode())
+
+    monkeypatch.setattr(template, "docker", legacy)
+    monkeypatch.setattr(template, "export", export)
+    for _ in range(2):
+        assert main(["template", "build", "dev"]) == 0
+    assert len(listed(box)) == 1
+    first = [docker.tags[tag] for tag in KEPT]
+    built = json.loads((box.at(DATA) / "built.json").read_text())
+    assert [built[tag] for tag in KEPT] == [{"gave": i, "before": ""} for i in first]
+    changed.append(True)
+    docker.tags["owner:backup"] = first[1]  # by id, the engine would take this tag
+    assert main(["template", "build", "dev"]) == 0
+    assert len(listed(box)) == 2  # beside the old, and the old images go
+    assert [docker.tags[tag] for tag in KEPT] != first
+    assert ("rmi", first[0]) in docker.calls
+    assert ("rmi", first[1]) not in docker.calls and "owner:backup" in docker.tags
 
 
 def test_a_build_has_hostboxd_remove_older_roots(host, monkeypatch, capsys):
@@ -230,3 +288,65 @@ def test_an_export_takes_its_time_and_ids_from_the_image(monkeypatch):
         assert template.stamp("ref") == (
             "1795383042", "540c97da-d33b-8c3a-6dd1-4a56f065f241"
         )  # fmt: skip
+
+
+def test_an_owners_file_names_the_releases_base_through_the_argument(host, tmp_path):
+    """The file and its folder go to the engine as they are: nothing is copied."""
+    _, docker, _, loaded, exports = host
+    file = owners(tmp_path, "named")
+    (file.parent / ".dockerignore").write_text("private-key\n")
+    there = sorted(file.parent.iterdir())
+    assert main(["template", "build", "mine", "--dockerfile", str(file)]) == 0
+    assert loaded == ["base"] and exports == ["mine"]
+    assert building(docker) == (file.resolve(), file.parent.resolve(), RELEASES)
+    assert docker.resolved[0] == ["hostbox-template-base:aaaaaaaaaaaa"]
+    assert docker.tags["hostbox-template-base:latest"] == MOVED
+    assert file.read_bytes() == OWNERS["named"].encode()
+    assert sorted(file.parent.iterdir()) == there
+
+
+@pytest.mark.parametrize("before", [None, MOVED])
+def test_loading_base_never_moves_latest_so_no_kill_can_leave_it_moved(
+    host, before, monkeypatch
+):
+    _, docker, *_ = host
+    latest, during = "hostbox-template-base:latest", []
+    docker.tags.pop(latest)
+    docker.tags |= {latest: before} if before else {}
+    load = template.add_named_template
+
+    def seen(*args, **kwargs):
+        load(*args, **kwargs)
+        during.append(docker.tags.get(latest))
+
+    monkeypatch.setattr(template, "add_named_template", seen)
+    assert main(["template", "build", "dev"]) == 0
+    assert during == [before] and docker.tags.get(latest) == before
+    assert not [call for call in docker.calls if latest in call]
+
+
+def test_a_bare_from_on_firecracker_says_what_to_write(host, tmp_path, capsys):
+    _, docker, _, _, exports = host
+    del docker.tags["hostbox-template-base:latest"]
+    file = owners(tmp_path, "bare")
+    assert main(["template", "build", "mine", "--dockerfile", str(file)]) == 1
+    err = capsys.readouterr().err
+    assert "pull access denied for hostbox-template-base" in err
+    assert "ARG HOSTBOX_BASE=hostbox-template-base\n  FROM $HOSTBOX_BASE" in err
+    assert file.read_bytes() == OWNERS["bare"].encode() and exports == []
+
+
+def test_a_build_on_firecracker_keeps_the_roots_hosts_beside_it(host, monkeypatch):
+    folder, docker, box, loaded, exports = host
+    exported = template.export
+
+    def export(template_id, agent, output, *args, **kwargs):
+        exported(template_id, agent, output, *args, **kwargs)
+        output.with_suffix(".hosts").write_text('["pypi.org"]')
+
+    monkeypatch.setattr(template, "export", export)
+    assert main(["template", "build", "dev"]) == 0
+    [found] = listed(box)
+    assert found.egress_hosts == ("pypi.org",)
+    beside = box.at(f"{TEMPLATES}/dev-{found.digest.removeprefix('sha256:')}.hosts")
+    assert beside.stat().st_mode & 0o777 == 0o644

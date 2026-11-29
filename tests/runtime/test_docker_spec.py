@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import json
 import os
@@ -78,6 +79,7 @@ def test_create_body_has_every_isolation_setting():
         "Image": "sha256:b",
         "Entrypoint": ["/usr/local/bin/hostbox-init"],
         "User": "201001:201001",
+        "StopSignal": "SIGTERM",
         "Labels": {
             "hostbox.env": '{"A": "b"}',
             "hostbox.install": "ours",
@@ -200,13 +202,65 @@ def test_an_agent_exec_gets_the_machines_env_under_its_own():
     assert (env["A"], env["BASH_ENV"]) == ("exec", "/data/hook")
 
 
+@pytest.mark.parametrize("user", ["agent", "desktop", "init"])
+def test_every_exec_gets_its_users_home_over_the_images(user):
+    engine, sent = exec_engine()
+    for env, home in (({}, base.HOMES[user]), ({"HOME": "/sent"}, "/sent")):
+        asyncio.run(ran(engine, base.ExecSpec(["cat"], "/", env, None, user, 1)))
+        assert f"HOME={home}" in sent.pop()["Env"]
+
+
+def stat_engine(links):
+    """The engine's answers for a container whose tree has `links` and no other path
+    than their parents."""
+
+    async def request(method, path, body=None, bare=False):
+        if "path=" not in path:  # the inspect that shows this engine has the container
+            return (200, {"Id": "c"}) if links is not None else (404, {})
+        if links == "torn":
+            return 200, ("HTTP/1.0 200 OK", b"")
+        at = path.split("path=")[1].replace("%2F", "/")
+        if at not in links and not any(link.startswith(f"{at}/") for link in links):
+            return 404, ("HTTP/1.0 404 Not Found", b"")
+        if method == "GET":
+            buffer, member = io.BytesIO(), tarfile.TarInfo(at.rsplit("/", 1)[1])
+            member.type, member.linkname = tarfile.SYMTYPE, links[at][0]
+            with tarfile.open(fileobj=buffer, mode="w") as archive:
+                archive.addfile(member)
+            return 200, ("HTTP/1.0 200 OK", buffer.getvalue())
+        mode, target = (1 << 27, links[at][1]) if at in links else (1 << 31, "")
+        said = json.dumps({"mode": mode | 0o777, "linkTarget": target}).encode()
+        stat = base64.b64encode(said).decode()
+        return 200, (f"HTTP/1.0 200 OK\r\nX-Docker-Container-Path-Stat: {stat}", b"")
+
+    engine = AsyncMock()
+    engine.request.side_effect = request
+    return engine
+
+
+@pytest.mark.parametrize(("paths", "found"), [
+    (["/var/cache", "/spill/"], ("/spill", "/spill", "data", "/data")),
+    (["/a/spill/x"], ("/a/spill/x", "/a", "/data", "/data")),
+    (["/var/cache", "/b/spill"], None),
+])  # fmt: skip
+def test_a_declared_path_is_walked_until_a_link(paths, found):
+    links = {"/spill": ("data", "/data"), "/a": ("/data", "/data"), "/b/c": ("x", "/x")}
+    assert asyncio.run(docker.linked(stat_engine(links), "c", paths)) == found
+
+
+@pytest.mark.parametrize("links", [None, "torn"], ids=["another engine's", "no stat"])
+def test_a_walk_the_engine_cannot_answer_is_never_read_as_no_link(links):
+    with pytest.raises(docker.Unwalked):
+        asyncio.run(docker.linked(stat_engine(links), "c", ["/spill"]))
+
+
 def test_the_proxy_the_container_was_given_wins_over_any_env():
     wrong = {"HTTPS_PROXY": "http://wrong.invalid:9", "no_proxy": "*"}
     engine, sent = exec_engine(MACHINE_ENV | {"hostbox.env": json.dumps(wrong)})
     spec = base.ExecSpec(["cat"], "/", {"http_proxy": "x", "A": "a"}, None, "agent", 1)
     asyncio.run(ran(engine, spec))
     names = {entry.split("=")[0] for entry in sent[0]["Env"]}
-    assert names == {"A", "HOSTBOX_EXEC"}
+    assert names == {"HOME", "A", "HOSTBOX_EXEC"}
 
 
 def test_an_instance_from_before_the_env_label_keeps_its_own_env():
@@ -214,7 +268,7 @@ def test_an_instance_from_before_the_env_label_keeps_its_own_env():
     spec = base.ExecSpec(["cat"], "/", {"A": "exec"}, None, "agent", 1)
     asyncio.run(ran(engine, spec))
     env = dict(entry.split("=", 1) for entry in sent[0]["Env"])
-    assert env.keys() == {"A", base.EXEC_TOKEN}
+    assert env.keys() == {"HOME", "A", base.EXEC_TOKEN}
 
 
 def test_an_instance_from_before_the_uid_label_runs_its_users_by_name():
@@ -235,7 +289,8 @@ def test_the_lease_is_renewed_by_an_exact_argv_with_no_guest_env():
     asyncio.run(ran(engine, RENEW_LEASE))
     assert sent[0]["Cmd"] == ["/usr/bin/touch", "/run/hostbox/lease"]
     assert sent[0]["User"] == "201001:201001"
-    assert [entry.split("=")[0] for entry in sent[0]["Env"]] == ["HOSTBOX_EXEC"]
+    assert sent[0]["Env"][0] == "HOME=/"
+    assert [entry.split("=")[0] for entry in sent[0]["Env"]] == ["HOME", "HOSTBOX_EXEC"]
 
 
 def test_killing_an_init_exec_reads_nothing_of_the_guest():
@@ -339,7 +394,7 @@ def test_destroy_passes_the_grace_period():
     assert [call.args[:2] for call in engine.request.call_args_list[1:6]] == [
         ("POST", "/containers/c/exec"),
         ("POST", "/containers/c/exec"),
-        ("POST", "/containers/c/stop?t=5"),
+        ("POST", "/containers/c/stop?signal=SIGTERM&t=5"),
         ("DELETE", "/containers/c?v=1&force=1"),
         ("GET", "/containers/c/json"),
     ]
@@ -356,6 +411,8 @@ def volume_engine(*volumes, taken=()):
             return 200, {"Volumes": found}
         if path.startswith(("/containers/json", "/images/json")):
             return 200, []
+        if path.startswith("/images/sha256"):
+            return 200, {"Config": {}}
         return (
             (200, {"Labels": {"hostbox.install": "ours", "hostbox.uid": "201000"}})
             if path.split("/")[-1] in volumes

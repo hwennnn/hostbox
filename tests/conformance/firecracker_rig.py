@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from docker_rig import made_template, untagged
 
 from hostbox.cli.template import build, export
 from hostbox.runtime import microvm_net, uid_claims
@@ -33,7 +34,7 @@ class FirecrackerRun:
 
     def __init__(self, root, digest):
         self.root, self.digest, self.run = root, digest, uuid4().hex[:8]
-        self.made = {}
+        self.made, self.templates = {}, []
 
     def __call__(self, name="ours"):
         install_id = f"{name}-{self.run}"
@@ -41,7 +42,15 @@ class FirecrackerRun:
         self.made.setdefault(install_id, made)
         return made
 
+    def template(self, dockerfile: Path) -> tuple[str, str]:
+        """A root exported from the image `dockerfile` makes, as a host's build does."""
+        template_id, image = made_template(dockerfile, self.templates)
+        return template_id, rooted(self.root, template_id, image)
+
     def clean(self):
+        untagged(self.templates)
+        for made in (self.root / "templates").glob("contract-*"):
+            made.unlink()
         for runtime in self.made.values():
             runtime.lose_every_instance()
             shutil.rmtree(self.root / "installs" / runtime.install_id)
@@ -69,13 +78,20 @@ def firecracker_template(tmp_path_factory, proxy_python):
     root = tmp_path_factory.mktemp("fc")
     templates = root / "templates"
     templates.mkdir()
-    build("base")
-    rootfs = root / "rootfs"
-    export("base", Path(os.environ["HOSTBOX_AGENT"]), rootfs)
-    hexdigest = hashlib.file_digest(rootfs.open("rb"), "sha256").hexdigest()
-    rootfs.rename(templates / f"base-{hexdigest}.ext4")
+    digest = rooted(root, "base", build("base"))
     shutil.copy(os.environ["HOSTBOX_KERNEL"], templates / "vmlinux-test")
-    return root, f"sha256:{hexdigest}"
+    return root, digest
+
+
+def rooted(root: Path, template_id: str, image: str) -> str:
+    rootfs = root / "rootfs"
+    export(template_id, Path(os.environ["HOSTBOX_AGENT"]), rootfs, ref=image)
+    hexdigest = hashlib.file_digest(rootfs.open("rb"), "sha256").hexdigest()
+    placed = root / "templates" / f"{template_id}-{hexdigest}.ext4"
+    if (hosts := rootfs.with_suffix(".hosts")).exists():
+        hosts.rename(placed.with_suffix(".hosts"))
+    rootfs.rename(placed)
+    return f"sha256:{hexdigest}"
 
 
 @pytest.fixture

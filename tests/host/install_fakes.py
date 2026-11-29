@@ -241,7 +241,7 @@ def spoil_opt(root, kind):
     return opt
 
 
-def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs"):
+def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs", kernel=b"kernel"):
     """A release that carries Firecracker: the two binaries, a kernel, and a rootfs."""
     release_at(folder, version)
     (folder / "bin").mkdir()
@@ -250,7 +250,8 @@ def vm_release_at(folder, version="0.1.0", rootfs=b"rootfs"):
         "kernel": "templates/vmlinux-6.1.188", "rootfs": "templates/base.ext4",
     }  # fmt: skip
     for name, file in files.items():
-        (folder / file).write_bytes(rootfs if name == "rootfs" else name.encode())
+        made = {"rootfs": rootfs, "kernel": kernel}.get(name, name.encode())
+        (folder / file).write_bytes(made)
     vm = {name: {"file": f, "sha256": sha256(folder / f)} for name, f in files.items()}
     manifest = json.loads((folder / "manifest.json").read_text()) | {"vm": vm}
     (folder / "manifest.json").write_text(json.dumps(manifest))

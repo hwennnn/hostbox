@@ -87,11 +87,10 @@ def test_a_template_label_with_a_name_that_is_not_a_host_is_not_a_template():
     import json
 
     from hostbox.egress import docker as egress
-    from hostbox.runtime.docker import _egress_hosts
 
     for bad in ([""], ["not a hostname"], ["*.example.com"], ["Upper.example"]):
-        assert _egress_hosts({egress.HOSTS: json.dumps(bad)}) is None, bad
-    assert _egress_hosts({egress.HOSTS: json.dumps(list(AGENT))}) == AGENT
+        assert egress.listed(json.dumps(bad)) is None, bad
+    assert egress.listed(json.dumps(list(AGENT))) == AGENT
 
 
 def test_a_patch_keeps_the_templates_hosts_and_its_limits(rig):

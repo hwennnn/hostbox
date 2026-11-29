@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 import threading
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from time import time
 from unittest.mock import Mock, patch
@@ -239,3 +239,133 @@ def test_export_names_the_volume_for_the_labels_or_refuses(monkeypatch, labels, 
             template.volume_name("t")
         return
     assert template.volume_name("t") == name
+
+
+BIG = [f"V{i}={'é' * 20_000}" for i in range(12)]  # 480 kB, 1.4 MB as escaped JSON
+
+
+@pytest.mark.parametrize("env", [["PATH=/a", "B=a b=c", "C=1\n2", "D=\"'"], None, BIG])
+def test_export_hands_its_tools_the_images_env_in_a_file(monkeypatch, tmp_path, env):
+    """The root carries no image config, so the export writes the image's `Env`, in a
+    file, since one argument holds 128 KiB, and refuses one the agent would not read."""
+    said = {"Labels": "null", "Created": f"2026-01-01T00:00:00Z sha256:{'a' * 64}"}
+    said["Volumes"] = "null"
+    def docker(*argv):
+        found = next(value for key, value in said.items() if key in argv[3])
+        return subprocess.CompletedProcess(argv, 0, f"{found}\n", "")
+    ran, files = [], []
+    def run(argv, **_):
+        ran.append(argv)
+        mounted = [a[:-16] for a in argv if a.endswith(":/in/env.json:ro")]
+        files.extend(Path(mount).read_bytes() for mount in mounted)
+        return subprocess.CompletedProcess(argv, 0, "c1\n", "")
+    tree = nullcontext(Mock(returncode=0, stdout=None))
+    monkeypatch.setattr(template, "docker", docker)
+    monkeypatch.setattr(template.subprocess, "run", run)
+    monkeypatch.setattr(template.subprocess, "Popen", lambda *_, **_k: tree)
+    said["Env"] = json.dumps(BIG * 3)
+    with pytest.raises(Refused, match="Env is 1440258 bytes as JSON, over the 1048576"):
+        template.export("t", tmp_path / "agent", tmp_path / "t", "tools:1", "ref")
+    assert ran == []
+    said["Env"] = json.dumps(env)
+    template.export("t", tmp_path / "agent", tmp_path / "t", "tools:1", "ref")
+    [tools] = [argv for argv in ran if argv[:2] == ["docker", "run"]]
+    assert json.loads(files[0]) == (env or []) and max(map(len, tools)) < 2**17
+    assert len(files[0]) == len(json.dumps(env or [], ensure_ascii=False).encode())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_roots_hosts_are_the_file_its_build_wrote_beside_it(tmp_path):
+    """A root carries no image labels, and the host never mounts one to learn them."""
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime.templates.mkdir()
+    beside = {
+        "agent": b'["api.example.com", "pypi.org"]', "old": None, "none": b"[]",
+        "upper": b'["Pypi.org"]', "star": b'["*.example.com"]', "one": b'"pypi.org"',
+        "torn": b'["pypi.org"', "big": json.dumps(["a.example"] * 7000).encode(),
+    }  # fmt: skip
+    for name, said in beside.items():
+        (runtime.templates / f"{name}-{'a' * 64}.ext4").write_bytes(bytes(2**12))
+        if said is not None:
+            (runtime.templates / f"{name}-{'a' * 64}.hosts").write_bytes(said)
+    (runtime.templates / f"linked-{'a' * 64}.ext4").write_bytes(bytes(2**12))
+    linked = runtime.templates / f"linked-{'a' * 64}.hosts"
+    linked.symlink_to(f"agent-{'a' * 64}.hosts")
+    listed = asyncio.run(runtime.list_templates())
+    assert {x.id: x.egress_hosts for x in listed} == {
+        "agent": ("api.example.com", "pypi.org"), "old": (), "none": (),
+    }  # fmt: skip
+    asyncio.run(runtime.remove_template("agent", "sha256:" + "a" * 64))
+    assert not (runtime.templates / f"agent-{'a' * 64}.hosts").exists()
+
+
+@pytest.mark.parametrize(("label", "hosts"), [
+    ('["api.example.com", "pypi.org"]', ["api.example.com", "pypi.org"]),
+    ('[]', None), (None, None), ('["*.example.com"]', Refused), ('"pypi.org"', Refused),
+    (json.dumps(["a.example", "b.example"] * 6000), ["a.example", "b.example"]),
+    (json.dumps([f"h{n}.{'a' * 60}.example" for n in range(1000)]), Refused),
+])  # fmt: skip
+def test_export_writes_the_labels_hosts_beside_the_root(monkeypatch, tmp_path, label,
+                                                         hosts):  # fmt: skip
+    """The export leaves the root's hosts in a file the build puts beside it, each
+    once, and never one the host would not read, and the source container goes with
+    the anonymous volume each `VOLUME` gave it."""
+    labels = json.dumps({"hostbox.egress_hosts": label} if label else None)
+    said = {"Labels": labels, "Env": "[]", "Volumes": "null"}
+    said["Created"] = f"2026-01-01T00:00:00Z sha256:{'a' * 64}"
+    def docker(*argv):
+        found = next(value for key, value in said.items() if key in argv[3])
+        return subprocess.CompletedProcess(argv, 0, f"{found}\n", "")
+    ran = []
+    def run(argv, **_):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "c1\n", "")
+    tree = nullcontext(Mock(returncode=0, stdout=None))
+    monkeypatch.setattr(template, "docker", docker)
+    monkeypatch.setattr(template.subprocess, "run", run)
+    monkeypatch.setattr(template.subprocess, "Popen", lambda *_, **_k: tree)
+    (tmp_path / "t.hosts").write_text('["stale.example"]')
+    if hosts is Refused:
+        why = "lists 1000 hosts, 76890 bytes as JSON, over the 65536" if "h9" in label \
+            else "not a JSON array"
+        with pytest.raises(Refused, match=f"hostbox.egress_hosts.*{why}"):
+            template.export("t", tmp_path / "agent", tmp_path / "t", "tools:1", "ref")
+        assert ran == []
+        return
+    template.export("t", tmp_path / "agent", tmp_path / "t", "tools:1", "ref")
+    assert ["docker", "rm", "-v", "c1"] in ran
+    if hosts is None:
+        assert list(tmp_path.iterdir()) == []
+    else:
+        assert json.loads((tmp_path / "t.hosts").read_text()) == hosts
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_export_hands_its_tools_the_paths_the_image_declares(monkeypatch, tmp_path,
+                                                             refused):  # fmt: skip
+    """Each but hostbox's own mounts, for the agent's tmpfs and its mount point, which
+    the tools refuse where the image's tree would take it elsewhere."""
+    said = {"Labels": "null", "Env": "[]", "Volumes": json.dumps(dict.fromkeys(
+        ["/tmp", "/var/cache/spill", "/a/../b", "/spill", "/data"], {}))}
+    said["Created"] = f"2026-01-01T00:00:00Z sha256:{'a' * 64}"
+    def docker(*argv):
+        found = next(value for key, value in said.items() if key in argv[3])
+        return subprocess.CompletedProcess(argv, 0, f"{found}\n", "")
+    files, tools = {}, []
+    def run(argv, **_):
+        for given in (a.split(":") for a in argv if a.startswith(f"{tmp_path}/.")):
+            files[given[1]] = Path(given[0]).read_bytes()
+        tools.extend([argv] * (argv[1] == "run"))
+        said = "refused: /spill is a link to data\n" if refused else ""
+        return subprocess.CompletedProcess(argv, 3 * refused, "c1\n", said)
+    tree = nullcontext(Mock(returncode=0, stdout=None))
+    monkeypatch.setattr(template, "docker", docker)
+    monkeypatch.setattr(template.subprocess, "run", run)
+    monkeypatch.setattr(template.subprocess, "Popen", lambda *_, **_k: tree)
+    paths = ["/b", "/spill", "/var/cache/spill"]
+    with pytest.raises(Refused, match="^/spill is a link to data$") if refused \
+            else nullcontext():
+        template.export("t", tmp_path / "agent", tmp_path / "t", "tools:1", "ref")
+    assert json.loads(files["/in/volumes.json"]) == paths
+    assert tools[0][-3:] == paths and "/in/volumes.list" not in files
+    assert list(tmp_path.iterdir()) == []

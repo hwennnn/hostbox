@@ -1,14 +1,17 @@
 import hashlib
 import io
+import json
 import re
 import subprocess
 import tarfile
 import threading
+from argparse import Namespace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from hostbox.cli import template
+from hostbox.cli import doctor, template
 from hostbox.cli.main import main
 from hostbox.host.plan import Refused
 
@@ -88,6 +91,7 @@ def dockerfile(tmp_path, monkeypatch):
     monkeypatch.delenv("HOSTBOX_TOKEN", raising=False)
     monkeypatch.setenv("HOSTBOX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HOME", "/nonexistent")
+    monkeypatch.setattr(template, "through", lambda container, paths: None)
     path = tmp_path / "shop" / "Dockerfile"
     path.parent.mkdir()
     path.write_text("FROM hostbox-template-base\nRUN apt-get install -y jq\n")
@@ -119,7 +123,8 @@ def test_a_build_says_what_a_machine_makes_of_declared_volumes_and_healthcheck(
     assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 0
     said = capsys.readouterr().err
     for path in ("/spill", "/var/cache"):
-        assert f"declares VOLUME {path}: a machine gets a tmpfs of 64 MiB" in said
+        assert f"declares VOLUME {path}: a machine gets a tmpfs of 64 MiB there on " \
+            "Docker and on Firecracker" in said
     assert "keep what must last under /data" in said
     assert "declares a HEALTHCHECK, which no machine runs" in said
 
@@ -128,7 +133,9 @@ def test_a_build_says_what_a_machine_makes_of_declared_volumes_and_healthcheck(
     ("path", "why"),
     [("/usr/local/bin", "hide /usr/local/bin/hostbox-init"), ("/", "hide /usr/local"),
      ("/etc/", "hide /etc/hostbox/passwd"), ("/data/db", "under /data"),
-     ("/proc", "on /proc"), ("/run/hostbox", "under /run")],
+     ("/proc", "on /proc"), ("/run/hostbox", "under /run"),
+     ("/usr/local/bin/hostbox-agent", "hide /usr/local/bin/hostbox-agent, which a"),
+     ("/etc/hostbox/env.json", "be under /etc/hostbox, hostbox's own folder")],
 )  # fmt: skip
 def test_a_declared_volume_that_would_break_a_machine_is_refused(
     dockerfile, monkeypatch, capsys, path, why
@@ -141,6 +148,30 @@ def test_a_declared_volume_that_would_break_a_machine_is_refused(
     assert f"declares VOLUME {path}, which would" in said and why in said, said
     assert "VOLUME /spill," not in said and "VOLUME /tmp" not in said
     assert "not a template" in said and docker.tags == {}
+
+
+def test_a_declared_path_through_a_link_is_refused_as_the_export_refuses_it(
+    dockerfile, monkeypatch, capsys
+):
+    docker, walked = FakeDocker(GOOD), []
+    docker.config = '{"/var/cache/spill/":{},"/spill":{}}\tnull'
+
+    def through(container, paths):
+        walked.append((container, paths, dict(docker.containers)))
+        return "/spill", "/spill", "data", "/data"
+
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    monkeypatch.setattr(template, "through", through)
+    assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 1
+    [(container, paths, held)] = walked
+    assert paths == ["/spill", "/var/cache/spill/"] and container in held
+    assert capsys.readouterr().err == (
+        "hostbox: it declares VOLUME /spill, and /spill is a link to data in the "
+        "image, which the guest agent would not mount through, so this is not a "
+        "template: "
+        "declare the folder the link names\n"
+    )
+    assert docker.containers == {} and docker.tags == {}
 
 
 def test_the_version_is_the_id_the_engine_gives_the_image(dockerfile, monkeypatch):
@@ -269,3 +300,43 @@ def test_the_export_tools_build_from_the_repo_with_no_local_base(monkeypatch):
     assert "base/snapshot.sh" in copied
     for path in copied:
         assert (context / path).is_file(), path
+
+
+def test_more_declared_volumes_than_a_machine_mounts_are_refused(
+    dockerfile, monkeypatch, capsys
+):  # fmt: skip
+    docker = FakeDocker(GOOD)
+    paths = ["/tmp", *(f"/spill/{n}" for n in range(17))]
+    docker.config = f"{json.dumps(dict.fromkeys(paths, {}))}\tnull"
+    monkeypatch.setattr("hostbox.cli.template.docker", docker)
+    assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 1
+    said = capsys.readouterr().err
+    assert "it declares 17 volumes, more than the 16 a machine mounts" in said, said
+    docker.config = f"{json.dumps(dict.fromkeys(paths[:17], {}))}\tnull"
+    assert main(["template", "build", "shop", "--dockerfile", str(dockerfile)]) == 0
+
+
+def test_only_the_newest_root_of_agent_with_no_hosts_is_said(monkeypatch, capsys):
+    row = {"bytes": 1, "minMemMiB": 256, "machines": 0, "snapshots": 0}
+    versions = (("agent", "aaa"), ("shop", "ccc"), ("agent", "bbb"))
+    rows = [row | {"id": i, "version": v, "egressHosts": []} for i, v in versions]
+    for kind, hosts, said in (("firecracker", [], True), ("docker", [], False),
+                              ("firecracker", ["x.example"], False)):  # fmt: skip
+        listing = {"templates": rows[:2] + [rows[2] | {"egressHosts": hosts}]}
+        answers = {"/v1/templates": listing, "/v1/host": {"runtime": {"kind": kind}}}
+        client = Mock(request=lambda method, path, a=answers: a[path])
+        monkeypatch.setattr(template.Client, "from_env", lambda c=client: c)
+        monkeypatch.setattr(doctor, "answer", lambda box, path, a=answers: a[path])
+        template.listed(Namespace(json=False))
+        out, rows_said = capsys.readouterr().out, doctor.unlisted_hosts(None)
+        note = ("agent bbb was built before a build listed its hosts beside its root, "
+                "so an allowlist machine from it reaches none of them: run sudo "
+                "hostbox template build agent")  # fmt: skip
+        assert (note in out) is said and "aaa was" not in out and "ccc was" not in out
+        assert [(f.check, f.said) for f in rows_said] == [("Templates", note)] * said
+
+
+def test_the_templates_that_list_hosts_are_the_ones_whose_label_does():
+    labelled = {p.parent.name for p in BASE.parent.glob("*/Dockerfile")
+                if "hostbox.egress_hosts" in p.read_text()}  # fmt: skip
+    assert labelled == set(template.LISTS_HOSTS)

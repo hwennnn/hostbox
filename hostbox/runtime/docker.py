@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import contextlib
+import io
 import json
 import logging
 import os
@@ -63,13 +65,21 @@ UNREAD = (
 HIDES = "the template image {0} declares VOLUME {1}, which would {2}, so no {3} runs"
 REBUILD = ": build the template again without that line"
 AGAIN = ": put back hostbox's own base with `sudo hostbox template build base`"
+# What a machine needs on either runtime, so a template that builds for one works on
+# the other: a Firecracker root boots /usr/local/bin/hostbox-agent, which reads its
+# folder /etc/hostbox, and mounts what Docker's engine mounts.
 NEEDED = (PROCESS_1, "/usr/local/bin/hostbox-job", "/etc/hostbox/passwd", "/etc/passwd",
-          "/etc/group", "/bin/sh", "/bin/bash", "/usr/bin/bash")  # fmt: skip
+          "/etc/group", "/bin/sh", "/bin/bash", "/usr/bin/bash",
+          "/usr/local/bin/hostbox-agent")  # fmt: skip
 OWN_MOUNTS = ("/data", "/tmp", "/run", "/run/hostbox-desktop", "/dev/shm")
 MOUNTED = ("/data", "/tmp", "/run", "/dev", "/proc", "/sys")  # its or the engine's
+KEPT = dict.fromkeys(MOUNTED, "a mount") | {"/etc/hostbox": "hostbox's own folder"}
+VOLUMES_MOST = 16  # declared paths, each a tmpfs of up to 64 MiB
 SPILL = "rw,nosuid,nodev,noexec,size=64m,nr_inodes=4096"  # guesses, as /dev/shm's
 COVERED = "ro,size=4k,nr_inodes=1,noexec,nosuid,nodev"
 UNCHECKED = {"Test": ["NONE"]}
+SYMLINK = 1 << 27  # os.ModeSymlink, in the mode of the engine's stat of a path
+STAT = "x-docker-container-path-stat:"
 HOLDING = ["sleep", "2147483647"]  # one process that does nothing until it is removed
 PRUNED = {"type": ["container", "image", "volume"], "event": ["prune"]}
 SAID = logging.getLogger(__name__)
@@ -104,6 +114,8 @@ LOG_CAP = {"max-size": "1m", "max-file": "1", "compress": "false"}
 LAYERS = ("upper", "work", "lower")
 LAUNCH = ["bash", "-c", 'exec -- "$@"', "bash"]
 KILL_SECONDS = 5
+KILL_LOOK_SECONDS = 0.05
+PROC = Path("/proc")  # the engine's host's, where hostboxd runs on it
 POLICY_SECONDS = 10  # a send holds the lock every sender waits for
 PROXY = ""  # an exec in the proxy runs as the proxy's own user
 SENT = "sent the proxy %s its policy, %d machine network(s), %s after it started at \
@@ -211,9 +223,45 @@ def unfit(path: str) -> str | None:
     """Why a cover at a declared path would hide what a machine needs, or None."""
     path, lost = clean(path), ", so what is written there would not last"
     hidden = [f"hide {f}, which a machine needs" for f in NEEDED if within(f, path)]
-    on = [f"be {'on' if path == m else 'under'} {m}, a mount{lost * (m == '/data')}"
-          for m in MOUNTED if within(path, m)]  # fmt: skip
+    on = [f"be {'on' if path == m else 'under'} {m}, {what}{lost * (m == '/data')}"
+          for m, what in KEPT.items() if within(path, m)]  # fmt: skip
     return None if path in OWN_MOUNTS else next(iter(hidden + on), None)
+
+
+class Unwalked(Exception):
+    """The engine did not say what is at a declared path, so no link is ruled out."""
+
+
+async def linked(engine: Engine, container: str, paths: Iterable[str]) -> tuple | None:
+    """As the export tools walk a root, the first path a part of which is a link in a
+    container's tree, never started, which the engine would mount through: the path,
+    that part, what the link says, and where the engine resolves it."""
+    held, _ = await engine.request("GET", f"/containers/{container}/json")
+    if held != 200:  # another engine's container: its 404s would read as no path
+        raise Unwalked(f"this engine has no container {container} ({held})")
+    for path in map(clean, paths):
+        at = ""
+        for part in path.strip("/").split("/"):
+            at += f"/{part}"
+            archive = f"/containers/{container}/archive?path={quote(at)}"
+            found, (head, _) = await engine.request("HEAD", archive, bare=True)
+            said = [line.split(":", 1)[1] for line in head.splitlines()
+                    if line.lower().startswith(STAT)]  # fmt: skip
+            if found == 404:
+                continue  # nothing there, which the mount makes
+            try:
+                stat = json.loads(base64.b64decode(said[0]))
+                link = found == 200 and stat["mode"] & SYMLINK
+            except (IndexError, KeyError, TypeError, ValueError) as error:
+                raise Unwalked(f"the engine did not say what {at} is") from error
+            if found != 200:
+                raise Unwalked(f"the engine answered {found} for {at}")
+            if not link:
+                continue  # a folder
+            _, (_, tree) = await engine.request("GET", archive, bare=True)
+            with tarfile.open(fileobj=io.BytesIO(tree)) as one:
+                return path, at, one.next().linkname, stat.get("linkTarget") or "?"
+    return None
 
 
 def cover(body: dict[str, Any], declared: Iterable[str], options: str) -> dict:
@@ -260,6 +308,7 @@ def create_body(
         "Image": spec.template_digest,
         "Entrypoint": ["/usr/local/bin/hostbox-init"],
         "User": run_as(uid, "init"),
+        "StopSignal": "SIGTERM",
         "Labels": {
             ENV: json.dumps({k: v for k, v in spec.env.items() if k not in own}),
             INSTALL: spec.install_id,
@@ -375,7 +424,7 @@ class _Exec(HeldOutput):
         super().__init__()
         self.runtime, self.container, self.user = runtime, container, user
         self.exec_id, self.token = exec_id, token
-        self.killed = False
+        self.killed, self.seen = False, {}
         self.ended = asyncio.create_task(
             self.follow(reader, writer, spec.timeout_seconds)
         )
@@ -388,6 +437,7 @@ class _Exec(HeldOutput):
         with suppress(base.RuntimeUnavailable):
             request = self.runtime.engine.request
             found, inspected = await request("GET", f"/exec/{self.exec_id}/json")
+            self.seen = inspected if found == 200 else {}
             return found != 200 or inspected["Running"]
         return True
 
@@ -413,10 +463,13 @@ class _Exec(HeldOutput):
             writer.close()
             self.chunks.put_nowait(None)
         if timed_out:
+            self.runtime.keep(self.token)
             return base.ExitStatus(124, None, True, False)
         request = self.runtime.engine.request
         found, inspected = await request("GET", f"/exec/{self.exec_id}/json")
         code = inspected["ExitCode"] if found == 200 else None
+        if found != 200 or not inspected.get("Running"):
+            self.runtime.keep(self.token)
         guest = await self.guest()
         lost = guest is not None and code == 128 and not guest["State"]["Running"]
         if code is None or guest is None or inspected.get("Running") or lost:
@@ -437,31 +490,52 @@ class _Exec(HeldOutput):
             await asyncio.sleep(OOM_POLL_SECONDS)
         return False
 
+    async def over(self) -> bool:
+        """The engine's word that the command has ended, or its guest has."""
+        request = self.runtime.engine.request
+        found, inspected = await request("GET", f"/exec/{self.exec_id}/json")
+        if found != 200 or inspected.get("ExitCode") is not None:
+            return True
+        self.seen = inspected
+        guest = await self.guest()
+        return guest is None or not guest["State"]["Running"]
+
+    async def leader(self) -> list[str]:
+        """The command's pid in its guest, which leads its process group though every
+        process of it has dropped the token: the host's /proc names it, read while
+        the engine says the exec runs as that pid, before and after. None elsewhere."""
+        request = self.runtime.engine.request
+        pid = self.seen.get("Pid") if self.seen.get("Running") else None
+        with suppress(base.RuntimeUnavailable, OSError, StopIteration):
+            if not pid:
+                return []
+            lines = (PROC / str(pid) / "status").read_text().splitlines()
+            nspid = next(line.split()[1:] for line in lines if line[:6] == "NSpid:")
+            found, inspected = await request("GET", f"/exec/{self.exec_id}/json")
+            held = found == 200 and inspected.get("Running")
+            if held and inspected.get("Pid") == pid and len(nspid) > 1:
+                return nspid[-1:]
+        return []
+
     async def kill(self) -> None:
+        """The engine answers a start before the command has its token, so a kill
+        that finds nothing looks again until the engine says the command ended."""
         self.killed = True
-        argv = base.kill_by_token(self.token)
-        with suppress(base.RuntimeUnavailable):
-            await self.runtime.capture(self.container, argv, self.user)
-
-
-def named(host: object) -> bool:
-    """A host as a create takes it: lower case, exact, no wildcard."""
-    return (
-        isinstance(host, str)
-        and len(host) <= 253
-        and bool(egress.HOSTNAME.fullmatch(host))
-    )
-
-
-def _egress_hosts(labels: dict[str, str]) -> tuple[str, ...] | None:
-    """An image whose list is not a JSON array of names is not a template."""
-    try:
-        hosts = json.loads(labels.get(egress.HOSTS, "[]"))
-    except ValueError:
-        return None
-    if not isinstance(hosts, list) or not all(named(x) for x in hosts):
-        return None
-    return tuple(hosts)
+        leader: list[str] = []
+        try:
+            async with asyncio.timeout(KILL_SECONDS):  # an engine that stalls too
+                while True:
+                    leader = leader or await self.leader()
+                    argv = base.kill_by_token(self.token, *leader)
+                    with suppress(base.RuntimeUnavailable):
+                        await self.runtime.capture(self.container, argv, self.user)
+                    with suppress(base.RuntimeUnavailable):
+                        if await self.over():
+                            return
+                    await asyncio.sleep(KILL_LOOK_SECONDS)
+        except TimeoutError:
+            said = f"exec {self.exec_id} still runs {KILL_SECONDS} s after its kill"
+            raise base.RuntimeUnavailable(said) from None
 
 
 def _moves(container: dict[str, Any]) -> bool:
@@ -503,6 +577,7 @@ class DockerRuntime:
         made: Callable[[], contextlib.AbstractContextManager[set[str]]] | None = None,
         before: frozenset[str] = frozenset(),
         named: Callable[[], set[tuple[str, str]]] = set,
+        execs: Path | None = None,
     ) -> None:
         """`grant` reads a secret as the proxy takes it, `authority` is the file
         that keeps the install's certificate authority, and `allowed` reads a
@@ -511,8 +586,10 @@ class DockerRuntime:
         which template ids get holders, and with none no holder is made or removed.
         `made` holds builds off and reads what this install built, all it removes.
         A version in `before` was on the engine before this install, and is held
-        only while `named` says a machine or snapshot names it."""
+        only while `named` says a machine or snapshot names it. `execs` keeps each
+        exec's engine id under its token, for a later hostboxd to ask after."""
         self.install_id, self.holding, self.made = install_id, holding, made
+        self.execs = execs
         self.before, self.named = before, named
         self.uids = uids or configured({})
         self.grant, self.authority, self.allowed = grant, authority, allowed
@@ -558,7 +635,8 @@ class DockerRuntime:
             id, version = labels[TEMPLATE], image["Id"][7:19]
             tags = image["RepoTags"] or ()
             repo = f"hostbox-template-{id}"
-            latest, hosts = f"{repo}:latest" in tags, _egress_hosts(labels)
+            latest = f"{repo}:latest" in tags
+            hosts = egress.listed(labels.get(egress.HOSTS, "[]"))
             mem = _whole(labels, MIN_MEM, MIN_MEM_MIB)
             vcpus = _whole(labels, VCPUS, 1)
             if hosts is None or mem is None or vcpus is None:
@@ -681,14 +759,14 @@ class DockerRuntime:
         tags = {"Id": image.get("Id"), "RepoTags": image.get("RepoTags")}
         return tags | (image.get("Config") or {}) if found == 200 else {}
 
-    async def declared(self, digest: str) -> tuple[str, ...]:
+    async def declared(self, digest: str) -> tuple[str, ...] | None:
         """The volumes an image declares, read once: an image id names one config.
-        A missing image declares none, and a create from it fails on its own."""
+        None for an image the engine does not have."""
         if (known := self._declared.get(digest)) is not None:
             return known
         found, said = await self.engine.request("GET", f"/images/{quote(digest)}/json")
         if found == 404:
-            return ()
+            return None
         config = said.get("Config") if found == 200 and isinstance(said, dict) else 0
         volumes = (config or {}).get("Volumes") if isinstance(config, dict) else 0
         if not isinstance(volumes, dict | None) or any(
@@ -703,7 +781,7 @@ class DockerRuntime:
     async def plain(self, image: str, mounts: list[str], step: str) -> tuple[str, ...]:
         """Never an image with a volume on, under, or over a path a helper or holder
         mounts: its cover would hide part of the tree."""
-        declared = await self.declared(image)
+        declared = await self.declared(image) or ()
         for path in declared:
             if any(within(clean(path), m) or within(m, clean(path)) for m in mounts):
                 what = f"hide part of {', '.join(mounts)}"
@@ -1382,6 +1460,9 @@ class DockerRuntime:
             device = self.pool.device() if self.pool else None
             proxied = isinstance(spec.network, base.ProxyOnly)
             declared = await self.declared(spec.template_digest)
+            if declared is None:
+                version = spec.template_digest.removeprefix("sha256:")[:12]
+                raise base.HostRefused(VERSION_GONE.format(spec.template_id, version))
             if bad := [(p, why) for p in declared if (why := unfit(p))]:
                 said = HIDES.format(spec.template_digest, *bad[0], "machine")
                 raise base.HostRefused(said + REBUILD)
@@ -1405,6 +1486,16 @@ class DockerRuntime:
         if not mine or labels.get(INSTANCE) != spec.instance_id:
             raise base.DiskBusy(spec.machine_id)
         if inspected["State"]["Status"] == "created":
+            declared = await self.declared(spec.template_digest) or ()
+            try:
+                bad = await linked(self.engine, inspected["Id"], declared)
+            except Unwalked as error:  # not started, and tried again
+                raise base.RuntimeUnavailable(str(error), "volumes: ") from error
+            if bad:
+                await self.engine.request("DELETE", f"{path}?v=1&force=1")
+                way = f"follow the link {bad[1]} onto {bad[3]}"
+                said = HIDES.format(spec.template_digest, bad[0], way, "machine")
+                raise base.HostRefused(said + REBUILD)
             if inspected["HostConfig"]["NetworkMode"] != "none":
                 await self._ensure_image()
             tree = disk_tree(int(labels[UID]))
@@ -1742,7 +1833,7 @@ class DockerRuntime:
                 argv = [*base.SHELL, "kill -TERM -1"]
                 await self.capture(container, argv, exec_as(labels, user))
         path = f"/containers/{container}"
-        stop = f"{path}/stop?t={grace_seconds}"
+        stop = f"{path}/stop?signal=SIGTERM&t={grace_seconds}"  # not the image's
         await self.engine.request("POST", stop, timeout=grace_seconds + 30)
         for _ in range(100):  # with what the engine made for the image's volumes
             await self.engine.request("DELETE", f"{path}?v=1&force=1")
@@ -1801,7 +1892,9 @@ class DockerRuntime:
 
     remove_image = list_images = _nothing
 
-    async def _start(self, container, argv, user, cwd="/", env=(), stdin=False):
+    async def _start(
+        self, container, argv, user, cwd="/", env=(), stdin=False, token=""
+    ):  # fmt: skip
         body = {"AttachStdout": True, "AttachStderr": True, "AttachStdin": stdin}
         body |= {"Cmd": argv, "Env": list(env), "User": user, "WorkingDir": cwd}
         path = f"/containers/{container}/exec"
@@ -1809,6 +1902,7 @@ class DockerRuntime:
             created, reply = await self.engine.request("POST", path, body)
         if created != 201:
             raise base.NotSent(f"{container} is not running")
+        self.keep(token, reply["Id"])
         start = f"/exec/{reply['Id']}/start"
         return reply["Id"], *await self.engine.request("POST", start, {}, attach=True)
 
@@ -1833,20 +1927,58 @@ class DockerRuntime:
         token = spec.env.get(base.EXEC_TOKEN, uuid4().hex)
         labelled = summary["Labels"].get(ENV, "{}")
         machine = json.loads(labelled) if spec.user == "agent" else {}
+        sent = {"HOME": base.HOMES[spec.user]} | machine | spec.env
         env = {
-            name: value
-            for name, value in (machine | spec.env).items()
-            if name not in base.PROXY_NAMES
+            name: value for name, value in sent.items() if name not in base.PROXY_NAMES
         } | {base.EXEC_TOKEN: token}
         stdin = spec.stdin is not None
         exec_id, reader, writer = await self._start(
             container, launched(spec.argv, spec.user), user, spec.cwd,
-            [f"{k}={v}" for k, v in env.items()], stdin,
+            [f"{k}={v}" for k, v in env.items()], stdin, token,
         )  # fmt: skip
         if stdin:
             writer.write(spec.stdin)
             writer.write_eof()
         return _Exec(self, container, user, spec, exec_id, token, reader, writer)
+
+    def kept(self, token: str) -> Path | None:
+        named = token.isascii() and token.replace("_", "").isalnum()
+        return self.execs / token if self.execs and named else None
+
+    def keep(self, token: str, exec_id: str = "") -> None:
+        """Keeps an exec's engine id under its token, or forgets it with none."""
+        if (path := self.kept(token)) and exec_id:
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            path.write_text(exec_id)
+        elif path:
+            path.unlink(missing_ok=True)
+
+    async def end_orphan(self, instance_id: str, token: str) -> int | None:
+        """The exit code of a command a dead hostboxd started, once the engine says
+        its exec has ended, after a kill while it runs. None when no id was kept."""
+        try:
+            exec_id = (path := self.kept(token)) and path.read_text()
+        except OSError:
+            exec_id = None
+        if not exec_id:
+            return None
+        view = _Exec.__new__(_Exec)
+        view.runtime, view.exec_id, view.token = self, exec_id, token
+        view.killed = False
+        found, seen = await self.engine.request("GET", f"/exec/{exec_id}/json")
+        unstarted = found == 200 and not seen["Running"] and seen["ExitCode"] is None
+        if unstarted:  # made, and never started: no command to end, now or later
+            pass
+        elif (summary := await self._summary(instance_id)) is not None:
+            view.seen = seen if found == 200 else {}
+            said = view.seen.get("ProcessConfig", {}).get("user")
+            view.container = summary["Id"]
+            view.user = said or exec_as(summary["Labels"], "agent")
+            await view.kill()
+            found, seen = await self.engine.request("GET", f"/exec/{exec_id}/json")
+        self.keep(token)
+        code = seen.get("ExitCode") if found == 200 else None
+        return 137 if code is None else code
 
     async def open_stream(
         self, instance_id: str, target: base.StreamTarget

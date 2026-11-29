@@ -7,6 +7,7 @@ from docker_rig import DockerRun
 
 from hostbox.engine.reconciler import RENEW_LEASE
 from hostbox.runtime import base
+from hostbox.runtime.fake import COUNTER
 
 pytestmark = pytest.mark.docker
 
@@ -244,6 +245,25 @@ def test_a_reader_behind_a_killed_command_gets_all_it_wrote(docker_runtimes):
     asyncio.run(scenario())
 
 
+def test_a_kill_sent_as_an_exec_starts_ends_it(docker_runtimes):
+    """The engine answers the start before the command has its token, which a kill
+    finds it by: about 1 kill in 20 sent at once came before it on Engine 29.1."""
+    counted = "cat /data/count 2>/dev/null | wc -l"
+
+    async def scenario():
+        runtime = await started(docker_runtimes)
+        spec = base.ExecSpec(["bash", "-c", COUNTER], "/data", {}, None, "agent", 60)
+        for _ in range(40):
+            handle = await runtime.exec("i-a", spec)
+            await handle.kill()
+            assert (await asyncio.wait_for(handle.wait(), 5)).signal == 9
+        lines = (await guest(runtime, counted))[1]
+        await asyncio.sleep(0.3)
+        assert (await guest(runtime, counted))[1] == lines
+
+    asyncio.run(scenario())
+
+
 def test_a_job_writes_its_log_and_exit_code(docker_runtimes):
     async def scenario():
         runtime = await started(docker_runtimes)
@@ -283,3 +303,31 @@ def test_a_guest_runs_under_the_cgroup_parent(docker_runtimes):
         asyncio.run(scenario())
     finally:
         in_the_engines_vm(f"rmdir /sys/fs/cgroup/{parent} || true")
+
+
+@pytest.mark.parametrize("lines", [
+    "RUN ln -s data /spill\nVOLUME /spill",
+    "RUN mkdir /a && ln -s /data /a/spill\nVOLUME /a/spill",
+])  # fmt: skip
+def test_an_image_tagged_by_hand_gets_no_machine_through_a_link(
+    docker_runtimes, tmp_path, lines
+):
+    (tmp_path / "Dockerfile").write_text(f"FROM hostbox-template-base\n{lines}\n")
+    tag = f"hostbox-contract-{uuid4().hex[:12]}:by-hand"
+    built = ["docker", "build", "-q", "-t", tag, str(tmp_path)]
+    digest = subprocess.run(built, check=True, capture_output=True, text=True).stdout
+
+    async def refused():
+        runtime = docker_runtimes()
+        runtime.digest, way = digest.strip(), r"follow the link /a?/?spill onto"
+        try:
+            with pytest.raises(base.HostRefused, match=way):
+                await started(lambda: runtime)
+            assert await runtime.list_instances() == []
+        finally:
+            runtime.lose_every_instance()  # so the image can go
+
+    try:
+        asyncio.run(refused())
+    finally:
+        subprocess.run(["docker", "rmi", "--no-prune", tag], check=True)

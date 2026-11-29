@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +30,9 @@ const (
 	msNosuid, msNodev, msNoexec                                   = 2, 4, 8
 	exitGrace, pipeMost                                           = 100 * time.Millisecond, 1 << 20
 	leasePath, leaseEvery, shortLeaseFlag                         = "/run/hostbox/lease", 5 * time.Second, "--test-short-lease"
+	imageEnvPath, imageEnvMost                                    = "/etc/hostbox/env.json", 1 << 20
+	imageVolumesPath, volumesMost, agentPath                      = "/etc/hostbox/volumes.json", 16, "/usr/local/bin/hostbox-agent"
+	spill                                                         = "size=64m,nr_inodes=4096,mode=1777"
 )
 
 var users = map[string]uint32{"agent": 1000, "init": 1001, "desktop": 1002}
@@ -193,14 +198,136 @@ func oomKills() string {
 	return count
 }
 
+// imageList is a JSON array of strings the export writes into the root, since a root
+// carries no image config, read whole or not at all, and never blocking. A root
+// exported before the file has none, and gives nil.
+func imageList(path string) ([]string, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var info os.FileInfo
+	var content []byte
+	var entries []string
+	if err == nil {
+		defer file.Close()
+		info, err = file.Stat()
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file (mode %v)", path, info.Mode())
+	}
+	if err == nil {
+		content, err = io.ReadAll(io.LimitReader(file, imageEnvMost+1))
+	}
+	if err == nil && len(content) > imageEnvMost {
+		err = fmt.Errorf("%s is over %d bytes", path, imageEnvMost)
+	}
+	if err == nil {
+		err = json.Unmarshal(content, &entries)
+	}
+	return entries, err
+}
+
+// imageEnv is the image's Env, as NAME=value. One that cannot be read whole gives
+// nothing, and the agent goes on.
+func imageEnv(path string) []string {
+	entries, err := imageList(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: the image's env is ignored:", err)
+		return nil
+	}
+	var kept []string
+	for _, entry := range entries {
+		if name, _, ok := strings.Cut(entry, "="); ok && name != "" && !strings.ContainsRune(entry, 0) {
+			kept = append(kept, entry)
+		} else {
+			fmt.Fprintf(os.Stderr, "hostbox-agent: the image's env entry %q is ignored\n", entry)
+		}
+	}
+	return kept
+}
+
+// declaredPaths is where the agent mounts the tmpfs a Docker machine gets at each path
+// the image declares a volume at, which the export lists, parents first: the first 16,
+// each absolute and clean, but / and any that would cover or be in what the agent
+// itself mounts or reads, its folder /etc/hostbox, or the agent the kernel runs. A
+// root can be made by other means than the export, so the agent checks it too.
+func declaredPaths(path string) []string {
+	paths, err := imageList(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: the image's volumes are ignored:", err)
+		return nil
+	}
+	guarded := []string{"/etc/hostbox", agentPath}
+	for _, m := range mountPlan() {
+		guarded = append(guarded, m.target)
+	}
+	var kept []string
+	for _, target := range paths {
+		why := ""
+		if !filepath.IsAbs(target) || filepath.Clean(target) != target || target == "/" {
+			why = "it is not an absolute, clean path other than /"
+		} else if len(kept) == volumesMost {
+			why = fmt.Sprintf("only the first %d are", volumesMost)
+		}
+		for _, folder := range guarded {
+			if why == "" && (within(target, folder) || within(folder, target)) {
+				why = "it would cover or be in " + folder
+			}
+		}
+		if why != "" {
+			fmt.Fprintf(os.Stderr, "hostbox-agent: the image's volume %q is not mounted: %s\n", target, why)
+		} else {
+			kept = append(kept, target)
+		}
+	}
+	return kept
+}
+
+func within(path, folder string) bool {
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+var theImagesEnv = sync.OnceValue(func() []string { return imageEnv(imageEnvPath) })
+
+// commandEnv is what a container's exec gets: the default PATH, the image's Env over
+// it, and the request's over both. Of a name given twice, exec keeps the last.
+func commandEnv(image []string, req map[string]string) []string {
+	env := append([]string{"PATH=" + os.Getenv("PATH")}, image...)
+	for name, value := range req {
+		env = append(env, name+"="+value)
+	}
+	return env
+}
+
+// launch is how the Docker runtime runs an argv for agent and desktop: bash's exec,
+// which replaces bash, so the command keeps its argv[0], its pid, and its stdio.
+var launch = []string{"-c", `exec -- "$@"`, "bash"}
+
+// wrapped is whether a command starts through launch: a bare name whose PATH, the last
+// in its env, is not the agent's own. bash then finds the name on that PATH as the
+// command's user, with the kernel's own checks. Anything else starts as it always has.
+func wrapped(name string, env []string) bool {
+	path := ""
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
+			path = value
+		}
+	}
+	return name != "bash" && !strings.Contains(name, "/") && path != os.Getenv("PATH")
+}
+
 func run(conn io.ReadWriteCloser, req request, uid uint32) {
 	kills := oomKills()
+	env := commandEnv(theImagesEnv(), req.Env)
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
-	cmd.Dir = req.Cwd
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	for name, value := range req.Env {
-		cmd.Env = append(cmd.Env, name+"="+value)
+	if wrapped(req.Argv[0], env) {
+		// A root with no bash starts the name as it would on the agent's PATH.
+		if bash := exec.Command("bash", slices.Concat(launch, req.Argv)...); bash.Err == nil {
+			cmd = bash
+		}
 	}
+	cmd.Dir, cmd.Env = req.Cwd, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if os.Getuid() == 0 {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: uid}

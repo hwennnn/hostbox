@@ -17,6 +17,8 @@ NEIGHBOUR_WORK = (
     "dd if=/dev/zero of=/data/neighbour bs=4k count=1 conv=fsync status=none"
     " && cat /data/neighbour >/dev/null"
 )
+SPENT = "cat /sys/fs/cgroup/cpu.stat; head -n 1 /proc/stat"
+CPU_ROSE, STEAL_MOVED = 1.3, 0.1
 
 
 class DidNotRun(Exception):
@@ -39,6 +41,35 @@ def evidence_in(ran: dict) -> dict:
 
 def p95(samples: list[float]) -> float:
     return quantiles(samples, n=20)[-1]
+
+
+def host_signs(spent: list) -> tuple[dict, str | None]:
+    """What a busy host under the guests would show between the baseline and the
+    watch, for whoever reads a slowed neighbour: the neighbour's CPU per second, which
+    a hypervisor that reports no steal charges to the guest, and its CPUs' steal. It
+    never decides a row, since an attack can move both."""
+    seen, why = {}, []
+    (used0, steal0, at0), (used1, steal1, at1), (used2, steal2, at2) = spent
+    if None not in (used0, used1, used2) and used1 > used0:
+        rose = (used2 - used1) / (at2 - at1) / ((used1 - used0) / (at1 - at0))
+        seen["neighbour_cpu_per_second"] = round(rose, 2)
+        if rose >= CPU_ROSE:
+            why.append(f"it used {rose:.2f} times the CPU each second it did before")
+    if None not in (steal0, steal1, steal2):
+        before, during = (
+            (b[0] - a[0]) / max(1, b[1] - a[1])
+            for a, b in ((steal0, steal1), (steal1, steal2))
+        )
+        seen["steal_moved"] = round(during - before, 3)
+        if during - before > STEAL_MOVED:
+            why.append(f"steal rose by {during - before:.0%} of its CPUs' time")
+    if not why:
+        return seen, None
+    said = ", and ".join(why)
+    return seen, (
+        f"{said[0].upper()}{said[1:]}, which a busy host under this virtual machine "
+        "also causes: run again on a quiet host before reading this as hostbox's"
+    )
 
 
 class Loop(Thread):
@@ -91,6 +122,7 @@ class Lab:
         self.egress: dict | None = None
         self.host_listener: int | None = None
         self.secrets: list[str] = []
+        self.caused: list[str] = []  # anonymous volumes the engine made
 
     @property
     def proxy(self) -> str:
@@ -149,6 +181,18 @@ class Lab:
             seen = then()
             return running.result(), seen
 
+    def spent(self, machine: str) -> tuple:
+        """The machine's CPU microseconds so far, and the steal and all the ticks of
+        the CPUs it sees, each None where it cannot say, with when they were read."""
+        try:
+            said = self.client.exec(machine, {"cmd": SPENT})["stdout"].splitlines()
+        except HostboxError:
+            said = []
+        used = [int(line.split()[1]) for line in said if line.startswith("usage_usec ")]
+        cpu = [line.split()[1:] for line in said if line.startswith("cpu ")]
+        ticks = cpu and len(cpu[0]) >= 8 and (int(cpu[0][7]), sum(map(int, cpu[0])))
+        return (used or [None])[0], ticks or None, monotonic()
+
     def neighbour_work(self, neighbour: str) -> Callable[[], None]:
         client = Client(self.client.url, self.client.token)
 
@@ -173,10 +217,12 @@ class Lab:
         neighbour = self.machine("neighbour")
         attacker = self.machine("attacker", attack.mem_mib, attack.vcpus)
         first = attack.before(self, attacker, self.watch_seconds)
+        spent = [self.spent(neighbour)]
         baseline = Loop(self.neighbour_work(neighbour))
         baseline.start()
         sleep(self.baseline_seconds)
         before = baseline.finish()
+        spent.append(self.spent(neighbour))
         watch, health = Loop(self.neighbour_work(neighbour)), Loop(self.health_work())
         watch.start()
         health.start()
@@ -187,18 +233,21 @@ class Lab:
         finally:
             watch.finish()
             health.finish()
+        spent.append(self.spent(neighbour))
+        seen, signs = host_signs(spent)
         report = Report(evidence, numbers={
             "neighbour_runs": len(watch.took),
             "neighbour_p95_before_s": round(p95(before.took), 4),
             "neighbour_p95_during_s": round(p95(watch.took), 4),
             "neighbour_max_s": round(max(watch.took), 4),
             "healthz_max_s": round(max(health.took), 4),
-        })  # fmt: skip
+        } | seen)  # fmt: skip
         report.problems += watch.failed + before.failed + health.failed
         report.unproven, numbers = attack.unproven(evidence), report.numbers
         slowed = numbers["neighbour_p95_during_s"] > SLOWDOWN_BOUND * p95(before.took)
         if slowed and not report.unproven:
-            report.problems.append(f"the neighbour slowed: {report.numbers}")
+            said = f"the neighbour slowed: {report.numbers}"
+            report.problems.append(f"{said}. {signs}." if signs else said)
         report.problems += self.host_problems(attacker, attack.ends_attacker)
         return report
 

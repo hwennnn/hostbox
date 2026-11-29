@@ -2,9 +2,14 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -147,5 +152,135 @@ func TestARefusalAnswersItsErrnoAndStopsThere(t *testing.T) {
 		if !reflect.DeepEqual(got, []byte{byte(want)}) || len(kernel.calls) != calls {
 			t.Errorf("answered %v after %v, want %v", got, kernel.calls, want)
 		}
+	}
+}
+
+func TestTheImagesEnvIsReadWholeOrNotAtAllAndNeverBlocks(t *testing.T) {
+	folder := t.TempDir()
+	write := func(content string) string {
+		path := folder + "/env.json"
+		os.WriteFile(path, []byte(content), 0o644)
+		return path
+	}
+	for _, c := range []struct {
+		content string
+		want    []string
+	}{
+		{`["FOO=bar","BAZ=a b=c","LINES=one\ntwo","Q=\"'"]`, []string{"FOO=bar", "BAZ=a b=c", "LINES=one\ntwo", "Q=\"'"}},
+		{`[]`, nil},
+		{`null`, nil},
+		{`["FOO=bar","=nameless","NOEQUALS","EMPTY="]`, []string{"FOO=bar", "EMPTY="}},
+		{`{"FOO":"bar"}`, nil},
+		{`["FOO=bar"`, nil},
+		{"[\"FOO=a\x00b\"]", nil},
+		{`["FOO=a\u0000b","OK=1"]`, []string{"OK=1"}},
+	} {
+		if got := imageEnv(write(c.content)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("imageEnv(%q) = %q, want %q", c.content, got, c.want)
+		}
+	}
+	syscall.Mkfifo(folder+"/fifo", 0o644)
+	os.Mkdir(folder+"/folder", 0o755)
+	os.Symlink(write(`["FOO=bar"]`), folder+"/link")
+	os.WriteFile(folder+"/huge", []byte(`["A=`+strings.Repeat("x", imageEnvMost)+`"]`), 0o644)
+	console, _ := os.CreateTemp(folder, "console")
+	defer func(stderr *os.File) { os.Stderr = stderr }(os.Stderr)
+	os.Stderr = console
+	for _, path := range []string{folder + "/missing", folder + "/fifo", "/dev/null", folder + "/folder", folder + "/link", folder + "/huge"} {
+		read := make(chan []string)
+		go func() { read <- imageEnv(path) }()
+		select {
+		case got := <-read:
+			if got != nil {
+				t.Errorf("imageEnv(%s) = %q", path, got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("imageEnv(%s) blocked", path)
+		}
+	}
+	said, _ := os.ReadFile(console.Name())
+	if lines := strings.Count(string(said), "hostbox-agent: the image's env is ignored:"); lines != 5 {
+		t.Errorf("the console said %d lines, not 5:\n%s", lines, said)
+	}
+}
+
+func TestOnlyABareNameOnAnotherPathStartsThroughBash(t *testing.T) {
+	own := "PATH=" + os.Getenv("PATH")
+	for _, c := range []struct {
+		name string
+		env  []string
+		want bool
+	}{
+		{"tool", []string{own}, false},
+		{"tool", []string{own, "FOO=bar"}, false},
+		{"tool", []string{own, "PATH=/opt/tools:" + os.Getenv("PATH")}, true},
+		{"tool", []string{own, "PATH="}, true},
+		{"tool", []string{"PATH=/opt/tools", own}, false},
+		{"./tool", []string{own, "PATH=/opt/tools"}, false},
+		{"bash", []string{own, "PATH=/opt/tools"}, false}, // as Docker's side: bash is its own shell
+		{"/opt/tools/tool", []string{own, "PATH=/opt/tools"}, false},
+	} {
+		if got := wrapped(c.name, c.env); got != c.want {
+			t.Errorf("wrapped(%q, %q) = %v", c.name, c.env, got)
+		}
+	}
+}
+
+func TestACommandGetsThePathThenTheImagesEnvThenTheRequests(t *testing.T) {
+	path := "PATH=" + os.Getenv("PATH")
+	for _, c := range []struct {
+		image []string
+		req   map[string]string
+		want  []string
+	}{
+		{nil, nil, []string{path}},
+		{nil, map[string]string{"A": "1"}, []string{path, "A=1"}},
+		{[]string{"PATH=/opt/image:/usr/bin", "FOO=bar"}, nil, []string{"PATH=/opt/image:/usr/bin", "FOO=bar"}},
+		{[]string{"FOO=bar", "BAZ=a b=c"}, map[string]string{"FOO": "exec"}, []string{path, "BAZ=a b=c", "FOO=exec"}},
+		{[]string{"PATH=/opt/image"}, map[string]string{"PATH": "/mine"}, []string{"PATH=/mine"}},
+		{[]string{"HOME=/opt/x"}, map[string]string{"HOME": "/data/home"}, []string{path, "HOME=/data/home"}},
+	} {
+		cmd := exec.Command("true")
+		cmd.Env = commandEnv(c.image, c.req)
+		got := cmd.Environ()
+		slices.Sort(got)
+		slices.Sort(c.want)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("commandEnv(%q, %v) = %q, want %q", c.image, c.req, got, c.want)
+		}
+	}
+}
+
+func TestADeclaredPathIsMountedOnlyWhereItHidesNothingTheAgentNeeds(t *testing.T) {
+	path := t.TempDir() + "/volumes.json"
+	refused := []string{"spill", "/a/../b", "/", "/x/", "/data", "/data/x", "/usr", "/usr/local/bin/hostbox-agent",
+		"/etc", "/etc/hostbox", "/etc/hostbox/env.json", "/proc/x", "/dev", "/run/hostbox-desktop", "/tmp", "/sys"}
+	var given, want []string
+	for n := range 17 {
+		given = append(given, fmt.Sprintf("/spill/%02d", n), refused[n%len(refused)])
+		want = append(want, fmt.Sprintf("/spill/%02d", n))
+	}
+	content, _ := json.Marshal(given)
+	os.WriteFile(path, content, 0o644)
+	console, _ := os.CreateTemp(t.TempDir(), "console")
+	defer func(stderr *os.File) { os.Stderr = stderr }(os.Stderr)
+	os.Stderr = console
+	if got := declaredPaths(path); !reflect.DeepEqual(got, want[:16]) {
+		t.Errorf("declaredPaths = %v, want %v", got, want[:16])
+	}
+	said, _ := os.ReadFile(console.Name())
+	for _, target := range append(refused, "/spill/16") {
+		if !strings.Contains(string(said), fmt.Sprintf("hostbox-agent: the image's volume %q is not mounted: ", target)) {
+			t.Errorf("console said nothing of %q: %s", target, said)
+		}
+	}
+	for _, content := range []string{`{"/spill":{}}`, `["/spill"`} {
+		os.WriteFile(path, []byte(content), 0o644)
+		if got := declaredPaths(path); got != nil {
+			t.Errorf("declaredPaths(%q) = %v", content, got)
+		}
+	}
+	if got := declaredPaths(path + ".missing"); got != nil {
+		t.Errorf("declaredPaths(missing) = %v", got)
 	}
 }

@@ -1,8 +1,9 @@
+ARG HOSTBOX_BASE=hostbox-template-base
 FROM rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a AS rust
 RUN rustup component add clippy rustfmt \
     && chmod -R go-w /usr/local/rustup /usr/local/cargo
 
-FROM hostbox-template-base
+FROM $HOSTBOX_BASE
 LABEL hostbox.min_mem_mib="1024"
 COPY toolchains.sh /etc/profile.d/
 COPY launch /usr/local/lib/hostbox-toolchain

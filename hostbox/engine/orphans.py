@@ -26,16 +26,31 @@ async def kill_orphan(store: Store, runtime: Runtime, row: t.Exec) -> bool:
     phases = {i.phase: i.instance_id for i in instances if i.machine_id == machine_id}
     if "starting" in phases or any(i.machine_id == machine_id for i in images):
         return False
+    code = KILLED_EXIT_CODE
     if "ready" in phases:
-        spec = ExecSpec(kill_by_token(row.id), "/", {}, None, "agent", KILL_SECONDS)
-        status = await (await runtime.exec(phases["ready"], spec)).wait()
-        if status.timed_out:
-            raise RuntimeUnavailable(f"the kill of {row.id} did not finish")
+        code = await ended(runtime, phases["ready"], row.id)
+    elif hasattr(runtime, "keep"):
+        runtime.keep(row.id)  # its guest is gone, and the engine's id with it
     now = datetime.now(UTC)
     took = int((now - row.started_at).total_seconds() * 1000)
-    ended = replace(row, exit_code=KILLED_EXIT_CODE, duration_ms=took)
-    await store.write(lambda tx: tx.end_exec(ended, now), records=True)
+    ended_row = replace(row, exit_code=code, duration_ms=took)
+    await store.write(lambda tx: tx.end_exec(ended_row, now), records=True)
     return True
+
+
+async def ended(runtime: Runtime, instance_id: str, token: str) -> int:
+    """The command's exit code once it has ended. Docker's engine says whether the
+    exec ended; elsewhere only the guest's kill can, by the token."""
+    if hasattr(runtime, "end_orphan") and (
+        code := await runtime.end_orphan(instance_id, token)
+    ) is not None:
+        return code
+    spec = ExecSpec(kill_by_token(token), "/", {}, None, "agent", KILL_SECONDS)
+    status = await (await runtime.exec(instance_id, spec)).wait()
+    if status.exit_code != 0:  # the kill's 0 alone says nothing of it is left
+        said = "did not finish" if status.timed_out else f"said {status.exit_code}"
+        raise RuntimeUnavailable(f"the kill of {token} {said}: it may still run")
+    return KILLED_EXIT_CODE
 
 
 async def keep_killing(store: Store, runtime: Runtime, row: t.Exec) -> None:

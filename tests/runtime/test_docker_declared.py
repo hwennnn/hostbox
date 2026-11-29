@@ -125,6 +125,15 @@ def test_an_image_whose_declaration_cannot_be_read_is_not_made_into_a_machine():
         assert engine.bodies == {}
 
 
+def test_a_version_whose_image_is_gone_is_refused_before_anything_is_made():
+    """Were the create sent, an image put back meanwhile would get the engine's
+    own volumes with no cover."""
+    engine = Engine({"/spill": {}}, inspected=404)
+    with pytest.raises(base.HostRefused, match="is gone from the Docker engine"):
+        created(engine)
+    assert engine.bodies == {}
+
+
 def test_a_holder_and_a_copy_helper_cover_the_declared_volumes_read_only():
     engine = Engine(images=[image(DIGEST, "base", "latest", DECLARED)])
     runtime = DockerRuntime("ours", AsyncMock(request=engine.request))

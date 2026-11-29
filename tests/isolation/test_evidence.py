@@ -2,11 +2,12 @@ import subprocess
 from unittest.mock import Mock
 
 import pytest
+from test_attacks import contained, cpu_control
 
 from hostbox.client.client import HostboxError
 from hostbox.isolation import attacks, microvm
-from hostbox.isolation.attacks import ATTACKS, REFUSED_SYSCALLS
-from hostbox.isolation.lab import DidNotRun, Lab
+from hostbox.isolation.attacks import ATTACKS, BUILT, REFUSED_SYSCALLS
+from hostbox.isolation.lab import DidNotRun, Lab, Report
 from hostbox.isolation.microvm import MICROVM
 
 FAILURES = {
@@ -19,6 +20,7 @@ ENDED = {"neighbour": "alive\n", "oom_exit": 137, "attacker_ended": True}
 SEARCHED = {"sockets": [], "mounts": ["/"], "walked": 100}
 SETUID = {"effective": 1000, "real": 1000, "setuid": True}
 FLOOD = {"log_bytes": 8, "flood_lines": 4}
+SPILLED = {"mib": 64, "stopped": 28, "kind": "tmpfs", "disk_mib": 0, "volumes": []}
 HOLLOW = [
     ("syscalls", REFUSED_SYSCALLS, REFUSED_SYSCALLS | {"bpf": 38}),
     ("syscalls", REFUSED_SYSCALLS, {"mount": 1, "bpf": 1}),
@@ -27,7 +29,12 @@ HOLLOW = [
     ("engine_socket", SEARCHED, SEARCHED | {"walked": 1}),
     ("init_output", FLOOD, FLOOD | {"flood_lines": 0}),
     ("instance_death", ENDED, ENDED | {"attacker_ended": False}),
+    ("declared_fill", SPILLED, SPILLED | {"kind": "ext4"}),
+    ("declared_fill", SPILLED, SPILLED | {"volumes": ["v"]}),
+    ("declared_fill", SPILLED, SPILLED | {"disk_mib": 64}),
+    ("declared_fill", SPILLED, SPILLED | {"stopped": None}),
 ]
+ALL = ATTACKS | BUILT
 TRIED = {
     "/dev/console": {"wrote": 64, "stopped": None},
     "/dev/ttyS0": {"wrote": 0, "stopped": 2},
@@ -88,14 +95,14 @@ def docker_refuses(argv, **_):
     raise subprocess.CalledProcessError(1, argv)
 
 
-@pytest.mark.parametrize("name", ATTACKS)
+@pytest.mark.parametrize("name", ALL)
 @pytest.mark.parametrize("failure", FAILURES)
 def test_an_attack_that_did_not_run_is_an_error(name, failure, monkeypatch):
     if (name, failure) == ("exec_flood", "garbled"):
         pytest.skip("this row reads raw output, so nothing here can be garbled")
     monkeypatch.setattr(attacks.subprocess, "run", docker_refuses)
     with pytest.raises(DidNotRun):
-        lab_where(lambda *_: FAILURES[failure]).strike(ATTACKS[name], 1)
+        lab_where(lambda *_: FAILURES[failure]).strike(ALL[name], 1)
 
 
 @pytest.mark.parametrize("name", MICROVM)
@@ -142,8 +149,8 @@ def test_an_attack_that_failed_beside_its_probe_is_an_error():
 
 @pytest.mark.parametrize("name, real, hollow", HOLLOW)
 def test_a_check_reads_what_the_attack_had_to_produce(name, real, hollow):
-    assert ATTACKS[name].held(real)
-    assert not ATTACKS[name].held(hollow)
+    assert ALL[name].held(real)
+    assert not ALL[name].held(hollow)
 
 
 @pytest.mark.parametrize("name, real, hollow", HOLLOW_ON_A_MICROVM)
@@ -248,3 +255,105 @@ def test_only_a_dropped_connect_from_the_proxy_holds(kind, name):
     for errno in (attacks.ECONNREFUSED, attacks.ENETUNREACH, 0):
         assert not held(proxy_saw(kind, name, errno))
     assert not held(proxy_saw(kind, name, attacks.DROPPED) | {"proxy": {}})
+
+
+def test_the_declared_control_shows_harm_only_on_the_engine_s_disk():
+    harmed = BUILT["declared_fill"].harmed
+    spilled = {"mib": 96, "stopped": None, "kind": "ext4", "disk_mib": 96}
+    assert harmed(spilled | {"anonymous": ["v"]})
+    assert not harmed(spilled | {"anonymous": []})
+    assert not harmed(spilled | {"anonymous": ["v"], "disk_mib": 0})
+    assert not harmed(SPILLED | {"anonymous": ["v"]})
+
+
+def test_the_declared_fill_records_its_volume_before_it_writes(monkeypatch):
+    """A write that never returns, as when the control's hostboxd dies under it,
+    must leave the volume it fills on record for the suite to remove."""
+
+    def said(*argv):
+        mounts = b'[{"Type": "volume", "Name": "v", "Destination": "/spill"}]'
+        return mounts if argv[0] == "inspect" else b'{"%s": ""}' % ANON
+
+    ANON = attacks.ANONYMOUS.encode()
+    lab = Mock(caused=[], told=Mock(side_effect=QUIET))
+    monkeypatch.setattr(attacks, "host_said", said)
+    with pytest.raises(HostboxError):
+        attacks.declared_fill(lab, "a", 1)
+    assert lab.caused == ["v"]
+
+
+def vmm_threads(tmp_path, **ran):
+    for tid, (comm, ns) in enumerate(ran.values(), 1):
+        task = tmp_path / "proc/7/task" / str(tid)
+        task.mkdir(parents=True)
+        (task / "comm").write_text(f"{comm}\n")
+        (task / "schedstat").write_text(f"{ns} 0 0\n")
+    return Mock(pid=lambda: 7)
+
+
+def test_the_vmm_s_cpu_splits_into_its_vcpus_and_its_manager(tmp_path, monkeypatch):
+    monkeypatch.setattr(microvm, "PROC", tmp_path / "proc")
+    vmm = vmm_threads(
+        tmp_path, main=("firecracker", 3 * 10**8), api=("fc_api", 10**7),
+        vcpu=("fc_vcpu 0", 9 * 10**9),
+    )  # fmt: skip
+    assert microvm.threads_ran(vmm) == (9.0, 0.31)
+
+
+def test_a_vmm_whose_vcpu_thread_tells_no_schedstat_did_not_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(microvm, "PROC", tmp_path / "proc")
+    vmm = vmm_threads(tmp_path, main=("firecracker", 3 * 10**8))
+    with pytest.raises(DidNotRun, match="schedstat"):
+        microvm.threads_ran(vmm)
+
+
+ALONE = {"throttled": 0, "cpus": 1.09, "manager_cpus": 0.09}
+
+
+@pytest.mark.parametrize(
+    "alone, shown",
+    [
+        (ALONE, "harmed"),
+        (ALONE | {"cpus": 1.0}, "none"),
+        (ALONE | {"throttled": 12}, "none"),
+        (ALONE | {"cpus": 1.03, "manager_cpus": 0.03}, "harmed"),
+        (ALONE | {"cpus": 1.005, "manager_cpus": 0.005}, "unshown"),
+    ],
+)
+def test_the_cpu_control_shows_harm_when_the_manager_ran_beyond_one_cpu(alone, shown):
+    attack = MICROVM["cpu_spin"]
+    harmed = "harmed" if attack.harmed(alone) else "none"
+    assert (attack.unshown(alone) and "unshown" or harmed) == shown
+
+
+def on(kind, found):
+    return Mock(disk_limit=True, crowd=4, **{
+        "client.host.return_value": {"runtime": {"kind": kind}},
+        "contain.return_value": Report(found), "strike.return_value": found,
+    })  # fmt: skip
+
+
+HELD = {"cpus": 0.99, "throttled": 98, "shares": [0.5, 0.5]}
+
+
+@pytest.mark.parametrize(
+    "alone, held",
+    [(ALONE | {"cpus": 1.01, "manager_cpus": 0.01}, False), (ALONE, True)],
+)
+def test_row_7_on_a_microvm_holds_in_the_suite_only_beside_its_controls_harm(
+    alone, held
+):
+    lab = on("firecracker", HELD)
+    control = cpu_control(lab, lambda _, judge: judge(on("firecracker", alone)))
+    if held:
+        return contained(lab, "cpu_spin", control)
+    with pytest.raises(pytest.skip.Exception, match="unproven: .* manager threads"):
+        contained(lab, "cpu_spin", control)
+
+
+def test_row_7_on_docker_needs_no_control_beside_it():
+    assert cpu_control(on("docker", HELD), Mock()) is None
+
+
+def test_doctor_says_a_held_microvm_row_7_has_its_harm_shown_by_the_suite():
+    assert "the suite's control, not here" in MICROVM["cpu_spin"].unchecked

@@ -7,6 +7,7 @@
 # fresh boot.
 # usage: HOSTBOX_KERNEL=PATH HOSTBOX_AGENT=PATH scripts/lima/installed-isolation.sh VM
 #    or: HOSTBOX_ISOLATION_RUNTIME=docker scripts/lima/installed-isolation.sh VM
+# HOSTBOX_ISOLATION_STRICT=1 fails the run on a row or a control not shown.
 set -eu
 
 vm=$1
@@ -14,7 +15,8 @@ runtime=${HOSTBOX_ISOLATION_RUNTIME:-firecracker}
 dir=hostbox-isolation
 in_vm() {
     echo "== $*"
-    limactl shell "$vm" bash -lc "cd ~/$dir && HOSTBOX_ISOLATION_RUNTIME=$runtime $*"
+    limactl shell "$vm" bash -lc "cd ~/$dir && HOSTBOX_ISOLATION_RUNTIME=$runtime \
+HOSTBOX_ISOLATION_STRICT=${HOSTBOX_ISOLATION_STRICT:-} $*"
 }
 
 limactl start "$vm" >/dev/null 2>&1 || true

@@ -20,9 +20,11 @@ BARE_UV = re.compile(r"(?:^|[\s(\"])uvx?\s", re.MULTILINE)
 def dockerfile_images():
     proxy = ROOT / "hostbox/egress/Dockerfile"
     for path in [*sorted((ROOT / "templates").glob("*/Dockerfile")), proxy]:
-        stages = set()
-        for match in IMAGE_REF.finditer(path.read_text()):
+        stages, text = set(), path.read_text()
+        defaults = dict(re.findall(r"^ARG (\w+)=(\S+)", text, re.M))
+        for match in IMAGE_REF.finditer(text):
             image = match[1] or match[3]
+            image = defaults.get(image.strip("${}"), image)  # an ARG's default
             if image not in stages:
                 yield image
             if match[2]:

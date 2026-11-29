@@ -307,6 +307,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (f"{TEMPLATES}/*", folder),
     (f"{TEMPLATES}/vmlinux-*", plain),
     (f"{TEMPLATES}/*-*.ext4", plain),
+    (f"{TEMPLATES}/*-*.hosts", plain),
     (f"{TEMPLATES}/.*.new", plain),
     (f"{TEMPLATES}/*/*", shaped(MARKER_FORM)),
     (FOUND, found_record),

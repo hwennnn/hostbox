@@ -332,6 +332,7 @@ def started_runtime(
         holding=(lambda template_id: True) if installed else None, uids=uids,
         made=lambda: builds.tagging(dirs().data, wait=False),
         before=frozenset(found.get("images", ())), named=named,
+        execs=dirs().run / "execs",
     )  # fmt: skip
     try:
         version = asyncio.run(runtime.version())

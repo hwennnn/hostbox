@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -23,6 +24,7 @@ const (
 	// same on amd64 and arm64.
 	rndAddEntropy = 0x40085203
 	rndReseedCRNG = 0x5207
+	oPath         = 0x200000 // O_PATH, the same on amd64 and arm64
 )
 
 type guestRandom struct{}
@@ -54,6 +56,11 @@ func becomeInit() {
 		os.MkdirAll(m.target, 0o755)
 		if err := syscall.Mount(m.source, m.target, m.fstype, m.flags, m.data); err != nil {
 			fmt.Fprintln(os.Stderr, "hostbox-agent: mount", m.target, err)
+		}
+	}
+	for _, target := range declaredPaths(imageVolumesPath) {
+		if err := mountDeclared("/", target); err != nil {
+			fmt.Fprintln(os.Stderr, "hostbox-agent: the image's volume", target, "is not mounted:", err)
 		}
 	}
 	if err := makeLease(); err != nil {
@@ -90,6 +97,53 @@ func becomeInit() {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// mountDeclared mounts a declared path's tmpfs onto the folder reach opened, so no link
+// in the root takes it onto /data or anything else.
+func mountDeclared(root, target string) error {
+	folder, err := reach(root, target)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(folder)
+	at := fmt.Sprintf("/proc/self/fd/%d", folder)
+	return syscall.Mount("tmpfs", at, "tmpfs", msNosuid|msNodev|msNoexec, spill)
+}
+
+// reach opens the folder at target under root one part at a time, through no symlink,
+// and makes a part that is missing, which only a tmpfs mounted before can hold.
+func reach(root, target string) (int, error) {
+	folder, err := syscall.Open(root, oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	for _, part := range strings.Split(target[1:], "/") {
+		if err != nil {
+			return -1, err
+		}
+		folder, err = step(folder, part)
+	}
+	return folder, err
+}
+
+// step opens the folder part in folder, which it closes.
+func step(folder int, part string) (int, error) {
+	defer syscall.Close(folder)
+	const flags = oPath | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+	next, err := syscall.Openat(folder, part, flags, 0)
+	if err == syscall.ENOENT && syscall.Mkdirat(folder, part, 0o755) == nil {
+		next, err = syscall.Openat(folder, part, flags, 0)
+	}
+	if err != nil {
+		return -1, err
+	}
+	var info syscall.Stat_t
+	if err = syscall.Fstat(next, &info); err == nil && info.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		err = fmt.Errorf("%s is a link, which is not followed, or a file", part)
+	}
+	if err != nil {
+		syscall.Close(next)
+		return -1, err
+	}
+	return next, nil
 }
 
 // makeLease gives the lease and its folder to init, as hostbox-init makes them in a

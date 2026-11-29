@@ -62,6 +62,57 @@ def test_a_built_base_has_nothing_left_to_upgrade_from_the_pin():
     assert "\n0 upgraded, 0 newly installed" in said.stdout, said.stdout
 
 
+def volumes() -> set[str]:
+    argv = ["docker", "volume", "ls", "-q"]
+    return set(subprocess.run(argv, capture_output=True, check=True).stdout.split())
+
+
+@pytest.mark.docker
+def test_an_export_makes_no_volume_and_the_mount_point_of_each_declared_path(tmp_path):
+    name = f"spill-{uuid4().hex[:12]}"
+    (tmp_path / "Dockerfile").write_text("FROM hostbox-template-base\nVOLUME /spill\n")
+    (tmp_path / "agent").write_bytes(b"#!/bin/sh\n")
+    template.build("base")
+    image, before = template.build(name, dockerfile=tmp_path / "Dockerfile"), volumes()
+    try:
+        template.export(name, tmp_path / "agent", tmp_path / "root", ref=image)
+        assert volumes() <= before
+        said = debugfs(tmp_path / "root", "cat /etc/hostbox/volumes.json").stdout
+        assert json.loads(said) == ["/spill"]
+        made = debugfs(tmp_path / "root", "stat /spill").stdout
+        assert "Type: directory" in made and re.search(r"User:\s+0\s+Group:\s+0", made)
+    finally:
+        listed = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        tag = f"hostbox-template-{name}"
+        tags = subprocess.run([*listed, tag], capture_output=True).stdout.split()
+        subprocess.run(["docker", "rmi", "--no-prune", *map(bytes.decode, tags)])
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(("lines", "why"), [
+    ("VOLUME /usr/local/bin/hostbox-agent", "VOLUME /usr/local/bin/hostbox-agent, "
+     "which would hide /usr/local/bin/hostbox-agent, which a machine needs"),
+    ("RUN ln -s data /spill\nVOLUME /spill", "it declares VOLUME /spill, and /spill "
+     "is a link to data in the image, which the guest agent would not mount through"),
+])  # fmt: skip
+def test_a_declared_path_that_would_take_what_a_root_needs_is_refused(tmp_path, lines,
+                                                                      why):  # fmt: skip
+    name = f"taken-{uuid4().hex[:12]}"
+    (tmp_path / "Dockerfile").write_text(f"FROM hostbox-template-base\n{lines}\n")
+    (tmp_path / "agent").write_bytes(b"#!/bin/sh\n")
+    template.build("base")
+    try:
+        with pytest.raises(template.Refused) as said:
+            image = template.build(name, dockerfile=tmp_path / "Dockerfile")
+            template.export(name, tmp_path / "agent", tmp_path / "root", ref=image)
+        assert why in str(said.value) and not (tmp_path / "root").exists()
+    finally:
+        listed = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        tag = f"hostbox-template-{name}"
+        tags = subprocess.run([*listed, tag], capture_output=True).stdout.split()
+        subprocess.run(["docker", "rmi", "--no-prune", *map(bytes.decode, tags)])
+
+
 @pytest.mark.docker
 def test_exported_filesystem_has_the_users_and_the_agent(tmp_path):
     template.build("base")
@@ -81,6 +132,10 @@ def test_exported_filesystem_has_the_users_and_the_agent(tmp_path):
     data = debugfs(rootfs, "stat /data").stdout
     assert re.search(r"User:\s+1000\s+Group:\s+1000", data)
     assert "not found" in debugfs(rootfs, "stat /.dockerenv").stderr
+    env = json.loads(debugfs(rootfs, "cat /etc/hostbox/env.json").stdout)
+    assert env == json.loads(template.image_env("hostbox-template-base")) != []
+    stat = debugfs(rootfs, "stat /etc/hostbox/env.json").stdout
+    assert re.search(r"User:\s+0\s+Group:\s+0", stat) and "Mode:  0644" in stat
     assert "Filesystem volume name:   hostbox:256\n" in debugfs(rootfs, "stats").stdout
     assert rootfs.stat().st_uid == os.getuid()
 
@@ -227,3 +282,52 @@ def test_the_export_tools_are_not_listed_as_a_template(monkeypatch):
     words = [word for argv in calls for word in argv]
     assert "hostbox-template-export" not in words
     assert not any(word.startswith("hostbox.template=") for word in words)
+
+
+@pytest.mark.kvm
+def test_a_root_that_lists_data_or_a_link_to_it_keeps_the_disk_there(tmp_path):
+    """A root can be made by other means than the export, so the agent itself mounts
+    no tmpfs on /data, by its name or through a link, says so, and serves on."""
+    template.build("base")
+    rootfs, data, vsock = tmp_path / "base.ext4", tmp_path / "data.ext4", tmp_path / "v"
+    template.export("base", Path(os.environ["HOSTBOX_AGENT"]), rootfs)
+    (tmp_path / "volumes.json").write_text('["/data", "/ok", "/spill"]')
+    (tmp_path / "edit").write_text(
+        "rm /etc/hostbox/volumes.json\nwrite /in/volumes.json /etc/hostbox/volumes.json"
+        "\nmkdir /ok\nsymlink /spill /data\n"
+    )
+    tools = ["docker", "run", "--rm", "--network", "none", "-v", f"{tmp_path}:/in"]
+    tools += ["--label", "hostbox.tools=export", "--entrypoint"]
+    edit = ["debugfs", template.tools(), "-w", "-f", "/in/edit", "/in/base.ext4"]
+    subprocess.run([*tools, *edit], check=True, capture_output=True)
+    with data.open("wb") as disk:
+        disk.truncate(64 * 2**20)
+    subprocess.run([*tools, "mkfs.ext4", template.tools(), "-q", "/in/data.ext4"])
+    drives = [{"drive_id": "rootfs", "path_on_host": str(rootfs),
+               "is_root_device": True, "is_read_only": True},
+              {"drive_id": "data", "path_on_host": str(data),
+               "is_root_device": False, "is_read_only": False}]  # fmt: skip
+    args = f"{BOOT_ARGS.read_text().strip()} 8250.nr_uarts=1 console=ttyS0"
+    config = {"boot-source": {"kernel_image_path": os.environ["HOSTBOX_KERNEL"],
+              "boot_args": args}, "drives": drives,
+              "machine-config": {"vcpu_count": 1, "mem_size_mib": 256},
+              "vsock": {"guest_cid": 3, "uds_path": str(vsock)}}  # fmt: skip
+    (tmp_path / "vm.json").write_text(json.dumps(config))
+    argv = [os.environ["HOSTBOX_FIRECRACKER"], "--no-api", "--config-file"]
+    for write in ("echo kept > /data/kept && sync && cat /data/kept", "cat /data/kept"):
+        vsock.unlink(missing_ok=True)
+        with (tmp_path / "console").open("wb") as log:
+            vm = subprocess.Popen([*argv, str(tmp_path / "vm.json")], stdout=log,
+                                  stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        try:
+            assert first_answer(vsock, vm) == "ok\n"
+            mounts = guest_shell(vsock, "grep -E ' /(data|ok|spill) ' /proc/mounts")
+            assert [line.split()[:3] for line in mounts.splitlines()] == [
+                ["/dev/vdb", "/data", "ext4"], ["tmpfs", "/ok", "tmpfs"]]
+            assert guest_shell(vsock, write) == "kept\n"
+        finally:
+            vm.kill()
+            vm.wait()
+        said = (tmp_path / "console").read_text(errors="replace")
+        assert 'volume "/data" is not mounted: it would cover or be in /data' in said
+        assert "volume /spill is not mounted: spill is a link, which is not" in said

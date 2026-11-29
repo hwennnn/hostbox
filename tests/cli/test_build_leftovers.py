@@ -3,6 +3,7 @@ what it names, and no tag, container, folder, or record that is not the dead run
 
 import fcntl
 import json
+from pathlib import Path
 
 import pytest
 from test_template_build import GOOD, FakeDocker, dockerfile  # noqa: F401
@@ -69,6 +70,28 @@ def test_a_killed_firecracker_build_is_cleaned_by_the_next(
     monkeypatch.setattr(template, "export", export)
     data, argv = box.at("/var/lib/hostbox"), ["template", "build", "dev"]
     dead_then_rerun(monkeypatch, docker, data, argv, at)
+
+
+@pytest.mark.parametrize("vm", [False, True])
+def test_a_killed_installs_build_unpacked_its_sources_where_the_next_removes_them(
+    request, monkeypatch, tmp_path, vm
+):
+    """Not in /tmp, which no build or purge reads: in a folder its record names."""
+    docker = request.getfixturevalue("host" if vm else "release")[1]
+    data, contexts = tmp_path / ("root/var/lib/hostbox" if vm else "data"), []
+
+    def build(*argv, text=True, step=None):
+        if argv[0] == "build" or contexts:
+            contexts.append(Path(argv[-1]))
+            raise Killed
+        return docker(*argv, text=text)
+
+    monkeypatch.setattr(template, "docker", build)
+    with pytest.raises(Killed):
+        main(["template", "build", "dev"])
+    [run] = [record.stem for record in (data / "builds").glob("*.json")]
+    assert contexts[0].parent.parent == data
+    assert contexts[0].parent.name.startswith(f".export-{run}")
 
 
 def test_a_build_that_still_runs_is_left_alone(dockerfile, monkeypatch, tmp_path):  # noqa: F811

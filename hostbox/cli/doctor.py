@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 
 from hostbox.cli.commands import counted, older, show, table
 from hostbox.cli.host import held, owner, target
-from hostbox.cli.template import size
+from hostbox.cli.template import size, unlisted
 from hostbox.client.client import Client, HostboxError
 from hostbox.client.hosts import reach
 from hostbox.host import debian, working
@@ -21,6 +21,13 @@ from hostbox.isolation.microvm import MICROVM
 
 NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Linux host"
 ALLOWLIST = {"mode": "allowlist", "hosts": ["pypi.org"]}
+VERDICTS = ("held", "failed", "unproven", "skipped", "not applicable")
+VERDICT = {
+    "ready": "Ready: every row this install runs held.",
+    "failed": "Not ready: a row failed.",
+    "unproven": "Not ready, and no row failed: a row not shown here is not a pass.",
+}
+UNPROVEN_EXIT = 6
 ON_A_NETWORK = (9, 10, 11)
 PRUNES = (
     "the engine reported {} prunes, and hostboxd put back {} holders or template tags, "
@@ -272,6 +279,12 @@ def older_machines(box) -> tuple[Finding, ...]:
     return (Finding("Templates", Verdict.WARN, ". ".join([*said, MOVE])),)
 
 
+def unlisted_hosts(box) -> tuple[Finding, ...]:
+    found = (answer(box, "/v1/templates") or {}).get("templates", [])
+    said = unlisted(found, lambda: answer(box, "/v1/host") or {})
+    return (Finding("Templates", Verdict.WARN, ". ".join(said)),) if said else ()
+
+
 def packages(box) -> tuple[Finding, ...]:
     return (found,) if (found := debian.finding(box)) else ()
 
@@ -315,8 +328,8 @@ def tried(lab: Lab, attack) -> dict:
                 "said": said}  # fmt: skip
     if attack.needs_guest_root and not lab.guest_root:
         said = "this row needs root in the guest, which only the test template has"
-        return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
-                "said": said}  # fmt: skip
+        return {"row": attack.row, "attack": attack.title,
+                "verdict": "not applicable", "said": said}  # fmt: skip
     if attack.needs_host_root and not host_root():
         return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
                 "said": NO_HOST_ROOT}  # fmt: skip
@@ -332,7 +345,7 @@ def tried(lab: Lab, attack) -> dict:
         problems = [f"the attack did not run: {why}"]
     finally:
         lab.clean()
-    verdict = "failed" if problems else "skipped" if unproven else "held"
+    verdict = "failed" if problems else "unproven" if unproven else "held"
     said = "; ".join(problems) or unproven or attack.unchecked
     return {"row": attack.row, "attack": attack.title, "verdict": verdict,
             "said": said}  # fmt: skip
@@ -360,14 +373,19 @@ def contained(client: Client, attacks: dict, lab=Lab) -> dict:
         rows.append(tried(lab(client, crowd=size), attack))
         if attack.row in ON_A_NETWORK:
             rows.append(on_allowlist(lab(client, crowd=size), attack))
-    held, failed, skipped = (
-        sum(row["verdict"] == verdict for row in rows)
-        for verdict in ("held", "failed", "skipped")
+    said = ", ".join(
+        f"{sum(row['verdict'] == verdict for row in rows)} {verdict}"
+        for verdict in VERDICTS
     )
-    said = f"{held} held, {failed} failed, {skipped} skipped."
+    unshown = [
+        f"row {row['row']}, {row['attack']}: {row['said']}"
+        for row in rows if row["verdict"] in ("unproven", "skipped")
+    ]  # fmt: skip
+    failed = any(row["verdict"] == "failed" for row in rows)
+    verdict = "failed" if failed else "unproven" if unshown else "ready"
     return {
-        "rows": rows, "ready": failed == 0,
-        "summary": f"{said} A skipped row is not a pass.",
+        "rows": rows, "ready": verdict == "ready", "verdict": verdict,
+        "summary": "\n".join([f"{said}.", VERDICT[verdict], *unshown]),
     }  # fmt: skip
 
 
@@ -386,13 +404,13 @@ def run(_: None, args) -> int:
             vm = client.host()["runtime"]["kind"] == "firecracker"
             found = contained(client, MICROVM if vm else ATTACKS)
         show(args, found, isolation_text(found))
-        return 0 if found["ready"] else 1
+        return {"ready": 0, "failed": 1}.get(found["verdict"], UNPROVEN_EXIT)
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))
     found = report(facts, brief=not args.json, now=now)
     more = upgrade_left(box) + copies_left(box) + packages(box) + pruned(box)
     more += missing(box) + orphaned(box) + outside_pool(box) + older_machines(box)
-    more += older_holders(box) + old_agents(box) + huge_pages(box)
+    more += older_holders(box) + old_agents(box) + huge_pages(box) + unlisted_hosts(box)
     found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
     show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))

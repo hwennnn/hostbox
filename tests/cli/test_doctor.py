@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import json
 import os
@@ -84,7 +85,10 @@ def test_isolation_counts_a_skip_apart_and_never_as_a_pass():
         "open": attack(4, needs_disk_limit=True),
     }, ScriptedLab)  # fmt: skip
     assert [row["verdict"] for row in found["rows"]] == ["held", "skipped"]
-    assert found["summary"].startswith("1 held, 0 failed, 1 skipped.")
+    assert found["summary"].startswith(
+        "1 held, 0 failed, 0 unproven, 1 skipped, 0 not applicable."
+    )
+    assert (found["ready"], found["verdict"]) == (False, "unproven")
     assert "no disk_pool" in found["rows"][1]["said"]
     assert ScriptedLab.cleaned == 1
 
@@ -113,11 +117,51 @@ def test_isolation_skips_a_crowd_it_has_no_room_for():
     assert row["verdict"] == "skipped"
 
 
-def test_isolation_skips_a_row_that_needs_root_in_the_guest():
+def test_a_row_that_needs_root_in_the_guest_is_not_applicable_and_blocks_nothing():
     rooted = dataclasses.replace(attack(19, Report({})), needs_guest_root=True)
-    found = contained(client(), {"death": rooted}, ScriptedLab)
-    assert found["rows"][0]["verdict"] == "skipped"
-    assert found["summary"].startswith("0 held, 0 failed, 1 skipped.")
+    found = contained(client(), {"held": attack(1, Report({})), "death": rooted},
+                      ScriptedLab)  # fmt: skip
+    assert found["rows"][1]["verdict"] == "not applicable"
+    assert found["summary"].startswith(
+        "1 held, 0 failed, 0 unproven, 0 skipped, 1 not applicable."
+    )
+    assert (found["ready"], found["verdict"]) == (True, "ready")
+
+
+def test_isolation_with_every_row_skipped_is_not_ready():
+    found = contained(client(), {"open": attack(4, needs_disk_limit=True)}, ScriptedLab)
+    assert (found["ready"], found["verdict"]) == (False, "unproven")
+    assert "row 4, attack 4: this install has no disk_pool" in found["summary"]
+
+
+def test_isolation_names_an_unproven_row_and_why_beside_the_verdict():
+    moved = attack(8, Report({}, unproven="unproven on this disk: it moved"))
+    found = contained(client(), {"held": attack(1, Report({})), "io": moved},
+                      ScriptedLab)  # fmt: skip
+    assert (found["ready"], found["verdict"]) == (False, "unproven")
+    said = isolation_text(found).splitlines()
+    assert "Not ready, and no row failed: a row not shown here is not a pass." in said
+    assert "row 8, attack 8: unproven on this disk: it moved" in said
+
+
+def test_isolation_is_ready_only_when_every_row_held():
+    rows = {"a": attack(1, Report({})), "b": attack(2, Report({}))}
+    found = contained(client(), rows, ScriptedLab)
+    assert (found["ready"], found["verdict"]) == (True, "ready")
+    assert found["summary"].endswith("Ready: every row this install runs held.")
+
+
+@pytest.mark.parametrize(
+    "verdict, code", [("ready", 0), ("failed", 1), ("unproven", 6)]
+)
+def test_isolation_exits_by_its_verdict(monkeypatch, capsys, verdict, code):
+    found = {"rows": [], "ready": verdict == "ready", "verdict": verdict, "summary": ""}
+    host = Mock()
+    host.host.return_value = {"runtime": {"kind": "docker"}}
+    monkeypatch.setattr(doctor, "reach", lambda _: contextlib.nullcontext(host))
+    monkeypatch.setattr(doctor, "contained", lambda *_: found)
+    assert doctor.run(None, Namespace(isolation=True, json=True)) == code
+    assert json.loads(capsys.readouterr().out)["verdict"] == verdict
 
 
 def test_isolation_never_asks_for_harm():
@@ -229,10 +273,10 @@ def test_isolation_runs_rows_9_to_11_again_on_an_allowlist_machine(monkeypatch, 
         assert (f"attack {row}, allowlist", verdict) in names
 
 
-def test_isolation_prints_an_unproven_row_as_skipped_and_never_held():
+def test_isolation_prints_an_unproven_row_as_unproven_and_never_held():
     moved = attack(8, Report({}, unproven="unproven on this disk"), held=False)
     row = contained(client(), {"io": moved}, ScriptedLab)["rows"][0]
-    assert (row["verdict"], row["said"]) == ("skipped", "unproven on this disk")
+    assert (row["verdict"], row["said"]) == ("unproven", "unproven on this disk")
     harmed = attack(8, Report({}, ["it slowed"], unproven="unproven on this disk"))
     assert contained(client(), {"io": harmed}, ScriptedLab)["rows"][0]["verdict"] == (
         "failed"

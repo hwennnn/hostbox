@@ -174,9 +174,9 @@ def run(test):
     return run_test
 
 
-async def start(agent, *argv, timeout_seconds=9):
+async def start(agent, *argv, timeout_seconds=9, env=None):
     reader, writer = await asyncio.open_unix_connection(agent)
-    request = {"argv": argv, "cwd": "/", "env": {}, "user": "agent"}
+    request = {"argv": argv, "cwd": "/", "env": env or {}, "user": "agent"}
     body = json.dumps(request | {"timeout_seconds": timeout_seconds}).encode()
     writer.write(wire.frame(wire.EXEC, body))
     return reader, writer
@@ -234,6 +234,26 @@ async def test_end_of_stdin_and_a_failed_start_are_reported(agent):
     reader, writer = await start(agent, "/no/such")
     assert b"/no/such" in (await wire.read_frame(reader))[1]
     assert (await exit_status(reader)).exit_code == 127
+
+
+@run
+async def test_a_bare_name_on_another_path_is_found_by_bash_as_the_kernel_does(
+    agent, tmp_path
+):
+    for folder, said in (("real/bin", "intended"), ("bin", "wrong")):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "tool").write_text(f"#!/bin/sh\necho {said}\n")
+        (tmp_path / folder / "tool").chmod(0o755)
+    (tmp_path / "real/sub").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real/sub")
+    env = {"PATH": f"{tmp_path}/link/../bin:/usr/bin:/bin"}
+    reader, _ = await start(agent, "tool", env=env)
+    assert await wire.read_frame(reader) == (wire.STDOUT, b"intended\n")
+    reader, _ = await start(agent, "no-such-tool", env=env)
+    assert b"no-such-tool: not found" in (await wire.read_frame(reader))[1]
+    assert (await exit_status(reader)).exit_code == 127
+    reader, _ = await start(agent, *SH, "kill -9 $$", env=env)  # bash is gone
+    assert await exit_status(reader) == ExitStatus(137, 9, False, False)
 
 
 @run

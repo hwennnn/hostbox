@@ -16,16 +16,36 @@ class DockerUnderTest(DockerRuntime):
         subprocess.run(f"{found} | xargs -r docker rm -f", shell=True, check=True)
 
 
+def made_template(dockerfile: Path, made: list[str]) -> tuple[str, str]:
+    """A template built from `dockerfile`, its id kept in `made` for `untagged`."""
+    made.append(f"contract-{uuid4().hex[:12]}")
+    return made[-1], build(made[-1], dockerfile=dockerfile)
+
+
+def untagged(made: list[str]) -> None:
+    for template_id in made:
+        tag = f"hostbox-template-{template_id}"
+        listed = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", tag]
+        tags = subprocess.run(listed, check=True, capture_output=True, text=True)
+        rmi = ["docker", "rmi", "--no-prune", *tags.stdout.split()]
+        if tags.stdout.split():  # a template the build refused has none
+            subprocess.run(rmi, check=True, capture_output=True)
+
+
 class DockerRun:
     guest_write_seconds = 10
 
     def __init__(self):
         self.run = uuid4().hex
         self.install_ids = {}
+        self.templates = []
 
     def __call__(self, name="ours"):
         install_id = self.install_ids.setdefault(name, f"{name}-{self.run}")
         return DockerUnderTest(install_id)
+
+    def template(self, dockerfile: Path) -> tuple[str, str]:
+        return made_template(dockerfile, self.templates)
 
     def clean(self):
         """Containers go first: one install's helper can hold another's volume."""
@@ -43,6 +63,7 @@ class DockerRun:
         ]
         for line in lines:
             subprocess.run(line, shell=True, check=True, capture_output=True)
+        untagged(self.templates)
 
 
 @pytest.fixture

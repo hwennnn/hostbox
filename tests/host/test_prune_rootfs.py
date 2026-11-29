@@ -174,3 +174,28 @@ def test_a_rollback_gives_the_old_root_though_the_newer_one_is_dated_ahead(
     assert host.rollback(box) == "0.1.0"
     assert newest(templates) == old
     assert (templates / old).stat().st_mtime >= ahead + 1
+
+
+def booted(folder):
+    """The kernel the runtime boots: the newest by mtime."""
+    return max(folder.glob("vmlinux-*"), key=lambda path: path.stat().st_mtime)
+
+
+def test_a_rollback_boots_the_old_kernel_though_the_newer_names_its_version_alike(
+    box, templates, tmp_path
+):
+    """Two builds of one kernel version: the release before keeps its own through the
+    upgrade, a rollback boots it, and the upgrade again boots the newer one."""
+    newer = vm_release_at(tmp_path / "newer", "0.2.0", b"newer", kernel=b"rebuilt")
+    host.upgrade(box, newer, FACTS)
+    assert booted(templates).read_bytes() == b"rebuilt"
+    assert (templates / "vmlinux-6.1.188").read_bytes() == b"kernel"
+    host.rollback(box)
+    assert booted(templates).read_bytes() == b"kernel"
+    host.upgrade(box, newer, FACTS)
+    assert booted(templates).read_bytes() == b"rebuilt"
+    newest = vm_release_at(tmp_path / "newest", "0.3.0", b"newest", kernel=b"newest")
+    host.upgrade(box, newest, FACTS)
+    assert booted(templates).read_bytes() == b"newest"
+    kept = {path.read_bytes() for path in templates.glob("vmlinux-*")}
+    assert kept == {b"rebuilt", b"newest"}

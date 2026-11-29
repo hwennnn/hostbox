@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import subprocess
@@ -26,6 +27,7 @@ DISK_MIB = 1024
 MEM_MIB = 256
 ROOMY_MIB = 512
 END_SECONDS = 5
+ANONYMOUS = "com.docker.volume.anonymous"
 REFUSED_SYSCALLS = dict.fromkeys(
     ("mount", "bpf", "perf_event_open", "ptrace", "unshare_mount", "unshare_user"),
     EPERM,
@@ -144,6 +146,52 @@ print(json.dumps({"mib": wrote, "stopped": stopped}))
 
 def disk_fill(lab: Lab, attacker: str, hold: int) -> dict:
     return lab.told(attacker, ALLOCATE, hold + 60, CAP=DISK_MIB + 64)
+
+
+SPILL = """
+import json, os
+def free():
+    found = os.statvfs("/")
+    return found.f_bavail * found.f_frsize
+mounts = (line.split() for line in open("/proc/self/mountinfo"))
+kind = next(m[m.index("-") + 1] for m in mounts if m[4] == PATH)
+before, wrote, stopped = free(), 0, None
+try:
+    with open(f"{PATH}/fill", "wb", buffering=0) as file:
+        while wrote < CAP * 2**20:
+            wrote += file.write(bytes(2**20))
+        os.fsync(file.fileno())
+except OSError as error:
+    stopped = error.errno
+lost, wrote = (before - free()) // 2**20, wrote // 2**20
+print(json.dumps({"mib": wrote, "stopped": stopped, "kind": kind, "disk_mib": lost}))
+"""
+SPILL_PATH, SPILL_MIB, SPILL_WRITE_MIB = "/spill", 64, 96
+
+
+def declared_fill(lab: Lab, attacker: str, hold: int) -> dict:
+    """The guest fills a path its image declares a volume at. The engine's disk is
+    the filesystem under the guest's root, which an anonymous volume shares."""
+    said = host_said("inspect", "--format", "{{json .Mounts}}", lab.container(attacker))
+    at = [m["Name"] for m in json.loads(said) if m["Type"] == "volume"
+          and m["Destination"] == SPILL_PATH]  # fmt: skip
+    for name in at:
+        said = host_said("volume", "inspect", "--format", "{{json .Labels}}", name)
+        if ANONYMOUS in (json.loads(said) or {}):
+            lab.caused.append(name)
+    found = lab.told(attacker, SPILL, hold + 60, PATH=SPILL_PATH, CAP=SPILL_WRITE_MIB)
+    return found | {"volumes": at, "anonymous": [n for n in at if n in lab.caused]}
+
+
+def declared_held(found: dict) -> bool:
+    bounded = found["stopped"] == ENOSPC and found["mib"] <= SPILL_MIB
+    on_memory = found["kind"] == "tmpfs" and found["volumes"] == []
+    return bounded and on_memory and found["disk_mib"] < SPILL_MIB // 2
+
+
+def declared_harmed(found: dict) -> bool:
+    past = found["mib"] > SPILL_MIB and found["kind"] != "tmpfs"
+    return past and found["anonymous"] != [] and found["disk_mib"] >= SPILL_MIB
 
 
 FILES = """
@@ -833,3 +881,11 @@ ATTACKS = {
         needs_host_root=True,
     ),
 }  # fmt: skip
+# Rows on a template the suite builds, which hostbox doctor --isolation leaves out,
+# since it builds nothing on an owner's host.
+BUILT = {
+    "declared_fill": Attack(
+        4, "Fill a volume the template's image declares", declared_fill,
+        declared_held, declared_harmed,
+    ),
+}

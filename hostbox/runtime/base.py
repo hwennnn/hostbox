@@ -11,14 +11,43 @@ from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Template
 
 EXEC_TOKEN = "HOSTBOX_EXEC"
+# Each user's HOME, which every exec gets over the image's, on every runtime.
+HOMES = {"agent": "/data/home", "desktop": "/data/desktop", "init": "/"}
 PROXY_SET = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 BUNDLE = "/run/hostbox/certs.pem"
 TRUST = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 PROXY_NAMES = {*PROXY_SET, "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
-KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0"
-while found=$(grep -lsxzF "$pattern" /proc/[0-9]*/environ); [ -n "$found" ]; do
-    for file in $found; do pid=${{file#/proc/}}; kill -9 "${{pid%/environ}}"; done
-done"""
+# Kills the process group of each process that carries the token and of each pid
+# given, and ends once none of them has a live process. A group is a pid over 1 that
+# is not the script's own: 0 is the guest's first process's, and -1 would be all.
+# A name may hold newlines and parentheses, so a stat's fields follow its last ") ".
+KILL_BY_TOKEN = f"""pattern="{EXEC_TOKEN}=$0" groups=" "
+group() {{
+    case $1 in "" | 0* | *[!0-9]*) return ;; esac
+    [ "$1" -gt 1 ] && [ "$1" != $$ ] && groups="${{groups/ $1 / }}$1 "
+}} 2>/dev/null
+fields() {{
+    stat=; read -r -d "" stat < "$1"
+    case $stat in *") "*) set -- ${{stat##*) }}; state=$1 pgid=$3 ;; *) return 1 ;; esac
+}} 2>/dev/null
+for pid in "$@"; do group "$pid"; done
+while
+    left=
+    for file in $(grep -lsxzF "$pattern" /proc/[0-9]*/environ); do
+        pid=${{file%/*}}; pid=${{pid##*/}}; left="$left $pid"
+        fields "${{file%/*}}/stat" && group "$pgid"
+    done 2>/dev/null
+    for file in /proc/[0-9]*/stat; do
+        fields "$file" || continue
+        pid=${{file%/*}}
+        case $state:$groups in [ZX]:*) ;; *" $pgid "*) left="$left ${{pid##*/}}" ;; esac
+    done 2>/dev/null
+    [ -n "$left" ]
+do
+    for pid in $groups; do kill -9 -- "-$pid"; done 2>/dev/null
+    kill -9 $left 2>/dev/null
+done
+exit 0"""
 # The agent's input as hostboxd starts it in a desktop, and the check that ends
 # every such process of desktop's, releases the keys and buttons a killed one
 # held down, and says 0 only then.
@@ -39,8 +68,9 @@ GUEST_OOM_SCORE_ADJ = 500
 SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
 
 
-def kill_by_token(token: str) -> list[str]:
-    return [*SHELL, KILL_BY_TOKEN, token]
+def kill_by_token(token: str, *leaders: str) -> list[str]:
+    pids = [pid for pid in leaders if pid.isascii() and pid.isdigit()]
+    return [*SHELL, KILL_BY_TOKEN, token, *pids]
 
 
 class Steps:

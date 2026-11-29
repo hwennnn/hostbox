@@ -6,8 +6,12 @@
 #     and installs it.
 #   suite [ARGS]: runs every row of the runtime against the installed hostboxd, and each
 #     control on a hostboxd of its own, then checks that the engine kept no image or
-#     holder the suite made. ARGS go to pytest, as -k disk_fill does.
-#   doctor: hostbox doctor --isolation, as the owner runs it, against the install.
+#     holder the suite made. ARGS go to pytest, as -k disk_fill does. Its last line
+#     from pytest counts the rows held, failed, unproven, and skipped, and the controls
+#     harmed, failed, unshown, and skipped. HOSTBOX_ISOLATION_STRICT=1 fails the step on
+#     an unproven row or an unshown control, as for a release's evidence.
+#   doctor: hostbox doctor --isolation, as the owner runs it, against the install. A
+#     verdict of unproven passes the step, unless HOSTBOX_ISOLATION_STRICT=1.
 #   booted: hostboxd is running, and the pool is mounted as the installer mounts it.
 #   restart: an allowlist machine keeps its egress across a restart of hostboxd, the
 #     host sees the proxy namespace on Firecracker, and on Docker the guest, asked
@@ -69,6 +73,7 @@ $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumbe
     sudo env "PATH=$bin:$PATH" HOME=/root PYTHONDONTWRITEBYTECODE=1 \
         HOSTBOX_ISOLATION_INSTALLED=1 HOSTBOX_ISOLATION_CONTROLS=1 HOSTBOX_ISOLATION_POOL=$pool \
         "HOSTBOX_ISOLATION_LAB={\"crowd\": $crowd}" \
+        "HOSTBOX_ISOLATION_STRICT=${HOSTBOX_ISOLATION_STRICT:-}" \
         .venv/bin/python -m pytest -v -rsP -p no:cacheprovider -m "$(mark)" \
         -k "$runtime" tests/isolation/test_attacks.py "$@" || status=1
     if [ -n "$pool" ]; then
@@ -90,7 +95,12 @@ $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumbe
     exit "${status:-0}"
     ;;
 doctor)
-    sudo hostbox doctor --isolation
+    # hostbox doctor exits 6 when no row failed and a row was not shown held.
+    sudo hostbox doctor --isolation || status=$?
+    if [ "${status:-0}" = 6 ] && [ "${HOSTBOX_ISOLATION_STRICT:-}" != 1 ]; then
+        status=0
+    fi
+    exit "${status:-0}"
     ;;
 booted)
     [ "$(systemctl is-active hostboxd)" = active ] || fail "hostboxd is not running"

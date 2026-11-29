@@ -26,6 +26,12 @@ from hostbox.egress.proxy import Proxy
 from hostbox.runtime import base, guest_files
 
 COUNTER = 'i=0; while :; do i=$((i+1)); echo "$$ $i" >> /data/count; sleep 0.05; done'
+EMPTIED = "env -i bash -c 'while :; do echo x >> /data/{}; sleep 0.05; done'"
+HIDDEN_FILES = ("/data/child", "/data/grandchild", "/data/main")
+# A command that leaves no process with its token: a child, a grandchild that its
+# parent leaves, and the command itself, each with an empty environment.
+HIDDEN = f"{EMPTIED.format('child')} & ({EMPTIED.format('grandchild')} &); \
+exec {EMPTIED.format('main')}"
 TRAP_TERM = (
     "trap 'touch /data/term; exit' TERM; touch /data/armed; "
     "while :; do sleep 0.05; done"
@@ -564,6 +570,9 @@ class FakeRuntime:
                 memory.counts[pid] += 1
                 line = f"{pid} {memory.counts[pid]}\n".encode()
                 files["/data/count"] = files.get("/data/count", b"") + line
+            elif script == HIDDEN:
+                for path in HIDDEN_FILES:
+                    files[path] = files.get(path, b"") + b"x\n"
 
     def _files_at(self, instance: _Instance, path: str) -> dict[str, bytes] | None:
         if path.startswith("/data/"):
@@ -599,7 +608,7 @@ class FakeRuntime:
             self._write(instance, MARKS[line], b"")
         if line in SCRIPTED:
             return replace(_finished(0), parts=SCRIPTED[line])
-        if line in (COUNTER, TRAP_TERM, FLOOD, WRITES_THEN_HANGS, WEB):
+        if line in (COUNTER, HIDDEN, TRAP_TERM, FLOOD, WRITES_THEN_HANGS, WEB):
             memory = instance.memory
             pid = max(memory.counts, default=1) + 1
             memory.counts[pid] = 0

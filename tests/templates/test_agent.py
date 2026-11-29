@@ -18,6 +18,7 @@ from hostbox.egress import docker as egress
 from hostbox.runtime.docker_socket import find_docker_socket
 
 ROOT = Path(__file__).parents[2]
+NAMED = "ARG HOSTBOX_BASE=hostbox-template-base\nFROM $HOSTBOX_BASE\n"
 LISTED, FAKE = "listed.hostbox.test", f"not-a-credential-{uuid4().hex}"
 LAUNCH = (
     "import sys, functools, weaken, hostbox.daemon as d, hostbox.runtime.docker as r\n"
@@ -66,7 +67,7 @@ def images():
 
 def test_agent_declares_its_default_hosts_and_checks_each_download():
     source = (ROOT / "templates/agent/Dockerfile").read_text()
-    assert source.startswith("FROM hostbox-template-base\n")
+    assert source.startswith(NAMED)
     label = re.search(r"hostbox\.egress_hosts='(.*?)'", source)[1]
     hosts = ["api.anthropic.com", "pypi.org", "files.pythonhosted.org"]
     assert json.loads(label) == [*hosts, "registry.npmjs.org"]
