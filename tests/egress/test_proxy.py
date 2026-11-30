@@ -3,6 +3,8 @@ import json
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 from contextlib import suppress
 
@@ -23,6 +25,10 @@ def hello(name: str) -> bytes:
     with pytest.raises(ssl.SSLWantReadError):
         tls.do_handshake()
     return out.read()
+
+
+async def told(path: str, request: bytes) -> bytes:
+    return await asyncio.to_thread(control.send, path, request)
 
 
 def fragment(record: bytes, at: int = 40) -> bytes:
@@ -192,11 +198,11 @@ def test_policy_and_counts_travel_over_the_control_socket():
         async with await asyncio.start_unix_server(control.serve(proxy), path):
             ca = {"cert": "c", "key": "k"}
             asked = json.dumps({"policy": [entry], "authority": ca}).encode()
-            assert json.loads(await control.send(path, asked)) == {"ok": True}
+            assert json.loads(await told(path, asked)) == {"ok": True}
             assert proxy.policy == {("10.0.0.2", "10.0.0.3"): (2, "m_b", {"a.org"}, ())}
             assert proxy.authority == ca
             proxy.tallies["m_b", "allowed"] += 1
-            said = json.loads(await control.send(path, b'{"counts": 1}'))
+            said = json.loads(await told(path, b'{"counts": 1}'))
         row = {"machine": "m_b", "result": "allowed", "count": 1}
         assert said == {"counts": [row]}
 
@@ -342,6 +348,36 @@ BAD = {"missing field": [CHANGED, {}],
        "entry not an object": [CHANGED, "x"], "not a list": {"local": LOOP}}
 
 
+HAND_OVER = """
+import io, json, socket, sys, threading
+from hostbox.egress import control
+listener = socket.socket(socket.AF_UNIX)
+control.SOCKET = sys.argv[1]
+listener.bind(control.SOCKET)
+listener.listen()
+def answer():
+    with listener.accept()[0] as peer:
+        while peer.recv(65536):
+            pass
+        peer.sendall(b'{"ok": true}')
+threading.Thread(target=answer).start()
+sys.stdin = io.StringIO("[]")
+failed = control.main(["policy"])
+heavy = ["asyncio", "ssl", "hostbox.egress.proxy", "hostbox.egress.authority"]
+print(json.dumps([failed, [name for name in heavy if name in sys.modules]]))
+"""
+
+
+def test_handing_the_proxy_a_policy_loads_neither_the_proxy_nor_asyncio():
+    """hostboxd hands each policy over in an exec of its own, on every machine's
+    create and delete with egress, so the exec pays for each module it loads."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        argv = [sys.executable, "-c", HAND_OVER, f"{folder}/egress.sock"]
+        said = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert said.returncode == 0, said.stderr
+    assert json.loads(said.stdout.splitlines()[-1]) == [False, []]
+
+
 @pytest.mark.parametrize("bad", BAD)
 def test_a_rejected_policy_changes_nothing(bad):
     async def scenario(proxy, ask, port, upstream, sent):
@@ -349,7 +385,7 @@ def test_a_rejected_policy_changes_nothing(bad):
         before = dict(proxy.policy)
         path = f"{folder}/egress.sock"
         async with await asyncio.start_unix_server(control.serve(proxy), path):
-            said = await control.send(path, json.dumps({"policy": BAD[bad]}).encode())
+            said = await told(path, json.dumps({"policy": BAD[bad]}).encode())
         assert "error" in json.loads(said)
         assert (proxy.policy, counts(proxy)) == (before, {("m_a", "allowed"): 1})
         _, body = await ask(connect(LISTED, port))
@@ -372,7 +408,7 @@ def test_a_handed_control_socket_serves_in_a_folder_the_proxy_cannot_read():
             finally:
                 os.chmod(folder, 0o700)
             async with server:
-                said = json.loads(await control.send(path, b'{"counts": 1}'))
+                said = json.loads(await told(path, b'{"counts": 1}'))
         assert said == {"counts": []}
 
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:

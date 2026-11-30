@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import tarfile
 import time
 from collections import Counter
@@ -106,6 +107,7 @@ SAME = (  # every path's type, mode, and owner, a file's size, and its bytes
 )
 COPY_CAPS = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID"]
 MIN_MEM_MIB = 256
+NAMED, VERSION = re.compile(r"[a-z0-9][a-z0-9_.-]*"), re.compile(r"(?:[0-9a-f]{12})?")
 HELPER_SAID = 2**16
 HELPER_PIDS = 64
 OOM_POLLS, OOM_POLL_SECONDS = 10, 0.05
@@ -632,35 +634,56 @@ class DockerRuntime:
     async def list_templates(self) -> list[Template]:
         """Every version still tagged as `hostbox template build` tags it, oldest
         first and the one tagged `latest` last, so a create by id alone gets it."""
-        found = []
-        for image in await self._labelled("images/json", TEMPLATE):
-            # The engine lists an image an import or a removal is part way through
-            # under the filter, with no labels: it is no template.
-            if TEMPLATE not in (labels := image.get("Labels") or {}):
-                continue
-            id, version = labels[TEMPLATE], image["Id"][7:19]
-            tags = image["RepoTags"] or ()
-            repo = f"hostbox-template-{id}"
-            latest = f"{repo}:latest" in tags
-            hosts = egress.listed(labels.get(egress.HOSTS, "[]"))
-            mem = _whole(labels, MIN_MEM, MIN_MEM_MIB)
-            vcpus = _whole(labels, VCPUS, 1)
-            if hosts is None or mem is None or vcpus is None:
-                continue
-            if not latest and f"{repo}:{version}" not in tags:
-                continue
-            template = Template(
-                id=id, version=version, digest=image["Id"],
-                desktop=labels.get(DESKTOP) == "true",
-                min_mem_mib=mem, egress_hosts=hosts, vcpus=vcpus,
-                bytes=size if isinstance(size := image.get("Size"), int) else None,
-                before_install=image["Id"] in self.before,
-            )  # fmt: skip
-            found.append(((latest, image.get("Created", 0)), template))
+        found = []  # an untagged image is no template, and the engine reads each
+        for image in await self._labelled("images/json", TEMPLATE, every=False):
+            if (made := self._template(image)) is not None:
+                found.append(((made[0], image.get("Created", 0)), made[1]))
         listed = [template for _, template in sorted(found, key=lambda x: x[0])]
         bases = [t for t in listed if t.id == "base"]
         self.newest = (bases or listed)[-1].digest if listed else None
         return listed
+
+    def _template(self, image: dict[str, Any]) -> tuple[bool, Template] | None:
+        """The version an image is, and whether it is tagged `latest`, or None for an
+        image the listing leaves out."""
+        # The engine lists an image an import or a removal is part way through
+        # under the filter, with no labels: it is no template.
+        if TEMPLATE not in (labels := image.get("Labels") or {}):
+            return None
+        id, version = labels[TEMPLATE], image["Id"][7:19]
+        tags = image["RepoTags"] or ()
+        repo = f"hostbox-template-{id}"
+        latest = f"{repo}:latest" in tags
+        hosts = egress.listed(labels.get(egress.HOSTS, "[]"))
+        mem = _whole(labels, MIN_MEM, MIN_MEM_MIB)
+        vcpus = _whole(labels, VCPUS, 1)
+        if hosts is None or mem is None or vcpus is None:
+            return None
+        if not latest and f"{repo}:{version}" not in tags:
+            return None
+        return latest, Template(
+            id=id, version=version, digest=image["Id"],
+            desktop=labels.get(DESKTOP) == "true",
+            min_mem_mib=mem, egress_hosts=hosts, vcpus=vcpus,
+            bytes=size if isinstance(size := image.get("Size"), int) else None,
+            before_install=image["Id"] in self.before,
+        )  # fmt: skip
+
+    async def find_template(self, template_id: str, version: str) -> Template | None:
+        """The version its own tag names, `latest` for none, in one inspect, where
+        the listing would list that image as this version; else None, and the
+        listing decides."""
+        if not (NAMED.fullmatch(template_id) and VERSION.fullmatch(version)):
+            return None
+        tag = f"hostbox-template-{template_id}:{version or 'latest'}"
+        found, image = await self.engine.request("GET", f"/images/{quote(tag)}/json")
+        if found != 200 or tag not in (image.get("RepoTags") or ()):
+            return None
+        labels = (image.get("Config") or {}).get("Labels")
+        made = self._template(image | {"Labels": labels})
+        if made is None or made[1].id != template_id:
+            return None
+        return made[1] if version in ("", made[1].version) else None
 
     async def remove_template(self, template_id: str, digest: str) -> int:
         """Only the version's own tag and its holders are hostbox's to remove: a tag
@@ -1064,14 +1087,15 @@ class DockerRuntime:
         return await self._labelled(kind, f"{INSTALL}={self.install_id}", *labels)
 
     async def _labelled(
-        self, kind: str, *labels: str, **filters: list[str]
+        self, kind: str, *labels: str, every: bool = True, **filters: list[str]
     ) -> list[dict[str, Any]]:
         """The one way to list for a decision. Of the engine's listings only volumes'
         can come with warnings, and one that does may leave out any volume, so it is
         RuntimeUnavailable: the caller hands out no uid range, removes no holder, and
-        lists no disk or snapshot gone."""
+        lists no disk or snapshot gone. Without `every`, images lose their untagged
+        parents, and containers the ones not running."""
         wanted = ({"label": list(labels)} if labels else {}) | filters
-        path = f"/{kind}?all=1&filters={quote(json.dumps(wanted))}"
+        path = f"/{kind}?{'all=1&' * every}filters={quote(json.dumps(wanted))}"
         status, found = await self.engine.request("GET", path)
         if kind != "volumes":
             return found
@@ -1523,6 +1547,7 @@ class DockerRuntime:
         mine = labels.get(INSTALL) == self.install_id
         if not mine or labels.get(INSTANCE) != spec.instance_id:
             raise base.DiskBusy(spec.machine_id)
+        built = False  # whether this call checked the proxy image
         if inspected["State"]["Status"] == "created":
             declared = await self.declared(spec.template_digest) or ()
             try:
@@ -1534,13 +1559,13 @@ class DockerRuntime:
                 way = f"follow the link {bad[1]} onto {bad[3]}"
                 said = HIDES.format(spec.template_digest, bad[0], way, "machine")
                 raise base.HostRefused(said + REBUILD)
-            if inspected["HostConfig"]["NetworkMode"] != "none":
+            if built := inspected["HostConfig"]["NetworkMode"] != "none":
                 await self._ensure_image()
             tree = disk_tree(int(labels[UID]))
             await self.engine.request("PUT", f"{path}/archive?path=/data", tree)
             await self.engine.request("POST", f"{path}/start")
             _, inspected = await self.engine.request("GET", f"{path}/json")
-        await self._isolate(inspected)
+        await self._isolate(inspected, built)
         if isinstance(spec.network, base.ProxyOnly):
             await self._egress()
         await self._trust_once(inspected)
@@ -1555,10 +1580,11 @@ class DockerRuntime:
             raise base.RuntimeUnavailable(f"{instance_id} is not running")
         await self._egress()
 
-    async def _isolate(self, inspected: dict[str, Any]) -> None:
+    async def _isolate(self, inspected: dict[str, Any], built=False) -> None:
         """A guest on a network is ready only once its network namespace has lost
         the engine's resolver: after a failed helper, a crash, or a restart too.
-        A guest that keeps it is removed."""
+        A guest that keeps it is removed. `built`: the launch that started it has
+        just checked the proxy image, which the helper runs."""
         state, guest = inspected["State"], inspected["Id"]
         on_network = inspected["HostConfig"]["NetworkMode"] != "none"
         if not on_network or state["Status"] != "running":
@@ -1567,7 +1593,7 @@ class DockerRuntime:
             if self.isolated.get(guest) == state["StartedAt"]:
                 return
             try:
-                await self._deny_dns(inspected["Name"].lstrip("/"))
+                await self._deny_dns(inspected["Name"].lstrip("/"), built)
             except BaseException:
                 self.isolated.pop(guest, None)
                 await self.engine.request("DELETE", f"/containers/{guest}?v=1&force=1")
@@ -1792,9 +1818,10 @@ class DockerRuntime:
             raise base.RuntimeUnavailable("no uid is free for the proxy")
         return self.proxy_uid
 
-    async def _deny_dns(self, guest: str) -> None:
+    async def _deny_dns(self, guest: str, built: bool) -> None:
         request, name = self.engine.request, f"{guest}-dns"
-        await self._ensure_image()
+        if not built:
+            await self._ensure_image()
         body = egress.deny_dns_body(egress.tag(), guest, self.install_id)
         await request("DELETE", f"/containers/{name}?force=1")
         try:

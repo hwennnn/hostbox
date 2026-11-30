@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import secrets
@@ -196,6 +197,34 @@ async def refresh_templates(state) -> tuple[t.Template, ...]:
     return state.templates
 
 
+async def templates_for(state, ref: str | None) -> tuple[tuple[t.Template, ...], float]:
+    """What a create chooses from, and when it was read. A runtime that finds a
+    version by its tag gives the newest and the one the ref names, which stand where
+    the listing held agrees on both, so a create costs no listing; else a listing."""
+    find, at = getattr(state.runtime, "find_template", None), monotonic()
+    if find is not None and ref is not None:
+        id, _, version = ref.partition("@")
+        held = [x for x in state.templates if x.id == id]
+        named = [x for x in held if version in ("", x.version)]
+        with suppress(RuntimeUnavailable):
+            asked = [find(id, "")] + ([find(id, version)] if version else [])
+            asked = [asyncio.ensure_future(x) for x in asked]
+            try:
+                found = await asyncio.gather(*asked)
+            finally:  # one that failed leaves no other reading
+                [x.cancel() for x in asked]
+                await asyncio.gather(*asked, return_exceptions=True)
+            newest, one = found[0], found[-1]
+            if (
+                newest
+                and one
+                and named
+                and (newest.digest, one.digest) == (held[-1].digest, named[-1].digest)
+            ):
+                return (newest, one), at
+    return await refresh_templates(state), state.templates_at
+
+
 def not_here(ref: str, kind: str) -> str:
     """Names what makes the template on this host's runtime: only `base` is carried
     built, the release carries the sources of hostbox's others, and on Firecracker a
@@ -324,6 +353,15 @@ def template_ref(source: t.Snapshot | None, body: wire.Create) -> str:
     return f"{source.template_id}@{source.template_version}"
 
 
+def asked_ref(state, body: wire.Create) -> str | None:
+    if body.snapshotId is None or "templateId" in body.model_fields_set:
+        return body.templateId
+    with state.store.read() as tx, suppress(ApiError):
+        snapshot = find_snapshot(tx, body.snapshotId)
+        return f"{snapshot.template_id}@{snapshot.template_version}"
+    return None
+
+
 def disk_size(source: t.Snapshot | None, body: wire.Create) -> int:
     asked = body.persistentDiskGiB
     if source is None:
@@ -384,6 +422,10 @@ def draft(
     )), body, now)  # fmt: skip
 
 
+class Moved(Exception):
+    """The template a create must choose from is not the one it looked up."""
+
+
 async def create_machine(request: Request) -> Response:
     raw = await request.body()
     body = wire.Create.parse(raw)
@@ -391,12 +433,15 @@ async def create_machine(request: Request) -> Response:
     refuse_secrets_off_the_allowlist(body.secrets, body.egress and body.egress.mode)
     state = request.app.state
     overhead = state.runtime.capabilities().overhead_mib
-    templates, listed_at = await refresh_templates(state), state.templates_at
+    looked = asked_ref(state, body)
+    templates, listed_at = await templates_for(state, looked)
 
     def read(tx, now: datetime) -> t.Machine:
         refuse_past_limit(tx)
         source = source_of(tx, body.snapshotId, state.reconciler.gone)
         ref = template_ref(source, body)
+        if ref != looked:  # the snapshot's name went to another under the lookup
+            raise Moved(ref)
         template = chosen(templates, ref, state.runtime.kind)
         gone = state.reconciler.reclaiming.get((template.id, template.version), -1)
         if listed_at < gone:  # listed before `admin gc` removed it
@@ -415,7 +460,12 @@ async def create_machine(request: Request) -> Response:
         refuse_full_disk(state, tx, machine.disk_gib)
         return machine
 
-    return await act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
+    while True:
+        try:
+            return await act(request, raw, Kind.CREATE, read, fail_fast=body.failFast)
+        except Moved as moved:  # a listing, which holds whatever it names now
+            looked = moved.args[0]
+            templates, listed_at = await refresh_templates(state), state.templates_at
 
 
 Listed = Literal["machines", "operations"]

@@ -123,12 +123,52 @@ def test_a_guest_is_not_started_while_the_proxy_image_cannot_be_built():
     assert engine.guest["State"]["Status"] == "created" and not engine.helpers()
 
 
+def test_a_launch_asks_the_engine_for_the_proxy_image_once():
+    engine = Engine(status="created")
+    asyncio.run(runtime(engine, []).ensure_instance(SPEC))
+    assert engine.calls.count(("GET", f"/images/{egress.tag()}/json")) == 1
+    assert engine.helpers()
+
+
 def test_a_running_guest_is_ready_only_after_its_resolver_is_taken():
     """A daemon that died between the start and the helper finds the guest running."""
     engine, sends = Engine(), []
     status = asyncio.run(runtime(engine, sends).ensure_instance(SPEC))
     assert status.phase == "ready"
     assert engine.helpers() and sends
+
+
+class Joining(Engine):
+    """The proxy is on the machine network only once it is connected to it."""
+
+    def __init__(self):
+        super().__init__(status="created")
+        self.on = False
+
+    def proxy(self):
+        found = super().proxy()
+        if not self.on:
+            del found["NetworkSettings"]["Networks"]["hostbox-m-a"]
+        return found
+
+    async def request(self, method, path, body=None, **options):
+        self.on = self.on or path == "/networks/hostbox-m-a/connect"
+        return await super().request(method, path, body, **options)
+
+
+def test_the_proxy_joins_a_launched_guests_network_only_after_its_helper():
+    """While the guest has the engine's resolver, the resolver answers the proxy's
+    name and address, which hold the install's id and the machine's."""
+    engine, sends = Joining(), []
+    asyncio.run(runtime(engine, sends).ensure_instance(SPEC))
+    helper = engine.helpers()[0].split("name=")[1]
+    steps = [("POST", "/containers/hostbox-m-a/start"),
+             ("POST", f"/containers/{helper}/wait"),
+             ("DELETE", f"/containers/{helper}?force=1"),
+             ("POST", "/networks/hostbox-m-a/connect")]  # fmt: skip
+    at = [len(engine.calls) - 1 - engine.calls[::-1].index(step) for step in steps]
+    assert at == sorted(at) and engine.calls.count(steps[-1]) == 1
+    assert sends
 
 
 def test_the_reconciler_takes_the_resolver_from_a_guest_it_did_not_start():
