@@ -13,10 +13,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from uvicorn.config import LOGGING_CONFIG as UVICORN
 
 from hostbox import durable
 from hostbox.api.app import create_app
+from hostbox.api.denial import Denying
 from hostbox.api.host import Host
 from hostbox.api.linger import Lingering
 from hostbox.client.client import Client, HostboxError
@@ -117,6 +117,9 @@ def read_config(path: Path) -> dict:
     raise CannotStart(f"{path} cannot be read ({why}): move it away and run {then}")
 
 
+WEBSOCKET_LINES = ('%s - "WebSocket %s"', "connection open", "connection rejected")
+
+
 def escaped(text: str) -> str:
     return CONTROL.sub(lambda c: NAMED.get(c[0], ascii(c[0])[1:-1]), text)
 
@@ -134,13 +137,11 @@ def ours(record: logging.LogRecord) -> bool:
     return record.levelno >= logging.INFO or record.name.split(".")[0] == "hostbox"
 
 
-def no_query(record: logging.LogRecord) -> bool:
-    """An access line names the path alone: a query string can hold a credential
-    that a caller put in the address."""
-    args = record.args
-    if isinstance(args, tuple) and len(args) == 5 and "?" in str(args[2]):
-        record.args = (*args[:2], str(args[2]).split("?")[0] + "?…", *args[3:])
-    return True
+def no_request_line(record: logging.LogRecord) -> bool:
+    """uvicorn writes a WebSocket's request line, with its query string, and its
+    opening and end through its error logger. hostbox.api.journal writes them."""
+    said = str(record.msg)
+    return not said.startswith(WEBSOCKET_LINES) and said != "connection closed"
 
 
 class Line(logging.Formatter):
@@ -174,20 +175,20 @@ def log_level() -> int:
 
 
 def logs(level: int) -> None:
-    """Every logger writes to stderr in one format, but uvicorn's access lines,
-    which keep theirs on stdout. DEBUG is hostbox's alone, see `ours`."""
+    """Every logger writes to stderr in one format. DEBUG is hostbox's alone, see
+    `ours`, and uvicorn writes no request line, see `no_request_line`."""
     logging.config.dictConfig({
         "version": 1, "disable_existing_loggers": False,
-        "formatters": {"line": {"()": Line}, "access": UVICORN["formatters"]["access"]},
-        "filters": {"ours": {"()": lambda: ours}, "path": {"()": lambda: no_query}},
+        "formatters": {"line": {"()": Line}},
+        "filters": {"ours": {"()": lambda: ours},
+                    "requests": {"()": lambda: no_request_line}},
         "handlers": {
             "line": {"class": "logging.StreamHandler", "formatter": "line",
                      "filters": ["ours"]},
-            "access": UVICORN["handlers"]["access"] | {"filters": ["path"]},
         },
         "loggers": {
-            "uvicorn.access": UVICORN["loggers"]["uvicorn.access"],
-            "uvicorn.error": {"level": logging.INFO}, "hostbox": {"level": level},
+            "uvicorn.error": {"level": logging.INFO, "filters": ["requests"]},
+            "hostbox": {"level": level},
         },
         "root": {"level": logging.INFO, "handlers": ["line"]},
     })  # fmt: skip
@@ -331,6 +332,7 @@ def started_runtime(
         authority=dirs().data / "egress-authority.json",
         holding=(lambda template_id: True) if installed else None, uids=uids,
         made=lambda: builds.tagging(dirs().data, wait=False),
+        proxy_built=lambda *seen: builds.proxy_image(dirs().data, *seen),
         before=frozenset(found.get("images", ())), named=named,
         execs=dirs().run / "execs",
     )  # fmt: skip
@@ -430,7 +432,8 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         raise CannotStart(str(error)) from error
     print(f"hostboxd running on {url}", file=sys.stderr, flush=True)
     config = uvicorn.Config(
-        app, http=Lingering, timeout_graceful_shutdown=GRACE_SECONDS, log_config=None
+        app, http=Lingering, ws=Denying, timeout_graceful_shutdown=GRACE_SECONDS,
+        log_config=None, access_log=False,
     )
     uvicorn.Server(config).run(sockets=[listener])
     return None

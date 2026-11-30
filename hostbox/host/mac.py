@@ -171,10 +171,11 @@ def handover(work: str, tarball: str, digest: str, flags=()) -> list[tuple]:
     return [
         ("tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball,
          "-C", work, "--strip-components=1"),
-        (f"{work}/uv", "venv", "--quiet", "--python", f"{work}/python/bin/python3",
-         venv),
-        (f"{work}/uv", "pip", "install", "--quiet", "--python", f"{venv}/bin/python",
-         "--no-index", "--find-links", f"{work}/wheels", "hostbox"),
+        (f"{work}/uv", "venv", "--quiet", "--cache-dir", f"{work}/cache", "--python",
+         f"{work}/python/bin/python3", venv),
+        (f"{work}/uv", "pip", "install", "--quiet", "--cache-dir", f"{work}/cache",
+         "--python", f"{venv}/bin/python", "--no-index", "--find-links",
+         f"{work}/wheels", "hostbox"),
         (f"{venv}/bin/hostbox", "host", "install", "--from", tarball,
          "--sha256", digest, *flags),
     ]  # fmt: skip

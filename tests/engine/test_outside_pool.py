@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from rig import bounded
 from test_docker_snapshot_move import old_snapshot, restores, snapshot_row, ticking
 
@@ -10,6 +11,8 @@ from hostbox.api.wire import stamp
 from hostbox.cli import doctor
 
 MOVING = "hostbox-moving-sn_1"
+
+pytestmark = pytest.mark.usefixtures("no_volume_holders")
 
 
 def answered(rig):

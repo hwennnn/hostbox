@@ -23,10 +23,12 @@ from hostbox.host.disk import (
     MOUNTS,
     make_pool,
     mount_pool,
+    mount_to_purge,
     owned_pool,
     pool_room,
     pool_unit,
     remove_pool,
+    try_unmount,
 )
 from hostbox.host.down import why_down
 from hostbox.host.own import (
@@ -36,6 +38,7 @@ from hostbox.host.own import (
     CONFIG_DIR,
     DATA,
     DATABASE,
+    EXECS,
     INSTALL_ID,
     LINK,
     NEW_LINK,
@@ -53,12 +56,16 @@ from hostbox.host.own import (
     UPGRADING,
     check_home,
     check_host,
+    check_owner,
     check_places,
+    check_schema,
+    check_stack,
     database_id,
     homes,
     installed_here,
     installed_version,
     pinned,
+    proves_execs,
     provisional,
     remove,
     remove_homes,
@@ -561,6 +568,7 @@ def install(
     recovery would apply limits the host does not apply now."""
     options = options or Options()
     check_host(box, options.adopt)
+    check_owner(box)
     remove_leftovers(box)
     recovery = None
     if installed_version(box) and not whole(saved_config(box)):
@@ -707,6 +715,7 @@ def check_upgrade(
     box: Box, release: Release, facts: HostFacts, options: Options, recovered: str = ""
 ) -> tuple[str, Wall]:
     check_host(box, options.adopt)
+    check_owner(box)
     remove_leftovers(box)
     check_unpacked(box, release)
     old = upgrade_source(box, release)
@@ -1012,6 +1021,8 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
         raise Refused(f"nothing is changed, and hostboxd {kept} as it was")
     if saved_config(box).get("runtime") == "docker":
         unhold(box)  # a release that knows no holders cannot remove a held version
+        if not proves_execs(box.at(OPT) / previous):  # nor prove the kept exec ids
+            remove_tree(box, EXECS)
     if not moving:
         write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
     if backed:
@@ -1085,6 +1096,11 @@ def uninstall(
     if purge and confirm != hostname:
         raise Refused(f"--purge deletes every disk; it needs the name {hostname}")
     check_host(box)
+    if purge:
+        check_stack(box)
+        mount_to_purge(box)
+        check_host(box)  # what it mounted is proved as what was mounted before
+        check_schema(box, SCHEMA_VERSION)
     install_id = read(box, INSTALL_ID).strip()
     install_id = provisional(box) and database_id(box.at(DATABASE)) or install_id
     label = f"label={INSTALL_LABEL}={install_id}"
@@ -1110,6 +1126,8 @@ def uninstall(
         stop_containers(box, label)
     if box.at(SLICE).exists():
         box.asks("systemctl", "stop", GUESTS)
+    if purge:
+        try_unmount(box)
     unbind_netns(box)
     if box.at(FIREWALL_PATH).exists():
         box.asks("nft", "delete", "table", "inet", "hostbox")
@@ -1136,7 +1154,8 @@ def uninstall(
     if purge:
         purge_data(box, label, docker, config.get("runtime") == "firecracker")
         return []
-    return [str(box.at(path)) for path in (DATA, CONFIG_DIR) if box.at(path).exists()]
+    kept = (DATA, CONFIG_DIR, POOL_IMAGE)
+    return [str(box.at(path)) for path in kept if box.at(path).exists()]
 
 
 def unbind_netns(box: Box) -> None:

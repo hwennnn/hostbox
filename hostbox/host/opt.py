@@ -1,6 +1,5 @@
 """~/.hostbox/opt: a folder per client version, and Lima if hostbox fetched it."""
 
-import hashlib
 import os
 import re
 import shutil
@@ -28,6 +27,8 @@ def on_path() -> None:
 
 
 def fetch(run: Callable[[Sequence[str]], str], sha256: str = SHA256) -> None:
+    import hashlib  # Every command on a Mac imports this module.
+
     lima = folder() / "lima"
     lima.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=lima.parent, prefix=".lima.") as work:

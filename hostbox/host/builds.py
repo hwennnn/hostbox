@@ -8,8 +8,9 @@ import re
 import shutil
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from itertools import takewhile
 from pathlib import Path
 
 from hostbox import durable
@@ -111,8 +112,35 @@ def tagging(data: Path, wait: bool = True) -> Iterator[set[str]]:
         yield {x["gave"] for x in found.values()}
 
 
+def proxy_image(data: Path, tag: str, listed: list[str] | None,
+                chain: Sequence[str] = ()) -> None:  # fmt: skip
+    """The proxy image `hostboxd` builds: the images the engine held before this
+    install's build of `tag`, kept until that build is recorded, then each image of the
+    tag's `chain`, the image first, made since, parents first, and the tag, for the
+    purge. A tag with no listing kept, one `hostboxd` found and did not build or has
+    recorded already, records nothing."""
+    with tagging(data):
+        record = durable.read_json(data / "images.json") or {}
+        first = record.setdefault("before", {})
+        if listed is not None:
+            first.setdefault(tag, listed)
+        theirs = set(first.get(tag, chain))
+        ours = list(takewhile(lambda image: image not in theirs, chain))
+        found = record.setdefault("images", [])
+        found += [image for image in reversed(ours) if image not in found]
+        # The listing is of one build: once that build is recorded, or gave nothing,
+        # it is dropped, so no image made later under the tag is taken for it.
+        done = listed is None and first.pop(tag, None) is not None
+        if listed is not None or done:
+            durable.write(data / "images.json", json.dumps(record).encode())
+    if ours:
+        note(data, [tag], chain[0], lambda tag: "")
+
+
 def unbuild(data: Path, docker: Callable[..., str]) -> None:
-    """A tag still on what a build gave it goes back on what it named, or goes."""
+    """A tag still on what a build gave it goes back on what it named, or goes, and
+    without the image's parents where they are recorded, which go by their ids."""
+    named = set((durable.read_json(data / "images.json") or {}).get("images", ()))
     for tag, seen in (durable.read_json(data / "built.json") or {}).items():
         if now(docker, tag) != seen["gave"]:
             continue
@@ -120,7 +148,7 @@ def unbuild(data: Path, docker: Callable[..., str]) -> None:
             if seen["before"] and now(docker, seen["before"]):
                 docker("tag", seen["before"], tag)
             else:
-                docker("rmi", tag)
+                docker("rmi", *["--no-prune"] * (seen["gave"] in named), tag)
 
 
 def now(docker: Callable[..., str], ref: str) -> str:
@@ -191,8 +219,9 @@ def tags_of(docker: Callable[..., str], image: str) -> list[str]:
 
 
 def ours(tags: list[str]) -> list[str]:
-    """The tags hostbox gives; any other on an image is its owner's to remove."""
-    return [tag for tag in tags if tag.startswith("hostbox-template-")]
+    """The tags hostbox gives, a template's and the proxy's; any other on an image is
+    its owner's to remove."""
+    return [t for t in tags if t.startswith(("hostbox-template-", "hostbox-egress:"))]
 
 
 def plain(said: str) -> str:
@@ -240,7 +269,8 @@ def kept_since(
     said = []
     for image, names in tags.items():
         repo = names[0].partition(":")[0] if names else ""
-        what = f"template {repo.removeprefix('hostbox-template-')}" if repo else "image"
+        template = repo.removeprefix("hostbox-template-")
+        what = f"template {template}" if template != repo else "image"
         said.append(
             f"Built by {by}, and kept: {what} {image[7:19]}. The machines of {older} "
             f"may use it, and a purge by {older} may leave it; once nothing uses it: "

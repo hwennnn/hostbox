@@ -20,6 +20,7 @@ from hostbox.api.auth import (
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import Seats
 from hostbox.api.host import Host
+from hostbox.api.journal import Logged
 from hostbox.api.limits import FAILED, BodyCap, Limits, Release, unended
 from hostbox.api.mcp import Lapsing, serve
 from hostbox.api.pair import Pairing
@@ -195,4 +196,5 @@ def create_app(
     app.add_middleware(Lapsing, store=store)
     app.add_middleware(Durable, store=store)
     app.add_middleware(Release)
+    app.add_middleware(Logged)
     return app

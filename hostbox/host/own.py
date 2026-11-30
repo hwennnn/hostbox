@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 import stat
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from fnmatch import fnmatchcase
 from os.path import isfile, islink, lexists
 from pathlib import Path, PurePosixPath
@@ -26,6 +26,7 @@ TEMPLATES = f"{DATA}/templates"
 FOUND = f"{DATA}/found.json"
 LABELLED = f"{DATA}/labelled.json"
 RUN = "/run/hostbox"
+EXECS = f"{RUN}/execs"
 UPGRADING = f"{DATA}/upgrading.json"
 APPLYING = f"{DATA}/applying.json"
 CONFIG_DIR = "/etc/hostbox"
@@ -35,6 +36,8 @@ ADOPTED = f"{CONFIG_DIR}/adopted"
 PROVISIONAL = f"{CONFIG_DIR}/provisional"
 TOKEN = f"{CONFIG_DIR}/token"
 HOST_SIGNERS = f"{CONFIG_DIR}/allowed_signers"
+MOUNTS = "/proc/self/mountinfo"
+LOST = "lost+found"  # what a filesystem makes at its root, so not data
 SERVICE = "/etc/systemd/system/hostboxd.service"
 SLICE = f"/etc/systemd/system/{GUEST_SLICE}"
 SYSCTL = "/etc/sysctl.d/90-hostbox.conf"
@@ -242,9 +245,28 @@ def uid_claims(box: Box, path: Path) -> bool:
     return folder(box, path) and all(map(Path.is_symlink, path.iterdir()))
 
 
+def kept_execs(box: Box, path: Path) -> bool:
+    """The Docker runtime's engine id of each exec, a plain file named by its token."""
+
+    def kept(entry: Path) -> bool:
+        token = entry.name.replace("_", "")
+        named = token.isascii() and token.isalnum() and plain(box, entry)
+        one = named and entry.stat().st_nlink == 1 and entry.stat().st_size <= 64
+        return one and re.fullmatch("([0-9a-f]{64})?", entry.read_text()) is not None
+
+    closed = folder(box, path) and not path.stat().st_mode & 0o022
+    return closed and all(map(kept, path.iterdir()))
+
+
+def proves_execs(home: Path) -> bool:
+    """Whether a release's own code proves the kept ids, and so uses them."""
+    code = home.glob("lib/python*/site-packages/hostbox/host/own.py")
+    return any("def kept_execs" in path.read_text() for path in code)
+
+
 RUN_FILES: tuple[tuple[str, Proof], ...] = (
     ("hostboxd.pid", plain), ("hostboxd.log", plain), ("hostboxd.url", plain),
-    ("egress-*.sock", control_socket), ("uids", uid_claims),
+    ("egress-*.sock", control_socket), ("uids", uid_claims), ("execs", kept_execs),
 )  # fmt: skip
 
 
@@ -265,10 +287,80 @@ def backup(box: Box, path: Path) -> bool:
     return plain(box, path) and database_id(path) in ids
 
 
+def mounts(box: Box) -> set[str]:
+    """Each mount at DATA or beneath it, as its path under DATA: "" is DATA itself."""
+    found = set()
+    for row in (line.split() for line in read(box, MOUNTS).splitlines()):
+        at = row[4] if len(row) > 4 else ""
+        at = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), at)  # as \\040
+        if at == DATA or at.startswith(f"{DATA}/"):
+            found.add(at[len(DATA) + 1 :])
+    return found
+
+
+def mounted(box: Box) -> bool:
+    """Whether a filesystem, hostbox's pool or the owner's, is mounted at DATA."""
+    return "" in mounts(box)
+
+
+def at_data(box: Box) -> list[str]:
+    """The source of each mount at DATA, in the order made: the last is on top."""
+    rows = (line.partition(" - ") for line in read(box, MOUNTS).splitlines())
+    return [
+        (below.split()[1:2] or [""])[0]
+        for fields, _, below in rows
+        if fields.split()[4:5] == [DATA]
+    ]
+
+
+def check_stack(box: Box) -> None:
+    """A path names only the mount on top, so nothing is proved or unmounted by it
+    while one filesystem is mounted over another at DATA."""
+    if len(found := at_data(box)) > 1:
+        raise Refused(
+            f"two filesystems are mounted at {DATA}, one over the other "
+            f"({', '.join(found)}): unmount the upper one, sudo umount {DATA}, "
+            "then run this again; nothing is changed"
+        )
+
+
+def pool_mounted(box: Box) -> bool:
+    """Whether what is mounted at DATA is hostbox's pool: a loop on its image."""
+    loop = (at_data(box)[-1:] or [""])[0].removeprefix("/dev/")
+    if not re.fullmatch(r"loop[0-9]+", loop):
+        return False
+    backing = read(box, f"/sys/block/{loop}/loop/backing_file").strip()
+    return backing.removesuffix(" (deleted)") == POOL_IMAGE
+
+
+def check_schema(box: Box, known: int) -> None:
+    """A release removes only what it can read the records of."""
+    path, sql = box.at(DATABASE), "SELECT schema_version FROM meta"
+    found = database_id(path, sql) if plain(box, path) else None
+    if found is not None and int(found) > known:
+        raise Refused(
+            f"a newer release of hostbox wrote {DATABASE}, and this one cannot read "
+            "all its records of what to remove: run the purge with the release "
+            "last installed; nothing is changed"
+        )
+
+
 def data_folder(box: Box, path: Path) -> bool:
     if not folder(box, path):
         return False
-    return lexists(box.at(DATABASE)) or not any(path.iterdir())
+    made = {path / LOST} if mounted(box) else set()
+    return lexists(box.at(DATABASE)) or not set(path.iterdir()) - made
+
+
+def check_owner(box: Box) -> None:
+    """hostboxd runs as root and starts only on a data folder root owns."""
+    path = box.at(DATA)
+    if folder(box, path) and (uid := path.stat().st_uid) != os.geteuid():
+        raise Refused(
+            f"{DATA} belongs to uid {uid}, and hostboxd runs as root and starts only "
+            f"on a folder root owns: sudo chown root: {DATA}, then run this again; "
+            "nothing is changed"
+        )
 
 
 def config_folder(box: Box, path: Path) -> bool:
@@ -313,6 +405,7 @@ PROOFS: tuple[tuple[str, Proof], ...] = (
     (FOUND, found_record),
     (LABELLED, labelled_record),
     (RUN, run_folder),
+    (EXECS, kept_execs),
     *((str(temporary(PurePosixPath(path))), plain) for path in WRITTEN),
 )
 
@@ -419,8 +512,45 @@ def remove_leftovers(box: Box) -> None:
 
 def remove_tree(box: Box, path: str) -> None:
     claim(box, path)
+    if path == DATA and (under := mounts(box)):
+        if pool_mounted(box):
+            raise Refused(f"hostbox's pool is still mounted at {DATA}, so it stays")
+        return empty_mount(box, under)
     if box.at(path).exists():
         shutil.rmtree(box.at(path))
+
+
+def empty_mount(box: Box, under: set[str]) -> None:
+    """A mount at the data folder or beneath it stays, the owner's own, and so does
+    what a filesystem made at its root and all a mount beneath holds. A file that
+    cannot go is named, so the rest of the purge still runs."""
+    data, left = box.at(DATA), []
+
+    def clear(path: Path, at: str) -> None:
+        for child in path.iterdir():
+            name = f"{at}/{child.name}".lstrip("/")
+            try:
+                if name in under:
+                    print(f"{DATA}/{name} is a mount, so it stays as it is.")
+                elif (name, "" in under) == (LOST, True):
+                    continue
+                elif folder(box, child):
+                    clear(child, name)
+                    child.rmdir()
+                else:
+                    child.unlink()
+            except OSError as why:
+                left.append(f"{child}: {why.strerror}")
+
+    clear(data, "")
+    if "" in under:
+        said = "unmount it once nothing needs it"
+        print(f"{DATA} is a mount, so it stays, emptied: {said}.")
+    else:
+        with suppress(OSError):
+            data.rmdir()
+    for line in left:
+        print(f"Could not remove {line}")
 
 
 def remove_homes(box: Box, *keep: str) -> None:

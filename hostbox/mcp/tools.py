@@ -906,8 +906,10 @@ TOOLS = (
         "desktop_start",
         "Start the screen of a machine made from a template whose desktop is true, "
         "with a browser on it. A screen that runs already is left as it is. Returns "
-        "the desktop object; read width and height. The screen holds memory until "
-        "desktop_stop or a stop of the machine.",
+        "the desktop object; read width and height. It returns once the screen "
+        "answers, and a screenshot is one colour until the browser draws: seconds "
+        "later, or minutes on a nested host whose guest memory is not on huge pages. "
+        "The screen holds memory until desktop_stop or a stop of the machine.",
         on_desktop("start"), {"machine": MACHINE, "width": WIDTH, "height": HEIGHT},
         ("machine",),
     ),

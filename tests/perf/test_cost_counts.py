@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 import hostbox.engine.reaper as reaper
+import hostbox.store.store as store_module
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
 from hostbox.domain.capabilities import Capabilities
@@ -16,6 +17,7 @@ from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store
 
 COSTS = Path(__file__).with_name("costs.toml")
+FRAME = 24 + 4096  # a WAL frame: its header and one page
 AUTH = {"Authorization": "Bearer hbo_t", "Host": "127.0.0.1:8817"}
 BASE = Template(
     id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256
@@ -23,16 +25,20 @@ BASE = Template(
 
 
 class CountingStore(Store):
-    """Counts transactions, the commits that wrote on the durable connection, and
-    the syncs of the WAL, which run on the sync thread and never on the loop."""
+    """Counts transactions, the commits that wrote on the durable connection, the
+    WAL frames every commit appended, and the syncs of the WAL, which run on the
+    sync thread and never on the loop. Every commit runs on the writer thread, and
+    no checkpoint runs, so the WAL only grows."""
 
     counts = Counter()
 
     @contextmanager
     def _atomically(self, conn):
+        size = self._wal.stat().st_size
         with super()._atomically(conn) as tx:
             yield tx
         self.counts["transactions"] += 1
+        self.counts["frames"] += (self._wal.stat().st_size - size) // FRAME
 
     @contextmanager
     def read(self):
@@ -79,6 +85,7 @@ def steps(client):
 
 def measured(tmp_path, monkeypatch) -> dict:
     monkeypatch.setattr(reaper, "TICK_SECONDS", 3600)
+    monkeypatch.setattr(store_module, "CHECKPOINT_WRITES", 10**9)
     ticked, reap = threading.Event(), reaper.Reaper.reap
 
     async def first_tick(self):

@@ -1,6 +1,11 @@
+import importlib.util
 import json
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import version
+from io import StringIO
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +14,9 @@ from hostbox.cli.main import main
 from hostbox.client import keychain, tunnel
 from hostbox.client.client import Client
 from hostbox.client.hosts import save
+from hostbox.dirs import NAMES
+
+ROOT = Path(__file__).resolve().parents[2]
 
 SEEN = """
 import json, sys
@@ -17,7 +25,7 @@ try:
     main({argv!r})
 finally:
     with open("seen.json", "w") as out:
-        json.dump(sorted(sys.modules), out)
+        json.dump(sorted(k for k, v in sys.modules.items() if v is not None), out)
 """
 # What exec, ls, and create import of hostbox: the parser, the client, and the
 # command's module, and hostbox.host.opt, which puts a Mac's pinned Lima on PATH.
@@ -26,8 +34,8 @@ NEEDED = {"hostbox", *(f"hostbox.{name}" for name in (
     "client.client client.hosts client.keychain client.tunnel client.wake dirs host "
     "host.opt"
 ).split())}  # fmt: skip
-# httpx and what it imports to speak HTTP/1.1; httpcore looks for anyio.
-OUTSIDE = {"anyio", "certifi", "h11", "httpcore", "httpx", "idna"}
+# An http:// host is spoken to through the standard library alone.
+OUTSIDE: set[str] = set()
 
 
 def imported(rig, tmp_path, *argv):
@@ -57,6 +65,37 @@ def test_help_and_a_usage_error_import_no_client(hostbox, tmp_path, argv):
     ran, seen = imported(hostbox, tmp_path, *argv)
     assert ran.returncode == (2 if argv == ("exec",) else 0), ran.stderr
     assert not {x for x in seen if x.startswith(("hostbox.client", "httpx"))}
+    assert "importlib.metadata" not in seen
+
+
+def test_version_is_the_installed_one(hostbox, tmp_path, monkeypatch):
+    installed = f"hostbox {version('hostbox')}"
+    assert hostbox("--version").stdout == f"{installed}\n"
+    for name, said in (("hostbox-extra-9.dist-info", "hostbox-extra"),
+                       ("hostbox-9.dist-info", "hostbox-sdk")):  # fmt: skip
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "METADATA").write_text(f"Name: {said}\nVersion: 9\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    assert parser.build().version == installed
+
+
+def said(argv: list[str], *built) -> tuple[int, str, str]:
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err), pytest.raises(SystemExit) as end:
+        parser.build(*built).parse_args(argv)
+    return end.value.code, out.getvalue(), err.getvalue()
+
+
+def test_a_command_builds_its_own_parser_and_says_what_every_one_would():
+    every = parser.build()
+    verbs = every._subparsers._group_actions[0].choices
+    cases = [[name, "--help"] for name in verbs]
+    cases += [["--help"], [], ["nosuch"], ["hosts", "use", "--help"], ["exec"]]
+    for argv in cases:
+        assert said(argv, argv) == said(argv), argv
+    built = parser.build(["exec", "m", "true"])._subparsers._group_actions[0].choices
+    whole = [name for name, verb in built.items() if isinstance(verb, parser.Parser)]
+    assert whole == ["exec"]
 
 
 def test_the_parser_holds_copies_of_what_it_does_not_import():
@@ -102,3 +141,19 @@ def test_only_an_owner_credential_costs_a_request_before_the_command(
             sent.clear()
             assert main(["exec", "m", "--", "true"]) == 0
             assert sent == requests, env
+
+
+def test_the_start_script_keeps_hostbox_in_a_folder_of_its_own(tmp_path, monkeypatch):
+    script = ROOT / "scripts/cli-start.py"
+    found = importlib.util.spec_from_file_location("start", script)
+    script = importlib.util.module_from_spec(found)
+    found.loader.exec_module(script)
+    for name in (*NAMES, "HOSTBOX_PORT", "HOSTBOX_URL", "HOSTBOX_HOST", "HOSTBOX_X"):
+        monkeypatch.setenv(name, "/elsewhere")
+    env, home = script.isolated(str(tmp_path)), str(tmp_path)
+    ours = {name: said for name, said in env.items() if name.startswith("HOSTBOX_")}
+    assert ours == dict.fromkeys(NAMES, home) | {"HOSTBOX_PORT": "0"}
+    where = "from hostbox.dirs import dirs; print(*dirs())"
+    ran = subprocess.run([sys.executable, "-c", where], env=env, capture_output=True,
+                         text=True, check=True)  # fmt: skip
+    assert ran.stdout.split() == [home] * 3

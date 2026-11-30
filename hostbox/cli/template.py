@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -72,8 +72,8 @@ RELEASE = Path(sys.prefix) / "release"
 
 
 def docker(*argv: str, text: bool = True, step=None) -> subprocess.CompletedProcess:
-    """With `step`, each image id the legacy builder prints goes there as it prints it,
-    once the step's image is made; BuildKit makes no image for a step."""
+    """With `step`, each line the build prints goes there as it prints it: the legacy
+    builder prints a step's image id once it has made it; BuildKit makes none."""
     env = os.environ | {"BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
     if step is None:
         return subprocess.run(
@@ -84,8 +84,7 @@ def docker(*argv: str, text: bool = True, step=None) -> subprocess.CompletedProc
         with subprocess.Popen(["docker", *argv], stdout=pipe, stderr=said, env=env,
                               text=True, preexec_fn=dies_with_us) as child:  # fmt: skip
             for line in child.stdout:
-                if found := STEP.fullmatch(line.rstrip()):
-                    step(found[1])
+                step(line.rstrip())
         said.seek(0)
         err = said.read().decode(errors="replace")
     if child.returncode:
@@ -94,6 +93,8 @@ def docker(*argv: str, text: bool = True, step=None) -> subprocess.CompletedProc
 
 
 STEP = re.compile(r" ---> ([0-9a-f]{12})")
+HEAD = re.compile(r"Step \d+/\d+ : (\w+)")
+INFO, MADE = "{{.SystemTime}}", "{{.Created}} {{.Parent}}"  # the engine's own clock
 
 
 def dies_with_us() -> None:
@@ -118,24 +119,48 @@ def image(
     listed = docker("images", "-a", "-q", "--no-trunc").stdout.split()
     data, install = dirs().data, (RELEASE / "manifest.json").is_file()
     theirs = builds.before(data, label, listed) if install else set(listed)
-    chain: set[str] = set()
+    known = image_id(base or BASE)  # the base hostbox passes, known without output
+    try:
+        began = datetime.fromisoformat(docker("info", "--format", INFO).stdout.strip())
+    except ValueError:  # with no clock, no step on a printed base is the build's
+        began = datetime.max.replace(tzinfo=UTC)
+    chain, fresh, roots, resolving = set(), set(), set(), False
 
     def made(image: str) -> None:  # on an install, for its purge
         if image and image not in theirs and install:
             builds.made(data, image)
 
-    def step(short: str) -> None:
-        """A printed id is only a claim, which a RUN can make: the engine must say the
-        image's parent is a FROM image or an image already in this build's chain."""
+    def step(line: str) -> None:
+        """A printed line is only a claim, which a RUN can make, so the engine decides.
+        An image is the build's when its parent is the base hostbox passes or an image
+        already taken on it; or when its parent is a stage's base, which only a printed
+        FROM step's line names and so is never the build's, or an image taken on one,
+        and the engine's clock had passed the build's start when the image was made."""
+        nonlocal resolving
+        if head := HEAD.match(line):
+            resolving = head[1].upper() == "FROM"
+        if not (found := STEP.fullmatch(line)):
+            return
+        if resolving:
+            roots.add(image_id(found[1]) or "-")
+            resolving = False
+            return
         try:  # an image with no parent has no such field, so the engine refuses
-            said = docker("image", "inspect", "--format", "{{.Id}} {{.Parent}}", short)
-            made_id, parent = said.stdout.split()
+            said = docker("image", "inspect", "--format", f"{{{{.Id}}}} {MADE}",
+                          found[1]).stdout  # fmt: skip
+            made_id, created, parent = said.split()
+            new = datetime.fromisoformat(created) >= began
         except (subprocess.CalledProcessError, ValueError):
             return
-        roots = bases(file, base)
-        if (parent in chain or parent in roots) and made_id not in roots:
+        if made_id in roots or made_id == known:
+            return
+        if parent == known or parent in chain:
             chain.add(made_id)
-            made(made_id)
+        elif (parent in roots or parent in fresh) and new:
+            fresh.add(made_id)
+        else:
+            return
+        made(made_id)
 
     docker(*argv, str(context or file.parent), step=step)
     # Not what the build prints: with no attestation, buildx on the containerd image
@@ -146,20 +171,6 @@ def image(
 
 
 ARG, BASE = "HOSTBOX_BASE", "hostbox-template-base"  # the argument names the base
-FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.I | re.M)
-
-
-def bases(file: Path, base: str | None = None) -> set[str]:
-    """The images a Dockerfile's FROM lines name, by id, but not its own stages."""
-    stages, found = set(), set()
-    text = file.read_bytes().decode(errors="replace")  # Docker takes any bytes
-    for ref, stage in FROM.findall(text):
-        if ref in (f"${ARG}", f"${{{ARG}}}"):
-            ref = base or BASE
-        if ref.lower() not in stages:
-            found.add(image_id(ref))
-        stages.add(stage.lower())
-    return found - {""}
 
 
 def copied(container: str, path: str) -> tuple[int, bytes] | None:

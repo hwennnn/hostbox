@@ -4,6 +4,7 @@ import json
 import os
 from argparse import Namespace
 from importlib.metadata import version
+from time import sleep
 from unittest.mock import Mock
 
 import pytest
@@ -11,9 +12,10 @@ from cli_rig import Rig
 
 from hostbox.cli import doctor
 from hostbox.cli.doctor import contained, crowd, isolation_text
+from hostbox.client.client import HostboxError, made_here
 from hostbox.host.plan import VmCheck, isolation, pick_runtime
 from hostbox.isolation.attacks import ATTACKS, Attack
-from hostbox.isolation.lab import DidNotRun, Report
+from hostbox.isolation.lab import DidNotRun, Lab, Report
 
 
 def test_doctor_says_what_it_found_and_needs_no_hostboxd(tmp_path):
@@ -54,6 +56,7 @@ class ScriptedLab:
     disk_limit = False
     guest_root = None
     cleaned = 0
+    seen = []
 
     def __init__(self, client, crowd):
         self.crowd = crowd
@@ -109,6 +112,70 @@ def test_isolation_fails_an_attack_that_did_not_run():
     broken = dataclasses.replace(attack(1), strike=Mock(side_effect=DidNotRun("127")))
     row = contained(client(), {"broken": broken}, ScriptedLab)["rows"][0]
     assert (row["verdict"], row["said"]) == ("failed", "the attack did not run: 127")
+
+
+SPENT = made_here("quota_exceeded", "the disk budget is spent", False)
+RATE = made_here("quota_exceeded", "this token passed 600 requests a minute", True)
+
+
+class RealLab(Lab):
+    """The real `contain` on a stand-in client, its neighbour checks scripted."""
+
+    neighbour = staticmethod(lambda: None)
+
+    def __init__(self, client, crowd):
+        super().__init__(client, crowd=crowd, watch_seconds=0, baseline_seconds=0.01)
+
+    def spent(self, machine):
+        return (0, (0, 0), 0)
+
+    def neighbour_work(self, machine):
+        return self.neighbour
+
+    def health_work(self):
+        return lambda: None
+
+    def host_problems(self, attacker, already_ended):
+        return []
+
+
+def refusing(create=None):
+    found = client()
+    found.host.return_value |= {"capabilities": {"diskLimit": True}}
+    found.create.side_effect = create and HostboxError(create)
+    return found
+
+
+def test_isolation_skips_a_row_the_disk_budget_has_no_room_to_make_machines_for():
+    """No room is the install's state, not the wall's: refused while the row makes its
+    machines, before any check runs, it is skipped with hostboxd's own words."""
+    row = contained(refusing(SPENT), {"proxy": attack(22)}, RealLab)["rows"][0]
+    assert row["verdict"] == "skipped"
+    assert row["said"] == "no room for its machines: the disk budget is spent"
+
+
+def test_isolation_fails_a_rate_limit_while_the_row_makes_its_machines():
+    row = contained(refusing(RATE), {"proxy": attack(22)}, RealLab)["rows"][0]
+    assert row["verdict"] == "failed"
+    assert "600 requests a minute" in row["said"]
+
+
+@pytest.mark.parametrize("refused", [RATE, SPENT])
+def test_isolation_keeps_what_it_saw_failing_once_the_attack_has_begun(refused):
+    """A neighbour check that failed, then any refusal during the attack: failed."""
+
+    def broken():
+        raise AssertionError("the neighbour broke")
+
+    def strike(*_):
+        sleep(0.05)
+        raise HostboxError(refused)
+
+    lab = type("Broken", (RealLab,), {"neighbour": staticmethod(broken)})
+    fork = dataclasses.replace(attack(1), strike=strike)
+    found = contained(refusing(), {"fork": fork}, lab)
+    assert found["rows"][0]["verdict"] == found["verdict"] == "failed", found
+    assert "the neighbour broke" in found["rows"][0]["said"]
 
 
 def test_isolation_skips_a_crowd_it_has_no_room_for():
@@ -216,8 +283,8 @@ def test_doctor_warns_when_the_engine_reported_a_prune_and_says_what_it_can_take
     bare = docker | {"capabilities": {"diskLimit": False}}
     for pool, host, verdict, said_it in (
         ({"prunesSeen": 2}, docker, "warn", "reported 2 prunes"),
-        ({"prunesSeen": 2}, bare, "warn", "every stopped machine's disk"),
-        ({"prunesSeen": 0}, bare, "note", "every stopped machine's disk"),
+        ({"prunesSeen": 2}, bare, "warn", "Disks and snapshots, and each template"),
+        ({"prunesSeen": 0}, bare, None, None),
         ({"prunesSeen": 0}, docker, None, None),
         ({}, {"runtime": {"kind": "firecracker"}}, None, None),
     ):

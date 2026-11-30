@@ -22,7 +22,7 @@ class Engine(Machine):
     def __init__(self, root, tags):
         super().__init__(root)
         self.tags, self.archive = dict(tags), "aaaaaaaaaaaa"
-        self.ids = set(self.tags.values())
+        self.ids, self.used = set(self.tags.values()), set()
 
     def find(self, ref):
         if ref in self.ids:
@@ -32,6 +32,8 @@ class Engine(Machine):
         raise Failed(f"no such image: {ref}")
 
     def untag(self, ref):
+        if self.find(ref) in self.used:
+            raise Failed(f"conflict: unable to remove {ref}: a container uses it")
         if ref in self.tags:
             image = self.tags.pop(ref)
             if image not in self.tags.values():
@@ -53,7 +55,10 @@ class Engine(Machine):
         elif argv[1] == "tag":
             self.tags[argv[3]] = self.find(argv[2])
         elif argv[1] == "rmi":
-            self.untag(argv[2])
+            self.untag(argv[-1])
+        elif argv[2] == "inspect" and argv[-2] == builds.COUNT:
+            image = self.find(argv[-1])
+            return str(sum(i == image for i in self.tags.values()))
         elif argv[2] == "inspect" and argv[-2] == "{{json .RepoTags}}":
             image = self.find(argv[-1])
             return json.dumps(sorted(t for t, i in self.tags.items() if i == image))
@@ -236,6 +241,42 @@ def test_purge_removes_the_run_files(box, machine, release):
     assert not run.exists() and not os.path.lexists(run)
 
 
+@pytest.mark.parametrize("kept", [[], ["ex_01jc0000000000000000000000"]])
+def test_purge_removes_the_exec_ids_docker_keeps(box, machine, release, kept):
+    host.install(box, release, FACTS)
+    run = run_files(machine.root)
+    (run / "execs").mkdir(mode=0o700)
+    for token in kept:
+        (run / "execs" / token).write_text("dd2741316be63b22" * 4)
+    purge(box)
+    assert not os.path.lexists(run)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["execs/link", "execs/folder/valuable", "execs/notes", "execs/linked",
+     "execs/open"],
+)  # fmt: skip
+def test_purge_refuses_in_execs_what_is_no_kept_id(box, machine, release, name):
+    host.install(box, release, FACTS)
+    run = run_files(machine.root)
+    (run / name).parent.mkdir(parents=True)
+    if name.endswith("link"):
+        os.symlink("/etc/shadow", run / name)
+    elif name.endswith("linked"):  # another name for a file that is someone's
+        (run / "elsewhere").write_text("dd2741316be63b22" * 4)
+        os.link(run / "elsewhere", run / name)
+        (run / "elsewhere").rename(machine.root / "elsewhere")
+    elif name.endswith("open"):  # a folder anyone can put a file in
+        (run / name).write_text("dd2741316be63b22" * 4)
+        (run / "execs").chmod(0o777)
+    else:
+        (run / name).write_text("not hostbox's")
+    with pytest.raises(Refused, match="run/hostbox"):
+        purge(box)
+    assert os.path.lexists(run / name)
+
+
 @pytest.mark.parametrize(
     "name", ["other", "egress-owner.sock/valuable", "hostboxd.pid/valuable"]
 )
@@ -250,3 +291,30 @@ def test_purge_refuses_a_run_file_hostbox_did_not_make(box, machine, release, na
         purge(box)
     assert (run / name).read_text() == "not hostbox's"
     assert (machine.root / "var/lib/hostbox/hostbox.sqlite3").exists()
+
+
+EGRESS = "hostbox-egress:0123456789ab"
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_purge_removes_the_proxy_image_hostboxd_built_and_nothing_else(
+    machine, release, held
+):
+    """The tag while it names what the build gave it, then each step by id without
+    its parents; an image there before stays, and so does one a container keeps,
+    though its steps go, as on the containerd image store."""
+    theirs = {"hostbox-egress:fedcba987654": "eeeeeeeeeeee", REPO + ":mine": "dddd"}
+    engine, box = holding(machine, theirs)
+    host.install(box, release, FACTS)
+    data, steps = machine.root / "var/lib/hostbox", ["s1s1s1s1s1s1", "s2s2s2s2s2s2"]
+    builds.proxy_image(data, EGRESS, sorted(engine.ids))
+    engine.ids |= {*steps, "pppppppppppp"}
+    engine.tags[EGRESS] = "pppppppppppp"
+    if held:
+        engine.used.add("pppppppppppp")
+    builds.proxy_image(data, EGRESS, None, ["pppppppppppp", *reversed(steps)])
+    purge(box)
+    left = {"pppppppppppp"} if held else set()
+    assert engine.ids == set(theirs.values()) | left
+    assert engine.tags == theirs | ({EGRESS: "pppppppppppp"} if held else {})
+    assert ("docker", "rmi", "--no-prune", EGRESS) in engine.calls

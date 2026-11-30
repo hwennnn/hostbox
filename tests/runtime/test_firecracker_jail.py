@@ -306,3 +306,60 @@ def test_a_folder_that_cannot_be_read_decides_nothing(given, monkeypatch, unread
             _restore(given)
         assert set(uid_claims.CLAIMS.iterdir()) == claims
         assert not list((given.jails / "firecracker").iterdir())
+
+
+def test_the_jailer_copies_firecracker_from_the_jails_own_filesystem(given):
+    """The jailer copies its exec file into each jail with copy_file_range, which a
+    filesystem with reflinks clones only from a file on itself."""
+    _restore(given)
+    argv = [str(word) for word in given.argvs[-1]]
+    kept = fc.Path(argv[argv.index("--exec-file") + 1])
+    assert kept.name == "firecracker"
+    assert kept.is_relative_to(given.root) and not kept.is_symlink()
+    assert kept.stat().st_dev == given.jails.stat().st_dev
+    assert kept.read_bytes() == fc.Path("/usr/bin/true").read_bytes()
+    assert kept.stat().st_mode & 0o7777 == 0o755
+
+
+@pytest.mark.parametrize("found", ["older", "torn", "writable", "symlink"])
+def test_a_start_puts_back_the_release_firecracker_beside_the_jails(tmp_path, found):
+    release = tmp_path / "release-firecracker"
+    release.write_bytes(b"\x7fELF new")
+    release.chmod(0o755)
+    kept = tmp_path / "data" / "installs" / "ours" / "firecracker"
+    kept.parent.mkdir(parents=True)
+    if found == "symlink":
+        kept.symlink_to(release)
+    else:
+        old = {"older": b"\x7fELF old", "torn": b"\x7fEL"}
+        kept.write_bytes(old.get(found, b"\x7fELF new"))
+        kept.chmod(0o775 if found == "writable" else 0o755)
+    data = tmp_path / "data"
+    runtime = FirecrackerRuntime("ours", data, "/usr/bin/true", str(release))
+    assert runtime.firecracker == str(kept)
+    assert not kept.is_symlink() and kept.read_bytes() == b"\x7fELF new"
+    assert kept.stat().st_mode & 0o7777 == 0o755
+    assert [p.name for p in kept.parent.iterdir() if p.name.startswith(".")] == []
+
+
+def test_a_pool_with_no_room_for_the_copy_starts_on_the_release_firecracker(
+    tmp_path, monkeypatch, caplog
+):
+    """The copy saves writes. A start must not wait on it, nor run a stale one."""
+    release = tmp_path / "release-firecracker"
+    release.write_bytes(b"\x7fELF new")
+    release.chmod(0o755)
+    kept = tmp_path / "data" / "installs" / "ours" / "firecracker"
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"\x7fELF old")
+    kept.chmod(0o755)
+
+    def full(fd):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(fc.os, "fsync", full)
+    data = tmp_path / "data"
+    runtime = FirecrackerRuntime("ours", data, "/usr/bin/true", str(release))
+    assert runtime.firecracker == str(release)
+    assert not kept.exists() and not (kept.parent / ".firecracker.new").exists()
+    assert "No space left" in caplog.text

@@ -323,6 +323,7 @@ class FakeRuntime:
         self._capabilities = capabilities
         self._state = state_dir and state_dir / "host.pickle"
         self._writer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-state")
+        self._last: tuple[bytes, Future[None]] | None = None
         self._host = host or self._load()
         self.templates = list(templates)
         self.proxy = Proxy()
@@ -335,10 +336,16 @@ class FakeRuntime:
     def _save(self) -> Future[None] | None:
         """The host as it is now, written on a thread of one in the order asked, so
         no sync holds the event loop and an older copy never lands after a newer.
-        A caller that is cancelled while it waits still has its copy written."""
-        if self._state:
-            return self._writer.submit(self._keep, pickle.dumps(self._host))
-        return None
+        A caller that is cancelled while it waits still has its copy written. A
+        copy the same as the last one asked for, unless that write failed, is not
+        written again: its caller waits for that one."""
+        if not self._state:
+            return None
+        data, last = pickle.dumps(self._host), self._last
+        failed = last and last[1].done() and last[1].exception()
+        if last is None or last[0] != data or failed:
+            self._last = (data, self._writer.submit(self._keep, data))
+        return self._last[1]
 
     def _keep(self, data: bytes) -> None:
         assert self._state

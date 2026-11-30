@@ -423,6 +423,7 @@ def volume_engine(*volumes, taken=()):
     return engine
 
 
+@pytest.mark.usefixtures("no_volume_holders")
 def test_a_disk_is_mounted_nosuid_nodev_over_its_layers():
     engine = volume_engine()
     asyncio.run(DockerRuntime("ours", engine).ensure_disk("m-a", 1, None))
@@ -447,12 +448,14 @@ def disk_labels(engine):
     return posted[-1]["Labels"]
 
 
+@pytest.mark.usefixtures("no_volume_holders")
 def test_a_disk_takes_the_first_uid_range_no_other_disk_holds():
     engine = volume_engine(taken=(201000, 203000))
     asyncio.run(DockerRuntime("ours", engine).ensure_disk("m-a", 1, None))
     assert disk_labels(engine)["hostbox.uid"] == "202000"
 
 
+@pytest.mark.usefixtures("no_volume_holders")
 def test_disks_made_at_once_never_share_a_range():
     held = []
     engine = volume_engine()

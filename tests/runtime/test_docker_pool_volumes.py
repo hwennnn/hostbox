@@ -60,7 +60,8 @@ def test_a_pool_holds_only_what_a_prune_could_take(tmp_path):
         engine.volumes[name] = {"Name": name, "Labels": labels, "Options": None}
     engine.holder("hostbox-keep-snapshot-s1")
     asyncio.run(docker.hold_volumes())
-    assert set(engine.containers) == {"hostbox-keep-snapshot-s0"}
+    [holder] = engine.containers.values()
+    assert holder["State"] == "running" and engine.mounted() == set(snapshot("s0"))
 
 
 def test_a_disk_or_snapshot_gone_says_what_took_it_and_what_to_do(tmp_path):
@@ -84,7 +85,7 @@ def test_a_holder_another_tool_removed_is_counted_as_put_back_once():
     engine.containers.clear()  # docker container prune
     asyncio.run(docker.hold_volumes())
     asyncio.run(docker.hold_volumes())
-    assert docker.put_back == 2
+    assert docker.put_back == 1
 
 
 def test_a_version_whose_holder_stands_gets_its_tag_back_after_an_image_prune():

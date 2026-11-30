@@ -21,6 +21,8 @@ SPEC = base.InstanceSpec(
     "i-a", "m_1", "ours", "run-1", "sha256:b", 1, 256, base.NoNetwork(), {}, False
 )
 
+pytestmark = pytest.mark.usefixtures("no_volume_holders")
+
 
 class VolumeEngine:
     def __init__(self):

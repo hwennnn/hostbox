@@ -5,8 +5,6 @@ import sys
 import pytest
 from cli_rig import Rig
 
-from hostbox.cli import template
-
 BYTES = b"\x7fELF\xb7\xff\x00 a binary\n"
 # Strict is a UTF-8 locale's stdin, and surrogateescape is the C locale's.
 READERS = ("utf-8:strict", "utf-8:surrogateescape")
@@ -55,12 +53,6 @@ def test_connect_refuses_a_pairing_code_that_is_not_utf8(tmp_path, reader):
 ])  # fmt: skip
 def test_an_argument_that_is_not_utf8_is_refused_before_any_request(tmp_path, words):
     refused(fed(tmp_path, b"", *words), "argument or value")
-
-
-def test_a_dockerfile_that_is_not_utf8_still_has_its_bases_read(tmp_path, monkeypatch):
-    monkeypatch.setattr(template, "image_id", lambda ref: f"sha256:{ref}")
-    (file := tmp_path / "Dockerfile").write_bytes(b"FROM base AS b\nRUN echo \xff\n")
-    assert template.bases(file) == {"sha256:base"}
 
 
 class Endless:

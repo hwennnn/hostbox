@@ -8,7 +8,7 @@ import pytest
 
 from hostbox.host import builds
 from hostbox.runtime import base
-from hostbox.runtime.docker import HOLD, INSTALL, TEMPLATE, DockerRuntime
+from hostbox.runtime.docker import GIB, HOLD, INSTALL, MACHINE, TEMPLATE, DockerRuntime
 
 OLD, NEW = "a" * 12, "b" * 12
 DISK = "hostbox-keep-disk-m1"
@@ -30,6 +30,7 @@ class Engine:
 
     def __init__(self, *images):
         self.images, self.containers, self.deleted = list(images), {}, []
+        self.volumes = []
         self.driver = []  # the graph drivers' store; containerd's says its type
 
     def find(self, ref):
@@ -79,6 +80,11 @@ class Engine:
                          (c["ImageID"], under.get(c["ImageID"]))]  # fmt: skip
             keys = [x.partition("=")[0] for x in filters.get("label", [])]
             return 200, [c for c in found if all(k in c["Labels"] for k in keys)]
+        if url.path == "/volumes":
+            return 200, {"Volumes": self.volumes}
+        if url.path.endswith("/start"):
+            self.containers[self.container(part[2])]["State"] = "running"
+            return 204, None
         if url.path.endswith("/rename"):
             new, c = query["name"][0], self.containers.pop(self.container(part[2]))
             self.containers[new] = c | {"Names": [f"/{new}"]}
@@ -178,10 +184,14 @@ def test_one_hostbox_did_not_label_or_build_the_newest_and_base_stay(tmp_path):
 def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
     engine = Engine(dev(OLD, OLD), dev(NEW, NEW, "latest"))
     runtime, old = runtime_on(engine), engine.images[0]["Id"]
-    labels, mounts = {INSTALL: "ours", HOLD: "disk"}, [{"Source": "hostbox-m1-home"}]
+    labels, mounts = {INSTALL: "ours", HOLD: "disk"}, [{"Source": "hostbox-upper-m1"}]
+    made = {INSTALL: "ours", MACHINE: "m1"}  # an older release's holder of the disk
+    engine.volumes = [{"Name": "hostbox-upper-m1", "Labels": made, "Options": None},
+                      {"Name": "hostbox-disk-m1", "Labels": made | {GIB: "1"},
+                       "Options": {"type": "overlay"}}]  # fmt: skip
     anonymous = {"Source": "0" * 64, "Target": "/spill"}  # an image's, before covers
     engine.run(DISK, old, labels, {"HostConfig": {"Mounts": [*mounts, anonymous]}})
-    newest = engine.images.pop()  # so the new holder lands on the version itself
+    newest = engine.images.pop()  # so no other version is there to move it to
     with pytest.raises(base.RuntimeUnavailable, match=DISK):
         asyncio.run(runtime.remove_template("dev", old))
     assert engine.containers[DISK]["ImageID"] == old and engine.deleted == []
@@ -189,11 +199,11 @@ def test_a_disk_holder_moves_to_the_newest_only_once_its_replacement_is_made():
     engine.images.append(newest)
     runtime.newest = None  # listed again at the next make
     assert asyncio.run(runtime.remove_template("dev", old)) > 0
-    assert set(engine.containers) == {DISK, f"hostbox-hold-ours-dev-{NEW}"}
-    keep = engine.containers[DISK]
-    assert keep["ImageID"][7:19] == NEW and labels.items() <= keep["Labels"].items()
-    assert keep["Mounts"] == [{"Type": "volume", "Name": "hostbox-m1-home",
-                               "Destination": "/hostbox-m1-home"}]  # fmt: skip
+    [keep] = set(engine.containers) - {f"hostbox-hold-ours-dev-{NEW}"}
+    keep = engine.containers[keep]
+    assert keep["ImageID"][7:19] == NEW and keep["Labels"][HOLD] == "volumes"
+    assert keep["State"] == "running" and keep["Mounts"] == [{"Type": "volume",
+        "Name": "hostbox-upper-m1", "Destination": "/hostbox-upper-m1"}]  # fmt: skip
 
 
 def test_a_tag_moved_after_the_checks_never_sends_a_removal_to_another_image():

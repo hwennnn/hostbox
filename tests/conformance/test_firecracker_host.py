@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,9 +24,12 @@ from test_runtime_contract import (
     spec,
 )
 
+from hostbox.domain import types as t
+from hostbox.engine.orphans import kill_orphan
 from hostbox.engine.reconciler import RENEW_LEASE
 from hostbox.runtime import base
 from hostbox.runtime.fake import COUNTER
+from hostbox.store.store import Store
 
 pytestmark = pytest.mark.kvm
 
@@ -211,6 +215,51 @@ async def test_a_restored_guest_suspends_again(firecracker_runtimes):
         lines = await counts(runtime, seen + 2)
         assert_one_process_counted_on(lines)
         seen = len(lines)
+
+
+async def running(runtime, argv):
+    line = 'for f in /proc/[0-9]*/cmdline; do tr "\\0" " " < $f; echo; done'
+    return f"{argv} " in (await sh(runtime, line))[1].decode().splitlines()
+
+
+async def orphan(runtime, store, exec_id, line):
+    """A command left running by a hostboxd that is gone, and its open record."""
+    row = t.Exec(
+        id=exec_id, machine_id="m-a", command=line, exit_code=None,
+        timed_out=False, duration_ms=0, started_at=datetime.now(UTC),
+    )  # fmt: skip
+    with store.records() as tx:
+        tx.begin_exec(row)
+    command = replace(guest(line), env={base.EXEC_TOKEN: exec_id})
+    (await runtime.exec("i-a", command)).ended.cancel()
+    return row
+
+
+async def closes_once_ended(runtime, store, row, argv):
+    while not await running(runtime, argv):
+        await asyncio.sleep(0.05)
+    assert await kill_orphan(store, runtime, row)
+    assert not await running(runtime, argv), f"{argv} runs, its record closed"
+    with store.transaction() as tx:
+        assert [e.exit_code for e in tx.execs("m-a") if e.id == row.id] == [137]
+
+
+@contract
+async def test_an_orphan_keeps_its_record_until_it_has_ended_whatever_its_env(
+    firecracker_runtimes, tmp_path
+):
+    runtime, store = firecracker_runtimes(), Store(tmp_path / "hostbox.db")
+    await launch(runtime)
+    plain = await orphan(runtime, store, "ex_plain", "sleep 301")
+    hidden = await orphan(runtime, store, "ex_hidden", "exec env -i sleep 302")
+    restored = await orphan(runtime, store, "ex_restored", "exec env -i sleep 303")
+    await closes_once_ended(runtime, store, plain, "sleep 301")
+    await closes_once_ended(runtime, store, hidden, "sleep 302")
+    await runtime.suspend_instance("i-a")
+    await runtime.destroy_instance("i-a")
+    await runtime.ensure_instance(replace(spec(runtime), restore=True))
+    await closes_once_ended(runtime, store, restored, "sleep 303")
+    store.close()
 
 
 async def connected(runtime, target):

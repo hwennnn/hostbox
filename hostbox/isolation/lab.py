@@ -25,6 +25,11 @@ class DidNotRun(Exception):
     """An attack that never ran says nothing about a limit."""
 
 
+class NoRoom(Exception):
+    """The disk budget or a machine limit refused the row's machines before any of its
+    checks ran: the install's state, which says nothing about the wall."""
+
+
 def finished(ran: dict) -> dict:
     if ran["exitCode"] != 0 or not ran["stdout"]:
         raise DidNotRun(f"exit {ran['exitCode']}: {ran['stderr'][:200]!r}")
@@ -123,6 +128,7 @@ class Lab:
         self.host_listener: int | None = None
         self.secrets: list[str] = []
         self.caused: list[str] = []  # anonymous volumes the engine made
+        self.begun, self.seen = False, []  # what the checks saw fail, if it ends early
 
     @property
     def proxy(self) -> str:
@@ -132,11 +138,17 @@ class Lab:
         if role not in self.made:
             name = f"attack-{self.run_id}-{role}"
             self.made[role] = name
-            self.client.settle(self.client.create({
-                "name": name, "templateId": self.template, "memMiB": mem_mib,
-                "vcpus": vcpus, "persistentDiskGiB": 1,
-            } | ({"egress": self.egress} if self.egress else {})
-              | ({"secrets": self.secrets} if self.secrets else {})))  # fmt: skip
+            try:
+                self.client.settle(self.client.create({
+                    "name": name, "templateId": self.template, "memMiB": mem_mib,
+                    "vcpus": vcpus, "persistentDiskGiB": 1,
+                } | ({"egress": self.egress} if self.egress else {})
+                  | ({"secrets": self.secrets} if self.secrets else {})))  # fmt: skip
+            except HostboxError as why:  # a rate or a full queue is retryable
+                full = why.code == "quota_exceeded" and not why.retryable
+                if full and not self.begun:
+                    raise NoRoom(why.message) from why
+                raise
         return self.made[role]
 
     def container(self, machine: str) -> str:
@@ -216,6 +228,9 @@ class Lab:
     def contain(self, attack) -> Report:
         neighbour = self.machine("neighbour")
         attacker = self.machine("attacker", attack.mem_mib, attack.vcpus)
+        for n in range(self.crowd if attack.needs_crowd else 0):
+            self.machine(f"spinner-{n}")
+        self.begun = True
         first = attack.before(self, attacker, self.watch_seconds)
         spent = [self.spent(neighbour)]
         baseline = Loop(self.neighbour_work(neighbour))
@@ -233,6 +248,7 @@ class Lab:
         finally:
             watch.finish()
             health.finish()
+            self.seen = before.failed + watch.failed + health.failed
         spent.append(self.spent(neighbour))
         seen, signs = host_signs(spent)
         report = Report(evidence, numbers={

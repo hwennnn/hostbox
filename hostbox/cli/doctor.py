@@ -16,7 +16,7 @@ from hostbox.host.plan import pool_description
 from hostbox.host.probe import probe
 from hostbox.host.sparse import vm_disk_line
 from hostbox.isolation.attacks import ATTACKS, host_root
-from hostbox.isolation.lab import DidNotRun, Lab
+from hostbox.isolation.lab import DidNotRun, Lab, NoRoom
 from hostbox.isolation.microvm import MICROVM
 
 NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Linux host"
@@ -34,13 +34,8 @@ PRUNES = (
     "since hostboxd started: another tool here prunes Docker"
 )
 TAKES = (
-    "Pool disks and snapshots, and each template version a machine or a snapshot names "
+    "Disks and snapshots, and each template version a machine or a snapshot names "
     "or a create gets, are safe, but an older version nothing names can go"
-)
-BARE = (
-    "With no disk pool, a prune of stopped containers and then of volumes, before "
-    "hostboxd puts the holders back, takes every stopped machine's disk and every "
-    "snapshot: `docker system prune --volumes` does both in one command"
 )
 SKIP = (
     "have that tool skip hostbox's holders, as "
@@ -111,16 +106,13 @@ def answer(box, path: str) -> dict | None:
 
 def pruned(box) -> tuple[Finding, ...]:
     """A prune the engine reported, or a holder put back, since hostboxd started is
-    evidence another tool prunes. Without a pool one would take disks."""
-    pool, host = answer(box, "/v1/pool") or {}, answer(box, "/v1/host") or {}
+    evidence another tool prunes."""
+    pool = answer(box, "/v1/pool") or {}
     seen, back = pool.get("prunesSeen", 0), pool.get("holdersPutBack", 0)
-    docker = (host.get("runtime") or {}).get("kind") == "docker"
-    bare = docker and not (host.get("capabilities") or {}).get("diskLimit")
-    said = [PRUNES.format(seen, back)] * bool(seen or back) + [BARE if bare else TAKES]
-    if not (seen or back or bare):
+    if not (seen or back):
         return ()
-    verdict = Verdict.WARN if seen or back else Verdict.NOTE
-    return (Finding("Prunes", verdict, ". ".join([*said, SKIP])),)
+    said = ". ".join((PRUNES.format(seen, back), TAKES, SKIP))
+    return (Finding("Prunes", Verdict.WARN, said),)
 
 
 def orphaned(box) -> tuple[Finding, ...]:
@@ -333,20 +325,23 @@ def tried(lab: Lab, attack) -> dict:
     if attack.needs_host_root and not host_root():
         return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
                 "said": NO_HOST_ROOT}  # fmt: skip
-    unproven = None
+    unproven = room = None
     try:
         found = lab.contain(attack)
         problems, unproven = found.problems, found.unproven
         if not unproven and not attack.held(found.evidence):
             problems = [*problems, f"the limit did not hold: {found.evidence}"]
+    except NoRoom as why:
+        problems, room = [], f"no room for its machines: {why}"
     except HostboxError as why:
-        problems = [f"hostboxd refused: {why.error}"]
+        problems = [*lab.seen, f"hostboxd refused: {why.error}"]
     except DidNotRun as why:
-        problems = [f"the attack did not run: {why}"]
+        problems = [*lab.seen, f"the attack did not run: {why}"]
     finally:
         lab.clean()
-    verdict = "failed" if problems else "unproven" if unproven else "held"
-    said = "; ".join(problems) or unproven or attack.unchecked
+    verdict = "failed" if problems else "skipped" if room else None
+    verdict = verdict or ("unproven" if unproven else "held")
+    said = "; ".join(problems) or room or unproven or attack.unchecked
     return {"row": attack.row, "attack": attack.title, "verdict": verdict,
             "said": said}  # fmt: skip
 

@@ -24,6 +24,7 @@ const (
 	frameExec, frameStdin, frameKill, frameOpenStream, frameStats = 1, 2, 3, 4, 5
 	frameClock, frameReseed, frameStdout, frameStderr, frameExit  = 6, 7, 16, 17, 18
 	frameStreamOpen, frameStatsResult, frameClockSet, frameSeeded = 19, 20, 21, 22
+	frameKillToken, frameKilled, killBound                        = 8, 23, 5 * time.Second
 	seedBytes                                                     = 64
 	maxPayload, stdinFrames                                       = 1 << 20, 4096
 	hostCID, localCID, loopbackFlag                               = 2, 1, "--test-accept-vsock-loopback"
@@ -317,6 +318,82 @@ func wrapped(name string, env []string) bool {
 	return name != "bash" && !strings.Contains(name, "/") && path != os.Getenv("PATH")
 }
 
+// started is a command this serving child started and has not yet reaped. Every
+// connection is served here, so a later one can end a command another started.
+type started struct {
+	kill  func()
+	ended chan struct{}
+	exit  []byte
+}
+
+// commands maps each command, from before it starts, to its HOSTBOX_EXEC token.
+var commands sync.Map
+
+// killedTokens are the last tokens a kill named, so a command whose request is read
+// only after its kill never starts.
+var killedTokens = struct {
+	sync.Mutex
+	seen  map[string]bool
+	order []string
+}{seen: map[string]bool{}}
+
+func tokenKilled(token string, mark bool) bool {
+	killedTokens.Lock()
+	defer killedTokens.Unlock()
+	if mark && !killedTokens.seen[token] {
+		killedTokens.seen[token] = true
+		if killedTokens.order = append(killedTokens.order, token); len(killedTokens.order) > 4096 {
+			delete(killedTokens.seen, killedTokens.order[0])
+			killedTokens.order = killedTokens.order[1:]
+		}
+	}
+	return killedTokens.seen[token]
+}
+
+// killToken kills the group of each command started with the token, and answers with
+// its exit once it is reaped, with nothing when none runs, or with 1 when one still
+// runs at the bound.
+func killToken(conn io.Writer, token string) {
+	tokenKilled(token, true) // before the look, so a start sees one or the other
+	var found []*started
+	commands.Range(func(command, carried any) bool {
+		if carried == token {
+			found = append(found, command.(*started))
+		}
+		return true
+	})
+	reply, bound := []byte{}, time.After(killBound)
+	for _, command := range found {
+		command.kill()
+		select {
+		case <-command.ended:
+			reply = command.exit
+		case <-bound:
+			reply = []byte{1}
+		}
+		if len(reply) == 1 {
+			break
+		}
+	}
+	stream{&sync.Mutex{}, conn, frameKilled}.Write(reply)
+}
+
+func exitOf(state *os.ProcessState, timedOut bool, kills string) []byte {
+	status := state.Sys().(syscall.WaitStatus)
+	var flags byte
+	if (status.Signal() == syscall.SIGKILL || status.ExitStatus() == 137) && oomKills() != kills {
+		flags = 2
+	}
+	switch {
+	case timedOut:
+		return []byte{124, 0, 1 | flags}
+	case status.Signaled():
+		return []byte{byte(128 + status.Signal()), byte(status.Signal()), flags}
+	default:
+		return []byte{byte(status.ExitStatus()), 0, flags}
+	}
+}
+
 func run(conn io.ReadWriteCloser, req request, uid uint32) {
 	kills := oomKills()
 	env := commandEnv(theImagesEnv(), req.Env)
@@ -337,10 +414,27 @@ func run(conn io.ReadWriteCloser, req request, uid uint32) {
 	finished := make(chan struct{})
 	defer close(finished)
 	defer time.Sleep(exitGrace)
+	var starting sync.Mutex // a kill before the start is kept for it
+	var pid int
+	var killed bool
 	kill := func() {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		starting.Lock()
+		defer starting.Unlock()
+		if killed = true; pid > 0 {
+			syscall.Kill(-pid, syscall.SIGKILL)
 		}
+	}
+	self := &started{kill: kill, ended: make(chan struct{})}
+	token, carried := req.Env["HOSTBOX_EXEC"]
+	if carried {
+		commands.Store(self, token)
+		defer commands.Delete(self)
+	}
+	if carried && tokenKilled(token, false) {
+		self.exit = []byte{137, 9, 0}
+		close(self.ended)
+		exit.Write(self.exit)
+		return
 	}
 	stdoutPipe, stdoutErr := cmd.StdoutPipe()
 	stderrPipe, stderrErr := cmd.StderrPipe()
@@ -355,7 +449,13 @@ func run(conn io.ReadWriteCloser, req request, uid uint32) {
 				file.Chown(int(uid), int(uid))
 			}
 		}
-		err = cmd.Start()
+		starting.Lock()
+		if err = cmd.Start(); err == nil {
+			if pid = cmd.Process.Pid; killed {
+				syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}
+		starting.Unlock()
 		go control(conn, stdin, kill, finished)
 	}
 	var timedOut atomic.Bool
@@ -371,29 +471,26 @@ func run(conn io.ReadWriteCloser, req request, uid uint32) {
 		})
 		state, err = cmd.Process.Wait()
 		timer.Stop()
+		if state != nil {
+			self.exit = exitOf(state, timedOut.Load(), kills)
+		}
+		commands.Delete(self) // reaped: its pid may be another's from here
+		if state != nil {
+			close(self.ended)
+		}
 		for _, output := range outputs {
 			output.SetReadDeadline(time.Now().Add(exitGrace))
 		}
 		pumps.Wait()
 	}
 	if state == nil {
+		self.exit = []byte{127, 0, 0}
+		close(self.ended)
 		stderr.Write([]byte("hostbox-agent: " + err.Error() + "\n"))
-		exit.Write([]byte{127, 0, 0})
+		exit.Write(self.exit)
 		return
 	}
-	status := state.Sys().(syscall.WaitStatus)
-	var flags byte
-	if (status.Signal() == syscall.SIGKILL || status.ExitStatus() == 137) && oomKills() != kills {
-		flags = 2
-	}
-	switch {
-	case timedOut.Load():
-		exit.Write([]byte{124, 0, 1 | flags})
-	case status.Signaled():
-		exit.Write([]byte{byte(128 + status.Signal()), byte(status.Signal()), flags})
-	default:
-		exit.Write([]byte{byte(status.ExitStatus()), 0, flags})
-	}
+	exit.Write(self.exit)
 }
 
 func relay(conn io.ReadWriteCloser, target net.Conn) {
@@ -502,6 +599,10 @@ func serve(conn io.ReadWriteCloser) {
 	case kind == frameReseed:
 		if len(payload) == seedBytes {
 			stream{&sync.Mutex{}, conn, frameSeeded}.Write(reseedWith(guestRandom{}, payload))
+		}
+	case kind == frameKillToken:
+		if len(payload) > 0 {
+			killToken(conn, string(payload))
 		}
 	case json.Unmarshal(payload, &req) != nil:
 	case kind == frameExec:

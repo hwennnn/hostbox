@@ -81,6 +81,7 @@ def host(release, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(Client, "from_env", lambda: pytest.fail("names another host"))
     real, mock = httpx.Client, {"transport": httpx.MockTransport(answering)}
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(**kw | mock))
+    monkeypatch.setattr(Client, "_plainly", Client._through_httpx)
     monkeypatch.setitem(HOSTBOXD, "sent", [])
     del docker.tags["hostbox-template-base:aaaaaaaaaaaa"]
     return folder, docker, box, loaded, exports

@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from os.path import lexists
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from hostbox import durable
 from hostbox.host import builds
@@ -149,13 +149,15 @@ def unpack(box: Box, release: Release) -> Path:
     for stale in (python, kept, home / "lib"):
         shutil.rmtree(stale, ignore_errors=True)
     shutil.copytree(release.folder / "python", python, True)
-    made = (uv, "venv", "--allow-existing", "--python", f"{python}/bin/python3")
-    box.run((*made, str(home)))
-    wheels = str(release.folder / "wheels")
-    box.run((
-        uv, "pip", "install", "--python", f"{home}/bin/python", "--no-index",
-        "--find-links", wheels, "hostbox",
-    ))  # fmt: skip
+    # uv's cache goes with the run's copies, on /opt's filesystem so uv still links.
+    with TemporaryDirectory(dir=release.folder.parent, prefix="uv-cache.") as cache:
+        made = (uv, "venv", "--allow-existing", "--cache-dir", cache, "--python")
+        box.run((*made, f"{python}/bin/python3", str(home)))
+        wheels = str(release.folder / "wheels")
+        box.run((
+            uv, "pip", "install", "--cache-dir", cache, "--python",
+            f"{home}/bin/python", "--no-index", "--find-links", wheels, "hostbox",
+        ))  # fmt: skip
     # Python writes what it compiles as it imports, unsynced, so all of it is here.
     compiling = (f"{home}/bin/python", "-m", "compileall", "-q", "-j0")
     box.run((*compiling, str(python / "lib"), str(home / "lib")))

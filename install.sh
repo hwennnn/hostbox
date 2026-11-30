@@ -85,9 +85,10 @@ umask 022
 
 Linux() {
 tar --no-same-owner --no-same-permissions -xzf "$tarball" -C "$work" --strip-components=1
-"$work/uv" venv --quiet --python "$work/python/bin/python3" "$work/venv"
-"$work/uv" pip install --quiet --python "$work/venv/bin/python" --no-index \
-    --find-links "$work/wheels" hostbox
+"$work/uv" venv --quiet --cache-dir "$work/cache" --python "$work/python/bin/python3" \
+    "$work/venv"
+"$work/uv" pip install --quiet --cache-dir "$work/cache" --python "$work/venv/bin/python" \
+    --no-index --find-links "$work/wheels" hostbox
 "$work/venv/bin/hostbox" host install --from "$tarball" --sha256 "$digest" "$@"
 }
 

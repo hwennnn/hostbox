@@ -66,7 +66,11 @@ class FakeDocker:
         elif argv[:3] == ("image", "inspect", "--format") and "json" in argv[3]:
             out = f"{self.config}\n"
         elif argv[:3] == ("image", "inspect", "--format"):
+            if argv[-1] not in self.tags:
+                raise subprocess.CalledProcessError(1, argv, "", "No such image")
             out = f"{self.tags[argv[-1]]}\n"
+        elif verb == "info":
+            out = "2026-11-29T04:00:00.5-08:00\n"
         elif verb == "tag":
             self.tags[rest[1]] = rest[0]
         elif verb == "rmi":

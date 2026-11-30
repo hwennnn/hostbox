@@ -33,7 +33,6 @@ def create_app(*given, **named):
 daemon.create_app = create_app
 raise SystemExit(main(["up", "--runtime", "fake"]))
 """
-ACCESS = r'^INFO: +127\.0\.0\.1:\d+ - "POST /mcp HTTP/1\.1" {}'
 ESCAPED = r"machine m\n<6>INFO forged: by a name\r\x1b"
 SECRET = "sk-the-real-value-" + "9" * 24
 
@@ -97,7 +96,7 @@ def test_every_line_reaches_stderr_in_one_format(tmp_path):
     assert any(re.fullmatch(f"INFO hostbox.api.auth: POST /mcp req_\\S+ {by}", x)
                for x in lines), stderr  # fmt: skip
     assert any(x.startswith("INFO uvicorn.error: Started server") for x in lines)
-    assert re.search(ACCESS.format(200), stdout, re.M)
+    assert stdout == "" and "POST /mcp 200" not in stderr
     assert "DEBUG" not in stderr
     assert f"WARNING hostbox.said: {ESCAPED}" in lines
     assert "ValueError: first line\\n<6>INFO forged: by a guest" in lines
@@ -129,6 +128,9 @@ def test_no_line_holds_a_token_or_a_secret_even_at_debug(tmp_path):
     said = stdout + stderr
     assert "DEBUG hostbox.said: a debug line from hostbox" in stderr
     assert "DEBUG asyncio" not in said and "DEBUG uvicorn" not in said
+    assert '"WebSocket ' not in said and "connection open" not in said
+    let_in = r"DEBUG hostbox\.api\.requests: GET /v1/\S+/ports/8080 101 \d+ ms -$"
+    assert re.search(let_in, stderr, re.M)
     tickets = (port["ticket"], vnc["ticket"])
     for value in (owner.token, token["token"], SECRET, "hba_" + "x" * 43, *tickets):
         assert value not in said
@@ -148,7 +150,8 @@ def test_the_journal_reads_each_line_at_its_level(tmp_path):
     assert "<3>ValueError: first line\\n<6>INFO forged: by a guest" in lines
     assert f"<4>WARNING hostbox.said: {ESCAPED}" in lines
     assert all(re.match(r"<\d>", x) for x in lines if "running on" not in x)
-    assert re.search(ACCESS.format(401), stdout, re.M)
+    assert any(re.fullmatch(r"<6>INFO hostbox\.api\.requests: POST /mcp 401 .+", x)
+               for x in lines), stderr  # fmt: skip
 
 
 def test_a_log_level_hostboxd_has_not_is_refused(tmp_path):
@@ -175,18 +178,3 @@ def test_a_library_set_to_debug_still_writes_no_debug_line():
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     assert said.stderr == "DEBUG hostbox.api: ours\n"
-
-
-def test_an_access_line_holds_no_query_string():
-    said = subprocess.run(
-        [sys.executable, "-c", "import logging; from hostbox.daemon import logs\n"
-         "logs(logging.INFO)\n"
-         "logging.getLogger('uvicorn.access').info('%s - \"%s %s HTTP/%s\" %d',\n"
-         "    '127.0.0.1:1', 'GET', '/healthz?token=hba_x&a=1', '1.1', 200)\n"
-         "logging.getLogger('uvicorn.access').info('%s - \"%s %s HTTP/%s\" %d',\n"
-         "    '127.0.0.1:1', 'GET', '/v1/machines', '1.1', 200)"],
-        capture_output=True, text=True, check=True,
-    )  # fmt: skip
-    first, second = said.stdout.splitlines()
-    assert "hba_x" not in first and '"GET /healthz?… HTTP/1.1" 200' in first
-    assert '"GET /v1/machines HTTP/1.1" 200' in second

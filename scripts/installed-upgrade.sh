@@ -367,17 +367,45 @@ checks() {
     after=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" $url)
     check "a token made after the upgrade works, and not once revoked" \
         "$([ "$before $after" = "200 401" ] && echo ok || echo "$before then $after")"
-    if [ "$runtime" = docker ]; then
-        budget=$(sudo sed -n 's/^mem_budget_mib = //p' /etc/hostbox/config.toml)
-        max=$(systemctl show -p MemoryMax --value hostbox.slice)
-        # shellcheck disable=SC2017 # the installer rounds the MiB down, as here
-        check "the slice enforces MemoryMax 110 percent of the config's $budget MiB" \
-            "$([ "$max" = $((budget * 11 / 10 * 1048576)) ] && echo ok || echo "$max")"
-        cpus=$(systemctl show -p AllowedCPUs --value hostbox.slice)
-        check "the slice enforces the CPUs its unit names" "$(systemctl cat hostbox.slice |
-            grep -qx "AllowedCPUs=$cpus" && echo ok || echo "$cpus")"
-    fi
+    slice_limits
     deletes copy
+}
+
+# The slice's limits against the config, on both runtimes, as the unit gives them and as
+# the kernel enforces them on the running slice.
+cgroup=/sys/fs/cgroup/hostbox.slice
+config=/etc/hostbox/config.toml
+slice_limits() {
+    budget=$(sudo sed -n 's/^mem_budget_mib = //p' "$config")
+    max=$(systemctl show -p MemoryMax --value hostbox.slice)
+    enforced=$(cat "$cgroup/memory.max")
+    # shellcheck disable=SC2017 # the installer rounds the MiB down, as here
+    check "the slice enforces MemoryMax 110 percent of the config's $budget MiB" \
+        "$([ "$max" = $((budget * 11 / 10 * 1048576)) ] && [ "$enforced" = "$max" ] && echo ok ||
+            echo "unit $max, kernel $enforced")"
+    vcpus=$(sudo sed -n 's/^vcpu_budget = //p' "$config")
+    want="0-$(( (vcpus / 8 > 1 ? vcpus / 8 : 1) - 1 ))"
+    unit=$(systemctl cat hostbox.slice | sed -n 's/^AllowedCPUs=//p')
+    shown=$(systemctl show -p AllowedCPUs --value hostbox.slice)
+    kernel=$(cat "$cgroup/cpuset.cpus" 2>/dev/null)
+    [ "$(cpu_set "$kernel")" != none ] || kernel="that cannot be read"
+    check "the slice enforces the config's CPUs $want" "$(
+        for got in "$unit" "$shown" "$kernel"; do
+            [ "$(cpu_set "$got")" = "$(cpu_set "$want")" ] ||
+                { echo "unit $unit, systemd $shown, kernel $kernel"; exit; }
+        done
+        echo ok)"
+}
+
+# The CPUs a kernel list such as 0-1,4 names, in order, or none where it is not one,
+# by the rule of doctor's Slice row: hostbox/host/recall.py's cpu_set on cpuset.cpus.
+cpu_set() {
+    python3 -c 'import re, sys
+one = r"([0-9]{1,4})(?:-([0-9]{1,4}))?"
+parts = [re.fullmatch(one, p) for p in sys.argv[1].strip().split(",")]
+bad = not all(parts) or any(int(m[2] or m[1]) < int(m[1]) for m in parts)
+cpus = {c for m in parts if not bad for c in range(int(m[1]), int(m[2] or m[1]) + 1)}
+print("none" if bad else ",".join(map(str, sorted(cpus))))' "$1"
 }
 
 # What is new since OLD, on Docker: holders, the pool, the dirty limits, and dev.

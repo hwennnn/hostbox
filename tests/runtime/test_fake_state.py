@@ -1,5 +1,6 @@
 import asyncio
 
+from hostbox import durable as durable_module
 from hostbox.daemon import started_runtime
 from hostbox.domain.capabilities import Capabilities
 from hostbox.runtime import base
@@ -65,3 +66,20 @@ def test_hostboxds_fake_keeps_no_record_of_its_calls(tmp_path, monkeypatch):
 
     asyncio.run(churn())
     assert runtime.calls == []
+
+
+def test_a_call_that_changes_nothing_writes_no_state(tmp_path, monkeypatch):
+    """As a real runtime writes no record for an exec: each write is two syncs."""
+    runtime, wrote = FakeRuntime(CAPS, "ours", state_dir=tmp_path), []
+    monkeypatch.setattr(durable_module, "write", lambda path, data: wrote.append(data))
+
+    async def scenario():
+        await runtime.ensure_disk("m-a", 1, None)
+        await runtime.ensure_instance(SPEC)
+        made = len(wrote)
+        await (await runtime.exec("i-a", line("true"))).wait()
+        assert len(wrote) == made
+        await runtime.destroy_instance("i-a")
+        assert len(wrote) == made + 1
+
+    asyncio.run(scenario())

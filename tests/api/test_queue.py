@@ -2,16 +2,20 @@ import asyncio
 import json
 import threading
 import time
+from datetime import timedelta
 
 import pytest
 from test_lifecycle_contract import TEMPLATES, code, poll, serving
 
+from hostbox.api import routes
 from hostbox.api.watch import frame
 from hostbox.bench.load import earliest, order
 from hostbox.domain.capabilities import Capabilities
 from hostbox.engine import converger
 from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store
+
+MILLISECOND = timedelta(milliseconds=1)
 
 BIG = {"vcpus": 2, "memMiB": 2048}
 HALF = {"memMiB": 1024}
@@ -327,7 +331,20 @@ def rested(client, name):
     pytest.fail(f"machine did not rest: {machine}")
 
 
-def test_each_joining_and_grant_is_an_event_in_order_with_its_wait(store):
+@pytest.mark.parametrize("held_ms", [0, 50])
+def test_each_joining_and_grant_is_an_event_in_order_with_its_wait(
+    store, monkeypatch, held_ms
+):
+    """A wait runs from enqueued_at, which a create takes before its commit, so a
+    first create whose commit is held, as on a loaded host, waits that much more
+    than a later one that waits behind it in the queue."""
+    acted, first = routes.acted, [held_ms]
+
+    async def held(*args, **kwargs):
+        await asyncio.sleep(first.pop() / 1000 if first else 0)
+        return await acted(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "acted", held)
     with serving(store, slots=1) as client:
         ops = [post(client, name) for name in ("g0", "g1", "g2")]
         for id in ops:
@@ -337,6 +354,7 @@ def test_each_joining_and_grant_is_an_event_in_order_with_its_wait(store):
             assert client.delete(f"/v1/machines/{machine}", headers=confirm).is_success
     with store.transaction() as tx:
         rows = tx.events_after(0, 1000)
+        enqueued = {id: tx.operation(id).enqueued_at for id in ops}
     grants = [e for e in rows if e.kind == "slot_granted"]
     joined = [e for e in rows if e.kind == "slot_wanted"]
     assert sorted(e.operation_id for e in joined) == sorted(ops)
@@ -345,7 +363,9 @@ def test_each_joining_and_grant_is_an_event_in_order_with_its_wait(store):
     assert [e.operation_id for e in grants] == ops
     assert [e.machine_id for e in grants] == [machine_id(store, id) for id in ops]
     assert all(isinstance(e.data["waitMs"], int) for e in grants)
-    assert grants[2].data["waitMs"] >= grants[0].data["waitMs"]
+    assert all(e.data["waitMs"] == (e.at - enqueued[e.operation_id]) // MILLISECOND
+               for e in grants)  # fmt: skip
+    assert grants[0].data["waitMs"] >= held_ms
 
 
 def test_an_operation_joins_the_queue_once_across_a_restart(store):

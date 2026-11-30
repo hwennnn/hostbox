@@ -227,6 +227,36 @@ def test_a_proven_database_proves_its_sqlite_sidecars(box, machine, release, new
     assert not shm.exists()
 
 
+def test_a_rollback_takes_the_exec_ids_an_older_release_cannot_prove(
+    box, machine, release, newer
+):
+    host.install(box, release, FACTS)
+    host.upgrade(box, newer, FACTS)
+    execs = machine.root / "run/hostbox/execs"
+    execs.mkdir(parents=True)
+    (execs / "ex_01jc0000000000000000000000").write_text("dd2741316be63b22" * 4)
+    host.rollback(box)
+    assert not execs.exists()
+    assert (machine.root / "run/hostbox").is_dir()
+
+
+def test_a_rollback_to_a_release_that_proves_the_exec_ids_keeps_them(
+    box, machine, release, newer
+):
+    """Its hostboxd ends the commands they name, on the engine's word."""
+    host.install(box, release, FACTS)
+    host.upgrade(box, newer, FACTS)
+    module = "lib/python3.13/site-packages/hostbox/host/own.py"
+    code = machine.root / "opt/hostbox" / release.version / module
+    code.parent.mkdir(parents=True)
+    code.write_text("def kept_execs(box, path): ...\n")
+    kept = machine.root / "run/hostbox/execs/ex_01jc0000000000000000000000"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("dd2741316be63b22" * 4)
+    host.rollback(box)
+    assert kept.read_text() == "dd2741316be63b22" * 4
+
+
 def test_uninstall_with_no_installation_stops_and_deletes_nothing(box, machine):
     unit = machine.root / "etc/systemd/system/hostboxd.service"
     unit.parent.mkdir(parents=True)

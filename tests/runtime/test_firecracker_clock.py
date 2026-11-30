@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hostbox.engine import orphans
 from hostbox.runtime import agent_client as wire
 from hostbox.runtime import base, firecracker
 from hostbox.runtime.firecracker import FirecrackerRuntime, _Vm
@@ -251,3 +252,43 @@ def test_a_lack_a_tick_learns_is_kept_until_the_machines_disk_goes(
     guest.vm = replace(guest.vm, instance_id="i_3")
     ready(guest, STATS, SET)
     assert guest.runtime.old_agents == {}
+
+
+KILLED = wire.frame(wire.KILLED, bytes([137, 9, 0]))
+
+
+def end_orphan(guest, *replies):
+    guest.replies[:] = replies
+    guest.runtime._save(replace(guest.vm, phase="ready"))
+    return asyncio.run(guest.runtime.end_orphan("i_1", "ex_1"))
+
+
+def test_an_orphan_ends_on_the_agents_word_with_its_exit(guest):
+    assert end_orphan(guest, KILLED) == 137
+    assert guest.sent == [(wire.KILL_TOKEN, b"ex_1")]
+
+
+@pytest.mark.parametrize("reply", [wire.frame(wire.KILLED), CLOSE])
+def test_none_running_or_an_older_agent_leaves_it_to_the_script(guest, reply):
+    assert end_orphan(guest, reply) is None
+
+
+@pytest.mark.parametrize("reply", [b"\x01", b"\x01\x02", bytes([137, 9, 4])])
+def test_a_command_still_running_or_a_bad_answer_keeps_the_record(guest, reply):
+    with pytest.raises(base.RuntimeUnavailable):
+        end_orphan(guest, wire.frame(wire.KILLED, reply))
+
+
+def test_the_script_is_sent_only_when_the_agent_does_not_know(guest, monkeypatch):
+    sent, done = [], base.ExitStatus(0, None, False, False)
+
+    async def exec(instance_id, spec):
+        sent.append(spec.argv)
+        return SimpleNamespace(wait=lambda: asyncio.sleep(0, done))
+
+    monkeypatch.setattr(guest.runtime, "exec", exec)
+    for reply in (KILLED, CLOSE):
+        guest.replies[:] = [reply]
+        guest.runtime._save(replace(guest.vm, phase="ready"))
+        assert asyncio.run(orphans.ended(guest.runtime, "i_1", "ex_1")) == 137
+    assert sent == [base.kill_by_token("ex_1")]

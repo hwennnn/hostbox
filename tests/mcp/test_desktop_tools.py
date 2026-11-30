@@ -3,6 +3,7 @@ import struct
 from base64 import b64decode
 
 from hostbox.client.client import Client, HostboxError
+from hostbox.mcp.tools import TOOLS
 
 ON_D = {"machine": "d"}
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -103,3 +104,8 @@ def test_an_agent_asks_for_a_person_and_is_blind_while_they_hold_it(agent, hostb
     boss.desktop("d", {"action": "takeover"})
     held = agent.refusal("desktop_action", machine="d", type="type", text="hi")
     assert held["code"] == "control_held" and "desktop_action" in held["next"]
+
+
+def test_desktop_start_says_a_screenshot_is_one_colour_until_the_browser_draws():
+    said = next(tool.description for tool in TOOLS if tool.name == "desktop_start")
+    assert "one colour until the browser draws" in said and "huge pages" in said

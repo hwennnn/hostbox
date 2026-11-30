@@ -9,10 +9,9 @@ from test_runtime_contract import launch, sh, spec
 
 from hostbox.runtime import base
 from hostbox.runtime.disk_pool import DiskPool
-from hostbox.runtime.docker import disk_volumes, holder_name, snapshot_volumes
+from hostbox.runtime.docker import disk_volumes, snapshot_volumes
 
 pytestmark = pytest.mark.docker
-HOLDERS = {holder_name("disk", "m-a"), holder_name("snapshot", "sn-a")}
 
 
 def docker(*argv):
@@ -52,15 +51,12 @@ def test_another_tools_prunes_take_no_disk_or_snapshot(docker_runtimes):
     async def run():
         runtime = docker_runtimes()
         install = runtime.install_id
-        made = await saved(runtime)
-        assert listed("ps", install) == HOLDERS
+        made, ps = await saved(runtime), ("inspect", "-f", "{{.State.Running}}")
+        [holder] = held = listed("ps", install)  # one, for every disk and snapshot
+        assert docker(*ps, holder) == b"true\n"
+        prune("container", install)  # then at once, with no pass of hostboxd's
         prune("volume", install)
-        assert listed("volume", install) == made
-        prune("container", install)
-        assert listed("ps", install) == set()
-        await runtime.hold_volumes()  # the pass hostboxd runs each reconciler tick
-        assert listed("ps", install) == HOLDERS
-        prune("volume", install)
+        assert listed("ps", install) == held
         assert listed("volume", install) == made
         await reads_kept(runtime, "i-b", "m-a")
         await runtime.ensure_disk("m-b", 1, "sn-a")
@@ -72,7 +68,7 @@ def test_another_tools_prunes_take_no_disk_or_snapshot(docker_runtimes):
 def test_control_without_holders_a_volume_prune_takes_them(docker_runtimes):
     async def run():
         runtime = docker_runtimes()
-        runtime._keep = AsyncMock(return_value=False)
+        runtime.hold_volumes = AsyncMock()
         install = runtime.install_id
         made = await saved(runtime)
         assert listed("volume", install) == made

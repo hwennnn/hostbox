@@ -34,20 +34,29 @@ ENGINE = {BASE: "", CACHED: BASE, NEW[0]: CACHED, NEW[1]: NEW[0], NEW[2]: NEW[1]
 FAKE = """\
 import sys
 argv, have = sys.argv[1:], {have!r}
+BEGAN, OLD = {began!r}, {old!r}
 if argv[:2] == ["images", "-a"]:
     print("\\n".join("sha256:" + x for x in {listed!r}))
 elif argv[0] == "build":
     print({said!r}, flush=True)
     sys.exit({code})
 elif argv[:2] == ["image", "inspect"]:
-    ref = {{"base": {base!r}, "t": {last!r}}}.get(argv[-1], argv[-1])
+    ref = {{"base": {base!r}, "hostbox-template-base": {base!r}, "t": {last!r}}}
+    ref = ref.get(argv[-1], argv[-1])
     found = [x for x in have if x.startswith(ref.removeprefix("sha256:"))]
     if not found:
         sys.exit("Error response from daemon: No such image: " + argv[-1])
     if "Parent" in argv[-2] and not have[found[0]]:  # as the engine refuses it
         sys.exit("template: map has no entry for key \\"Parent\\"")
-    print("sha256:" + found[0], *["sha256:" + have[found[0]]] * ("Parent" in argv[-2]))
+    made = [{fresh!r}.get(found[0], OLD)] * ("Created" in argv[-2])
+    parent = ["sha256:" + have[found[0]]] * ("Parent" in argv[-2])
+    print("sha256:" + found[0], *made, *parent)
+elif argv[0] == "info":
+    print(BEGAN)
 """
+# The engine's clock as the build starts, in its zone, and an image's Created in UTC.
+BEGAN, OLD = "2026-11-29T04:00:00.5-08:00", "2026-11-10T18:19:25.8Z"
+NOW = "2026-11-29T12:00:01.25Z"
 
 
 def said(*ids: str, cached: int = 0) -> str:
@@ -57,9 +66,12 @@ def said(*ids: str, cached: int = 0) -> str:
     return "\n".join([f"Step 1/4 : FROM base\n ---> {BASE[:12]}", *steps])
 
 
-def fake_docker(folder: Path, says: str, listed: list[str], code: int = 0) -> None:
+def fake_docker(folder: Path, says: str, listed: list[str], code: int = 0,
+                fresh: tuple = ()) -> None:  # fmt: skip
+    """`fresh` are the images the engine made after the build began."""
     body = FAKE.format(have=ENGINE, listed=listed, said=says, code=code, base=BASE,
-                       last=NEW[2])  # fmt: skip
+                       last=NEW[2], fresh=dict.fromkeys(fresh, NOW), began=BEGAN,
+                       old=OLD)  # fmt: skip
     (script := folder / "docker").write_text(f"#!{sys.executable}\n{body}")
     script.chmod(stat.S_IRWXU)
 
@@ -121,6 +133,72 @@ def test_a_rerun_records_what_a_killed_build_made_before_it_said_so(install):
     fake_docker(folder, said(CACHED, *NEW, cached=2), [BASE, CACHED, NEW[0]])
     template.image("shop", "t", "hostbox.template=shop", file)
     assert recorded(folder) == [f"sha256:{x}" for x in NEW]
+
+
+GO, STAGE, OTHER = "1" * 64, ["2" * 64, "3" * 64], "9" * 64
+ENGINE |= {GO: "", STAGE[0]: GO, STAGE[1]: STAGE[0], OTHER: ""}  # FOREIGN on OTHER
+STAGES = "ARG GO=golang\nFROM $GO AS build\nRUN a\nRUN b\nFROM base\nCOPY --from=build"
+
+
+def staged(printed: str = "") -> str:
+    """As the legacy builder prints a build whose first stage's FROM takes an ARG:
+    the line as written, then the id of the image it resolved to."""
+    lines = ["Step 1/9 : ARG GO=golang", "Step 2/9 : FROM $GO AS build",
+             f" ---> {GO[:12]}", "Step 3/9 : RUN a", f" ---> {STAGE[0][:12]}",
+             "Step 4/9 : RUN b", f" ---> Running in 01{printed}",
+             f" ---> {STAGE[1][:12]}", "Step 5/9 : FROM base", f" ---> {BASE[:12]}",
+             "Step 6/9 : COPY --from=build", f" ---> Using cache\n ---> {CACHED[:12]}",
+             *(f"Step {n}/9 : X\n ---> {x[:12]}" for n, x in enumerate(NEW, 7))]
+    return "\n".join(lines)
+
+
+def test_each_stage_is_on_what_the_engine_resolved_its_from_to(install):
+    """No ARG is read: the image after a FROM step's line is the stage's base, so the
+    first stage's steps, made during this build, are the build's, and the image it
+    pulled is not."""
+    folder, file = install
+    file.write_text(STAGES)
+    fake_docker(folder, staged(), [BASE, CACHED, GO, OTHER], fresh=STAGE)
+    template.image("shop", "t", "hostbox.template=shop", file)
+    assert recorded(folder) == [f"sha256:{x}" for x in [*STAGE, *NEW]]
+
+
+def test_a_step_on_a_printed_base_made_before_the_build_is_not_the_builds(install):
+    """A cache hit on another tool's step, or an older build's, on an image that only
+    output names: not recorded. Steps on the base hostbox passes are, made when they
+    may: a killed build's, which the rerun takes from the cache."""
+    folder, file = install
+    file.write_text(STAGES)
+    fake_docker(folder, staged(), [BASE, CACHED, GO, OTHER])
+    template.image("shop", "t", "hostbox.template=shop", file)
+    assert recorded(folder) == [f"sha256:{x}" for x in NEW]
+
+
+def lie() -> str:
+    """A RUN prints the next step's FROM line with another's image and its child."""
+    return f"\nStep 5/9 : FROM other\n ---> {OTHER[:12]}\n ---> {FOREIGN[:12]}"
+
+
+def test_a_from_line_a_run_prints_takes_nothing_made_before_the_build(install):
+    folder, file = install
+    file.write_text(STAGES)
+    fake_docker(folder, staged(lie()), [BASE, CACHED, GO, OTHER], fresh=STAGE)
+    template.image("shop", "t", "hostbox.template=shop", file)
+    assert recorded(folder) == [f"sha256:{x}" for x in [*STAGE, *NEW]]
+    engine = Engine({f"sha256:{FOREIGN}": (f"sha256:{OTHER}", 0, 0)})
+    builds.unmade(folder / "data", engine)
+    assert engine.removed == [] and f"sha256:{FOREIGN}" in engine.images
+
+
+def test_a_from_line_a_run_prints_takes_what_another_made_during_the_build(install):
+    """The limit, as runtime.md states it: an untagged image another tool made on the
+    named image while this build ran is taken as the build's."""
+    folder, file = install
+    file.write_text(STAGES)
+    fake_docker(folder, staged(lie()), [BASE, CACHED, GO, OTHER],
+                fresh=(*STAGE, FOREIGN))  # fmt: skip
+    template.image("shop", "t", "hostbox.template=shop", file)
+    assert f"sha256:{FOREIGN}" in recorded(folder)
 
 
 class Engine:

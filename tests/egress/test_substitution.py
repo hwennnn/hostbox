@@ -6,6 +6,7 @@ from contextlib import suppress
 import pytest
 
 from hostbox.egress import authority
+from hostbox.egress import proxy as proxy_module
 from hostbox.egress.proxy import Proxy, Secret, misaimed
 
 LOOP, NO = "127.0.0.1", b"HTTP/1.1 403 Forbidden"
@@ -360,3 +361,44 @@ def test_nothing_the_proxy_says_holds_the_value_or_the_placeholder(pki, caplog, 
     run(pki, scenario)
     said = caplog.text + "".join(capfd.readouterr())
     assert REAL not in said and "other-real" not in said and KEY not in said
+
+
+def test_a_leaf_stays_only_while_a_secret_names_its_host(pki):
+    """A machine that keeps a secret keeps the authority in the policy: a leaf for a
+    host none of its secrets names any more is not kept, so the next secret for it
+    gets a new one, as attack 22 needs to stop a signing openssl."""
+    proxy = Proxy()
+    proxy.set_policy([ENTRY], pki[0])
+    for host in (LISTED, OTHER):
+        asyncio.run(proxy.leaf("m_a", host))
+    kept = dict(ENTRY, secrets=SECRETS[1:])
+    proxy.set_policy([kept, dict(ENTRY, machine="m_b", peer="10.0.0.3")], pki[0])
+    assert set(proxy.leaves) == {("m_a", OTHER)}
+
+
+def test_a_new_machine_has_the_proxy_sign_though_another_holds_its_hosts_leaves(
+    pki, monkeypatch
+):
+    """Attack 22 stops the openssl that signs a leaf for its own new machine, so a
+    machine whose secrets name the same hosts for the whole run cannot stop it."""
+    signed = []
+
+    def signing(ca, host):
+        signed.append(host)
+        return authority.server_context(ca, host)
+
+    monkeypatch.setattr(proxy_module, "server_context", signing)
+    keep = dict(ENTRY, machine="m_keep")
+    mine = dict(ENTRY, machine="m_signer", secrets=SECRETS[:1])
+
+    async def scenario(proxy, ask, heard):
+        for host in (LISTED, OTHER):
+            assert (await ask(host, get(KEY)))[0].endswith(b"established")
+        proxy.set_policy([dict(keep, peer="10.0.0.3"), mine], pki[0])
+        status, answers = await ask(LISTED, get(KEY))
+        assert answers[0].startswith(b"HTTP/1.1 200 OK"), answers
+        assert signed == [LISTED, OTHER, LISTED]
+        proxy.set_policy([dict(keep, peer="10.0.0.3")], pki[0])
+        assert len(proxy.leaves) == 2
+
+    run(pki, scenario, policy=(keep,))

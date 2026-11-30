@@ -61,6 +61,8 @@ class Engine:
             return 200, [] if "containers" in path else {"Volumes": []}
         if method == "DELETE":
             return 204, None
+        if path.endswith("/start"):
+            return 204, None
         if path.endswith("/wait"):
             return 200, {"StatusCode": 0}
         if path.endswith("/attach?stream=1&stdout=1&stderr=1"):
@@ -137,10 +139,9 @@ def test_a_version_whose_image_is_gone_is_refused_before_anything_is_made():
 def test_a_holder_and_a_copy_helper_cover_the_declared_volumes_read_only():
     engine = Engine(images=[image(DIGEST, "base", "latest", DECLARED)])
     runtime = DockerRuntime("ours", AsyncMock(request=engine.request))
-    disk = ["hostbox-disk-m-a"]
-    assert asyncio.run(runtime._keep("hostbox-keep-disk-m-a", "disk", disk))
+    holder = asyncio.run(runtime._keep(["hostbox-disk-m-a"], ""))
     assert asyncio.run(runtime._copy("hostbox-disk-m-a", "hostbox-copy-s", (0, 0))) == 4
-    for name in ("hostbox-keep-disk-m-a", "copy-hostbox-copy-s"):
+    for name in (holder, "copy-hostbox-copy-s"):
         body = engine.bodies[name]
         assert anonymous(DECLARED, body) == [], name
         assert body["Healthcheck"] == {"Test": ["NONE"]}
@@ -154,12 +155,13 @@ def test_a_copy_runs_in_base_and_never_where_a_declared_volume_hides_a_tree(v):
     engine = Engine(images=[older, image(BASE, "base", "latest", None)])
     runtime = runtime_on(engine)
     assert asyncio.run(runtime._copy("hostbox-disk-m-a", "hostbox-copy-s", (0, 0))) == 4
-    assert asyncio.run(runtime._keep("hostbox-keep-disk-m-a", "disk", ["v"]))
-    for name in ("copy-hostbox-copy-s", "hostbox-keep-disk-m-a"):
+    holder = asyncio.run(runtime._keep(["v"], ""))
+    for name in ("copy-hostbox-copy-s", holder):
         assert engine.bodies[name]["Image"] == BASE, name
     runtime = runtime_on(engine := Engine(images=[image(DIGEST, "t", "latest", v)]))
     with pytest.raises(base.HostRefused, match="declares VOLUME") as refused:
         asyncio.run(runtime.save_snapshot("m-a", "s"))
     assert "hostbox template build base" in refused.value.reason
     assert engine.made == ["hostbox-copy-s"] and engine.bodies == {}  # no seal
-    assert not asyncio.run(runtime._keep("hostbox-keep-disk-x", "disk", ["from", "to"]))
+    with pytest.raises(base.HostRefused, match="declares VOLUME"):
+        asyncio.run(runtime._keep(["from", "to"], ""))

@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         from hostbox.host import opt
 
         opt.on_path()
-    args = build().parse_args(argv)
+    args = build(argv).parse_args(argv)
     # Only now, so --help and a usage error import no client.
     # httpx imports its own command line, and with it click, rich, and pygments
     # wherever they are installed, 4 to 30 ms. This process is hostbox's command

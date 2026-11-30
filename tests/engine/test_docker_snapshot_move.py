@@ -20,6 +20,8 @@ STEPS = [
     ("POST", FILES), ("POST", SEAL), ("DELETE", MOVED), ("DELETE", MOVING),
 ]  # fmt: skip
 
+pytestmark = pytest.mark.usefixtures("no_volume_holders")
+
 
 class Pool(QuotaFree):
     async def taken(self):

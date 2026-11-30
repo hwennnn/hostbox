@@ -3,13 +3,22 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from hostbox.host.box import NEW_FILE, Box, Failed, read, temporary
-from hostbox.host.own import DATA, POOL_IMAGE, POOL_UNIT, remove, write
+from hostbox.host.own import (
+    DATA,
+    MOUNTS,
+    POOL_IMAGE,
+    POOL_UNIT,
+    mounted,
+    mounts,
+    pool_mounted,
+    remove,
+    write,
+)
 from hostbox.host.plan import Pool, Refused, pool_image_gib
 from hostbox.host.probe import HostFacts, limits_disks
 from hostbox.host.units import MARK
 
 POOL_SERVICE = "hostbox-pool.service"
-MOUNTS = "/proc/self/mountinfo"
 FRESH = str(temporary(PurePosixPath(POOL_IMAGE)))
 UNIT = f"""\
 {MARK}[Unit]
@@ -115,8 +124,59 @@ def remount(box: Box, vm: bool) -> None:
         raise Refused(f"{needs}, and it did not take")
 
 
+def mount_to_purge(box: Box) -> None:
+    """A purge reads what the install made from its records on the pool, so a pool
+    that is not mounted, as after an uninstall and a reboot, is mounted first."""
+    if not owned_pool(box) or mounted(box):
+        return
+    data = box.at(DATA)
+    if not (data.is_dir() and any(data.iterdir())):
+        box.run(("systemctl", "enable", "--now", POOL_SERVICE))
+    if not mounted(box):
+        raise Refused(
+            f"hostbox's pool is not mounted at {DATA}, and the records of what this "
+            f"install made are on it: sudo systemctl restart {POOL_SERVICE}, then "
+            "run this again; nothing is removed"
+        )
+
+
+def unmount_pool(box: Box, then: str) -> None:
+    """The unit's `umount -d` fails on a pool something holds, and systemctl says
+    nothing of it, so the unmount is tried once more and a pool still mounted stops."""
+    if not pool_mounted(box):
+        return
+    box.asks("umount", "-d", str(box.at(DATA)))
+    box.asks("systemctl", "reset-failed", POOL_SERVICE)
+    if pool_mounted(box):
+        beneath = ", ".join(sorted(f"{DATA}/{at}" for at in mounts(box) - {""}))
+        held = f"a mount beneath it holds it, {beneath}" if beneath else (
+            f"something holds it open, which sudo fuser -vm {DATA} names"
+        )
+        raise Refused(f"hostbox's pool at {DATA} does not unmount: {held}; {then}")
+
+
+def try_unmount(box: Box) -> None:
+    """Before a purge removes anything: the pool must unmount at its end."""
+    if not (owned_pool(box) and pool_mounted(box)):
+        return
+    box.run(("systemctl", "stop", POOL_SERVICE))
+    said = "stop it, then run this again; hostboxd is stopped, and nothing is removed"
+    unmount_pool(box, said)
+    box.run(("systemctl", "start", POOL_SERVICE))
+    if not pool_mounted(box):
+        raise Refused(
+            f"{POOL_SERVICE} did not mount the pool again: sudo systemctl restart "
+            f"{POOL_SERVICE}, then run this again; nothing is removed"
+        )
+
+
 def remove_pool(box: Box) -> None:
     if box.at(POOL_UNIT).exists():
         box.run(("systemctl", "disable", "--now", POOL_SERVICE))
+    unmount_pool(box, (
+        "its image and the records on it stay, with its unit and /etc/hostbox: once "
+        "nothing holds it, run the purge again, sudo sh install.sh --from RELEASE "
+        "--purge, with the release that was installed"
+    ))  # fmt: skip
     remove(box, POOL_IMAGE)
     remove(box, POOL_UNIT)

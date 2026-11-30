@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS machines (
 CREATE UNIQUE INDEX IF NOT EXISTS machines_live_name ON machines (name) WHERE state <> 'deleted';
 CREATE INDEX IF NOT EXISTS machines_name ON machines (name);
 CREATE INDEX IF NOT EXISTS machines_state ON machines (state);
+CREATE INDEX IF NOT EXISTS machines_deleted_at ON machines (updated_at) WHERE state = 'deleted';
 
 CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY, machine_id TEXT NOT NULL,
@@ -20,10 +21,11 @@ CREATE TABLE IF NOT EXISTS operations (
     priority TEXT NOT NULL, enqueued_at TEXT NOT NULL, grace_seconds INTEGER,
     error_code TEXT, error_message TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, token_id TEXT,
-    steps TEXT NOT NULL DEFAULT '[]'
+    steps TEXT NOT NULL DEFAULT '[]', maker TEXT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_active ON operations (machine_id) WHERE state IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS operations_of_machine ON operations (machine_id, created_at);
+CREATE INDEX IF NOT EXISTS operations_of_maker ON operations (maker) WHERE maker IS NOT NULL;
 CREATE INDEX IF NOT EXISTS operations_last_run ON operations (machine_id, created_at, id) WHERE type IN ('create', 'start', 'resume');
 
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS leases (
 CREATE TABLE IF NOT EXISTS idempotency (
     key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL, created_at TEXT NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS idempotency_made ON idempotency (created_at);
 
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, machine_id TEXT, operation_id TEXT, data TEXT NOT NULL
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS execs (
     timed_out INTEGER NOT NULL, duration_ms INTEGER NOT NULL, started_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS execs_of_machine ON execs (machine_id, id);
+CREATE INDEX IF NOT EXISTS execs_open ON execs (machine_id) WHERE exit_code IS NULL;
 
 CREATE TRIGGER IF NOT EXISTS machine_made AFTER INSERT ON machines BEGIN
     INSERT INTO events (at, kind, machine_id, data)

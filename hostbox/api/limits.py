@@ -140,7 +140,8 @@ class Limits:
 
 
 class Release:
-    """The outermost layer: it returns once the whole answer is sent or lost."""
+    """Outside all but the request lines: it returns once the whole answer is sent
+    or lost."""
 
     def __init__(self, app) -> None:
         self.app = app

@@ -289,6 +289,42 @@ async def test_lost_connection_leaves_the_process_and_stdin_to_its_timeout(agent
     assert Path(f"{agent}.typed").read_bytes() == b"typed"
 
 
+
+async def kill_token(agent, token):
+    return await wire.kill_token(await asyncio.open_unix_connection(agent), token)
+
+
+@run
+async def test_kill_token_ends_the_group_of_a_command_its_connection_left(agent):
+    line = "sleep 60 & echo $! $$; exec env -i sleep 61"
+    reader, writer = await start(agent, *SH, line, env={"HOSTBOX_EXEC": "ex_left"})
+    child, command = map(int, (await wire.read_frame(reader))[1].split())
+    writer.close()
+    assert not await dies_within(1, command)
+    killed = await kill_token(agent, "ex_left")
+    assert killed == ExitStatus(137, 9, False, False)
+    assert await dies_within(1, command) and await dies_within(1, child)
+    assert [await kill_token(agent, t) for t in ("ex_left", "ex_other")] == [None] * 2
+    reader, writer = await asyncio.open_unix_connection(agent)
+    writer.write(wire.frame(wire.KILL_TOKEN))
+    assert await reader.read() == b""
+
+@run
+async def test_kill_token_misses_no_command_that_is_still_starting(agent):
+    """An exec a dead hostboxd had just sent may not have started when its kill
+    comes: it is killed as it starts, or is never started."""
+    env, pids = ["env", "-i", "sh", "-c", "echo $$; exec sleep 60"], []
+    for n in range(40):
+        reader, writer = await start(agent, *env, env={"HOSTBOX_EXEC": f"ex_{n}"})
+        first = asyncio.ensure_future(wire.read_frame(reader))
+        killed = await kill_token(agent, f"ex_{n}")
+        kind, said = await first
+        pids += [int(said)] if kind == wire.STDOUT else []
+        assert killed in (None, ExitStatus(137, 9, False, False))
+        writer.close()
+    assert all([await dies_within(1, pid) for pid in pids])
+
+
 @run
 async def test_timeout_is_reported(agent):
     reader, writer = await start(agent, "sleep", "60", timeout_seconds=1)

@@ -8,8 +8,8 @@ import time
 from hostbox.runtime import base
 
 EXEC, STDIN, KILL, OPEN_STREAM, STATS, CLOCK, RESEED = 1, 2, 3, 4, 5, 6, 7
-STDOUT, STDERR, EXIT, STREAM_OPEN, STATS_RESULT, CLOCK_SET = 16, 17, 18, 19, 20, 21
-RESEEDED, SEED_BYTES = 22, 64
+KILL_TOKEN, STDOUT, STDERR, EXIT, STREAM_OPEN, STATS_RESULT = 8, 16, 17, 18, 19, 20
+CLOCK_SET, RESEEDED, KILLED, SEED_BYTES, KILL_BOUND = 21, 22, 23, 64, 5
 HEADER = struct.Struct(">BI")
 STATS_BODY = struct.Struct(">5q")
 MAX_PAYLOAD = 1 << 20
@@ -80,6 +80,10 @@ class NoReseed(base.RuntimeUnavailable):
     """An agent that predates the reseed frame closes on it without a word."""
 
 
+class NoKillToken(base.RuntimeUnavailable):
+    """An agent that predates the kill_token frame closes on it without a word."""
+
+
 def _silent(error: base.RuntimeUnavailable) -> bool:
     ended = error.__cause__
     silent = isinstance(ended, asyncio.IncompleteReadError) and not ended.partial
@@ -116,3 +120,20 @@ async def reseed(connection: base.ByteStream, seconds: float = 5) -> None:
     if reply:
         why = os.strerror(reply[0])
         raise base.RuntimeUnavailable(f"the guest's kernel refused it: {why}")
+
+
+async def kill_token(
+    connection: base.ByteStream, token: str, seconds: float = KILL_BOUND + 2
+) -> base.ExitStatus | None:
+    """The exit of the command the agent started with this token, once the agent has
+    killed its group and reaped it, or None when the agent runs no such command."""
+    request = frame(KILL_TOKEN, token.encode())
+    try:
+        reply = await call(connection, request, KILLED, seconds)
+    except base.RuntimeUnavailable as error:
+        if _silent(error):
+            raise NoKillToken("the agent predates the kill_token frame") from error
+        raise
+    if reply == b"\x01":
+        raise base.RuntimeUnavailable(f"{token} still runs {KILL_BOUND} s after a kill")
+    return parse_exit(reply) if reply else None

@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+from contextlib import suppress
 from pathlib import Path
 
 from hostbox.host import install
@@ -30,6 +31,15 @@ HEADER = (
     "# or an equivalent operation. Do not edit.\n"
 )
 STARTS = ("enable --now hostboxd", "start hostboxd", "restart hostboxd")
+POOL_STARTS = (
+    "systemctl enable --now hostbox-pool.service",
+    "systemctl start hostbox-pool.service",
+)
+POOL_STOPS = (
+    "systemctl disable --now hostbox-pool.service",
+    "systemctl stop hostbox-pool.service",
+)
+LOOP = "sys/block/loop0/loop/backing_file"
 
 
 class Machine:
@@ -61,9 +71,9 @@ class Machine:
             self.users.add(argv[-1])
         elif argv[0] == "fallocate":
             os.truncate(argv[-1], int(argv[2][:-1]) * 2**30)
-        elif said == "systemctl enable --now hostbox-pool.service":
+        elif said in POOL_STARTS:
             mount(self.root)
-        elif said == "systemctl disable --now hostbox-pool.service":
+        elif said in POOL_STOPS or argv[:2] == ("umount", "-d"):
             if (self.root / "proc/self/mountinfo").exists():
                 unmount(self.root)
         elif argv[:2] == ("mount", "-o"):
@@ -178,6 +188,8 @@ def mount(root, nodev=None):
     info.parent.mkdir(parents=True, exist_ok=True)
     line = f"36 25 7:0 / /var/lib/hostbox {options} - xfs /dev/loop0 rw,prjquota\n"
     info.write_text(line)
+    (root / LOOP).parent.mkdir(parents=True, exist_ok=True)
+    (root / LOOP).write_text("/var/lib/hostbox-pool.img\n")
 
 
 def unmount(root):
@@ -185,6 +197,10 @@ def unmount(root):
     data.rename(root / "inside-the-pool")
     data.mkdir(mode=0o700)
     (root / "proc/self/mountinfo").unlink(missing_ok=True)
+    (root / LOOP).unlink(missing_ok=True)
+    for folder in Path(LOOP).parents[:-1]:  # what mount made, as a detach takes it
+        with suppress(OSError):
+            (root / folder).rmdir()
 
 
 def release_at(folder, version="0.1.0", image="aaaaaaaaaaaa", body=b"image"):

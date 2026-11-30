@@ -10,15 +10,13 @@ import subprocess
 import sys
 import termios
 from collections.abc import Callable
-from dataclasses import dataclass, replace
 from getpass import getpass
 from pathlib import Path
 from tempfile import mkdtemp
 from threading import Lock
 from time import monotonic, sleep
+from typing import NamedTuple
 from urllib.parse import urlsplit
-
-import httpx
 
 from hostbox.client.client import HostboxError, HostKeyRefused, made_here
 
@@ -37,8 +35,7 @@ KEY_FILE = "/etc/ssh/ssh_host_ed25519_key.pub"
 KEY_REFUSED = "Host key verification failed"
 
 
-@dataclass(frozen=True)
-class Ssh:
+class Ssh(NamedTuple):
     destination: str
     port: int | None = None
     # A Mac's virtual machine: Lima's config and identity, and this host key only.
@@ -283,7 +280,9 @@ def fetch_code(ssh: Ssh) -> str:
     raise HostboxError(made_here("host_unavailable", message, False))
 
 
-class Tunnel(httpx.BaseTransport):
+class Tunnel:
+    """An httpx transport by handle_request and close, so httpx loads only here."""
+
     def __init__(self, ssh: Ssh, repin: Callable[[str], str] | None = None) -> None:
         self.ssh, self.folder = ssh, Path(mkdtemp(prefix="hostbox-"))
         # Given the refusal, a new host key for a Mac's virtual machine, once.
@@ -291,14 +290,16 @@ class Tunnel(httpx.BaseTransport):
         self.path, self.said = self.folder / "tunnel", self.folder / "ssh.log"
         self.process: subprocess.Popen | None = None
         self.turn = Lock()
-        self.http = httpx.HTTPTransport(uds=str(self.path))
+        from httpx import HTTPTransport
+
+        self.http = HTTPTransport(uds=str(self.path))
         self.pin()
 
     def pin(self) -> None:
         if key := self.ssh.key:
             (self.folder / "known_hosts").write_text(f"{self.ssh.destination} {key}\n")
 
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
+    def handle_request(self, request):
         with self.turn:
             if self.process is None or self.process.poll() is not None:
                 self.open()
@@ -322,7 +323,7 @@ class Tunnel(httpx.BaseTransport):
                     stderr=log,
                 )  # fmt: skip
         except OSError as cause:
-            raise httpx.ConnectError(f"cannot run ssh: {cause}") from cause
+            raise ConnectionError(f"cannot run ssh: {cause}") from cause
         deadline = monotonic() + OPEN_SECONDS
         while monotonic() < deadline:
             if self.process.poll() is not None:
@@ -336,17 +337,17 @@ class Tunnel(httpx.BaseTransport):
                         again = "hostbox connect local pairs this computer again"
                         raise HostKeyRefused(f"{said}; {again}")
                     self.repin = None
-                    self.ssh = replace(self.ssh, key=repin(said))
+                    self.ssh = self.ssh._replace(key=repin(said))
                     self.pin()
                     return self.open()
                 said += "; hostbox up starts the virtual machine" * bool(self.ssh.key)
-                raise httpx.ConnectError(said)
+                raise ConnectionError(said)
             if self.listening():
                 return
             sleep(POLL_SECONDS)
         self.stop()
         said = f"ssh to {self.ssh.destination} did not open in {OPEN_SECONDS} seconds"
-        raise httpx.ConnectError(said)
+        raise ConnectionError(said)
 
     def stop(self) -> None:
         if self.process is not None and self.process.poll() is None:

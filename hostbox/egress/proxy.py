@@ -224,7 +224,7 @@ class Proxy:
         self.most, self.open_now = 256, Counter[str | tuple[str, str]]()
         self.policy: dict[tuple[str, str], tuple] = {}
         self.authority: dict[str, str] | None = None
-        self.leaves: dict[str, tuple[float, ssl.SSLContext]] = {}
+        self.leaves: dict[tuple[str, str], tuple[float, ssl.SSLContext]] = {}
         self.tallies: Counter[tuple[str, str]] = Counter()
         self.generations = itertools.count(1)
 
@@ -244,6 +244,9 @@ class Proxy:
         self.policy, self.tallies = policy, Counter(kept)
         if authority != self.authority:
             self.authority, self.leaves = authority, {}
+        named = {(machine, host) for _, machine, _, secrets in policy.values()
+                 for s in secrets for host in s.hosts}  # fmt: skip
+        self.leaves = {k: leaf for k, leaf in self.leaves.items() if k in named}
 
     def counts(self) -> list[dict]:
         keys = ("machine", "result")
@@ -276,7 +279,8 @@ class Proxy:
             async with asyncio.timeout(TIMEOUT):
                 head = await reader.readuntil(b"\r\n\r\n")
             text = head.decode("latin-1")
-            await self.tunnel(hosts, secrets, current, tally, text, reader, writer)
+            await self.tunnel(machine, hosts, secrets, current, tally, text, reader,
+                              writer)  # fmt: skip
         except (OSError, ValueError, EOFError, asyncio.LimitOverrunError):
             pass
         finally:
@@ -286,7 +290,8 @@ class Proxy:
                 del self.open_now[admits]
             writer.close()
 
-    async def tunnel(self, hosts, secrets, current, tally, head, reader, writer):
+    async def tunnel(self, machine, hosts, secrets, current, tally, head, reader,
+                     writer):  # fmt: skip
         """The CONNECT head is the proxy's alone and goes no further: only bytes
         after it reach the host."""
         method, _, target = head.partition("\r\n")[0].partition(" ")
@@ -304,7 +309,7 @@ class Proxy:
         if not addresses or any(map(self.refuses, addresses)) or not current():
             return await self.refuse(writer, tally)
         opened = any(host in secret.hosts for secret in secrets)
-        leaf = await self.leaf(host) if opened else None
+        leaf = await self.leaf(machine, host) if opened else None
         writer.write(OK)
         if leaf:
             return await self.substitute(host, leaf, secrets, addresses, current,
@@ -349,9 +354,10 @@ class Proxy:
             await (chunks(reader, up) if chunked else exactly(reader, up, size))
             await up.drain()
 
-    async def leaf(self, host: str) -> ssl.SSLContext:
-        """A server context for host that refuses a hello naming anything else."""
-        made, ca = self.leaves.get(host), self.authority
+    async def leaf(self, machine: str, host: str) -> ssl.SSLContext:
+        """A server context for host that refuses a hello naming anything else, one
+        for each machine, so no machine's connections find another's leaf."""
+        made, ca = self.leaves.get((machine, host)), self.authority
         if ca is None:
             raise ValueError("no authority to sign with")
         if made is None or made[0] < time.monotonic() - LEAF_SECONDS:
@@ -361,7 +367,7 @@ class Proxy:
                 else ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME)  # fmt: skip
             made = time.monotonic(), context
             if self.authority is ca:
-                self.leaves[host] = made
+                self.leaves[(machine, host)] = made
         return made[1]
 
     async def open(self, addresses: list[str], current):

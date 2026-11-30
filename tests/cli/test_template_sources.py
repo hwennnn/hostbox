@@ -200,12 +200,3 @@ def test_a_docker_install_builds_the_owners_file_as_it_is(release, tmp_path, for
     assert building(docker) == (file.resolve(), file.parent.resolve(), RELEASES)
     assert docker.parents == [parent]
     assert file.read_bytes() == OWNERS[form].encode()
-
-
-def test_steps_on_the_base_the_argument_names_are_the_builds(tmp_path, monkeypatch):
-    monkeypatch.setattr(template, "image_id", lambda ref: f"sha256:{ref}")
-    file = tmp_path / "Dockerfile"
-    file.write_text(OWNERS["named"] + "FROM ${HOSTBOX_BASE} AS b\nFROM b\n")
-    release = "hostbox-template-base:aaaaaaaaaaaa"
-    assert template.bases(file, release) == {f"sha256:{release}"}
-    assert template.bases(file) == {"sha256:hostbox-template-base"}

@@ -98,7 +98,7 @@ def test_each_listed_version_gets_a_holder_that_comes_back_when_removed():
         "HostConfig": {
             "NetworkMode": "none", "CapDrop": ["ALL"], "ReadonlyRootfs": True,
             "SecurityOpt": ["no-new-privileges"], "Memory": 16 * 2**20,
-            "MemorySwap": 16 * 2**20, "PidsLimit": 8, "NanoCpus": 10**7,
+            "MemorySwap": 16 * 2**20, "PidsLimit": 8, "CpuShares": 2,
             "IpcMode": "none", "Init": False,
             "Tmpfs": dict.fromkeys(["/a/b", "/spill"], covered),
             "RestartPolicy": {"Name": "unless-stopped"}, "LogConfig": {"Type": "none"},

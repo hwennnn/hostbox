@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
@@ -6,10 +7,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from test_store import NOW, ROOMY, machine, operation
+from test_store import NOW, ROOMY, idempotency, machine, operation
 
 from hostbox.api.watch import seen
-from hostbox.domain.types import Slot
+from hostbox.domain.types import Exec, Slot
 from hostbox.engine.reaper import Reaper
 from hostbox.engine.reconciler import Reconciler
 from hostbox.runtime.base import DiskInfo
@@ -18,18 +19,25 @@ from hostbox.store.store import Store
 LIVE = "m_live"
 
 
+def connections(store: Store) -> list:
+    return [store._conn, store._reader, store._records]
+
+
 def steps(store: Store, call) -> int:
-    """SQLite virtual machine instructions the call runs: rows read, not seconds."""
+    """SQLite virtual machine instructions the call runs on any of the store's
+    connections: rows read, not seconds."""
     count = [0]
 
     def tick():
         count[0] += 1
 
-    store._conn.set_progress_handler(tick, 1)
+    for conn in connections(store):
+        conn.set_progress_handler(tick, 1)
     try:
         call()
     finally:
-        store._conn.set_progress_handler(None, 1)
+        for conn in connections(store):
+            conn.set_progress_handler(None, 1)
     return count[0]
 
 
@@ -38,11 +46,16 @@ def with_history(path, deleted: int) -> Store:
     with store.transaction() as tx:
         for n in range(deleted):
             id = f"m_{n:05}"
-            tx.insert_machine(replace(machine(id), state="deleted"))
+            tx.insert_machine(replace(machine(id), state="deleted", token_id="t_old"))
             for kind in ("create", "delete"):
                 done = operation(f"op_{kind}_{id}", machine_id=id, type=kind)
                 tx.insert_operation(replace(done, state="succeeded"))
-        live = replace(machine(LIVE), state="creating", desired_state="running")
+            tx.remember(idempotency(f"k_{id}"))
+            ran = Exec(id=f"x_{id}", machine_id=id, command="true", exit_code=0,
+                       timed_out=False, duration_ms=1, started_at=NOW)  # fmt: skip
+            tx.begin_exec(ran)
+        live = replace(machine(LIVE), state="creating", desired_state="running",
+                       token_id="t_live")  # fmt: skip
         tx.insert_machine(live)
         tx.insert_operation(operation("op_live", machine_id=LIVE, type="create"))
     return store
@@ -56,6 +69,10 @@ def in_tx(store: Store, read):
     return call
 
 
+def deep(tx) -> int:
+    return tx.position("operations", "op_delete_m_00005")
+
+
 READS = {
     "machine_by_ref id": lambda tx: tx.machine_by_ref(LIVE),
     "machine_by_ref name": lambda tx: tx.machine_by_ref("m-live"),
@@ -63,6 +80,36 @@ READS = {
     "waiting_on": lambda tx: tx.waiting_on(LIVE),
     "count_wanting": lambda tx: tx.count_wanting(),
     "live_machines": lambda tx: tx.live_machines(),
+    "machine_page": lambda tx: tx.machine_page(None, [], None, 50),
+    "operation_page of a machine": lambda tx: tx.operation_page(LIVE, None, None, 50),
+    "machine_page of a token": lambda tx: tx.machine_page(
+        None, [], None, 50, mine="t_live"
+    ),
+    "operation_page of a token with history": lambda tx: tx.operation_page(
+        None, None, None, 10, mine="t_old"  # a full page at either size
+    ),
+    "operation_page of a token whose machines others outnumber": lambda tx: (
+        tx.operation_page(None, None, None, 10, mine="t_live")
+    ),
+    "operation_page of that token by a state it has none in": lambda tx: (
+        tx.operation_page(None, "succeeded", None, 10, mine="t_live")
+    ),
+    "operation_page of a token from a cursor at its oldest rows": lambda tx: (
+        tx.operation_page(None, None, deep(tx), 10, mine="t_old")
+    ),
+    "operation_page of every token from that cursor": lambda tx: (
+        tx.operation_page(None, None, deep(tx), 10)
+    ),
+    "operation_page of one machine of that token": lambda tx: tx.operation_page(
+        "m_00000", None, None, 50, mine="t_old"
+    ),
+    "operation_page of a machine of its token": lambda tx: tx.operation_page(
+        LIVE, None, None, 50, mine="t_live"
+    ),
+    "open_execs": lambda tx: tx.open_execs(),
+    "purge with nothing old": lambda tx: (
+        tx.purge_idempotency(NOW), tx.purge_tombstones(NOW)
+    ),
 }
 
 
@@ -182,3 +229,31 @@ def test_a_tombstone_that_holds_a_slot_still_breaks_i5(tmp_path):
                         acquired_at=NOW)  # fmt: skip
             tx.acquire_slot(held, ROOMY)
         assert seen(pool_of(store)).violations["I5"] == 1
+
+
+BIG = ("machines", "operations", "idempotency", "execs", "events")
+PARTIAL = (
+    "machines_live_name", "operations_one_active", "machines_deleted_at", "execs_open"
+)
+SCAN = re.compile(r"SCAN (\w+)(?: USING (?:COVERING )?INDEX (\w+))?")
+
+
+def test_no_read_on_the_hot_path_scans_a_table_that_grows_with_history(tmp_path):
+    """A scan of a whole table, or of an index of every row, costs what history
+    holds; a scan of a partial index costs only the rows it keeps."""
+    with closing(with_history(tmp_path / "db", 2000)) as store:
+        ran = set()
+        for conn in connections(store):
+            conn.set_trace_callback(ran.add)
+        for read in READS.values():
+            in_tx(store, read)()
+        seen(pool_of(store))
+        for conn in connections(store):
+            conn.set_trace_callback(None)
+        scans = []
+        for sql in ran - {"BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"}:
+            for *_, line in store._reader.execute(f"EXPLAIN QUERY PLAN {sql}"):
+                found = SCAN.fullmatch(line)
+                if found and found[1] in BIG and found[2] not in PARTIAL:
+                    scans.append((line, sql))
+        assert not scans

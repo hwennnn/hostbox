@@ -43,7 +43,7 @@ EVENTS_BATCH = 1000
 OPERATIONS_KEPT = 100
 OPERATIONS_BATCH = 1000
 TOKENS_BATCH = 100
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 STEPS_KEPT = 10  # runtime calls an operation keeps at each end of its steps
 EXECS_KEPT = 200
 CHECKPOINT_WRITES = 256
@@ -102,7 +102,13 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
     ),
     5: ("ALTER TABLE meta ADD COLUMN runtime TEXT",),
     6: ("ALTER TABLE operations ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'",),
+    7: (
+        "ALTER TABLE operations ADD COLUMN maker TEXT",
+        """UPDATE operations SET maker = (
+            SELECT token_id FROM machines WHERE machines.id = operations.machine_id)""",
+    ),
 }
+MAKER = "(SELECT token_id FROM machines WHERE id = :machine_id)"
 
 
 def migrate(
@@ -193,16 +199,26 @@ class Transaction:
         row = self._conn.execute(sql, args).fetchone()
         return _load(record, row) if row else None
 
-    def _insert(self, table: str, record: Any) -> None:
+    def _insert(self, table: str, record: Any, **more: str) -> None:
+        """`more` gives columns the record lacks, each from an SQL expression."""
         row = _row(record)
-        names = ", ".join(f'"{name}"' for name in row)
-        values = ", ".join(f":{name}" for name in row)
+        names = ", ".join(f'"{name}"' for name in [*row, *more])
+        values = ", ".join([*(f":{name}" for name in row), *more.values()])
         self._conn.execute(f"INSERT INTO {table} ({names}) VALUES ({values})", row)
 
-    def _update[T](self, table: str, record: T, fixed: set[str], tail: str) -> T | None:
+    def _update[T](
+        self, table: str, record: T, fixed: set[str], where: str, bump: str = ""
+    ) -> T | None:
+        """Sets only the columns whose values change: SQLite rewrites the index
+        entries of every column an UPDATE names, and the WAL takes each page whole."""
         row = _row(record)
-        sets = ", ".join(f'"{name}" = :{name}' for name in row if name not in fixed)
-        sql = f"UPDATE {table} SET {sets}{tail} RETURNING *"
+        sql = f"SELECT * FROM {table} WHERE id = :id"
+        if not (now := self._conn.execute(sql, row).fetchone()):
+            return None
+        sets = [f'"{n}" = :{n}' for n in row if n not in fixed and now[n] != row[n]]
+        if not (sets := ", ".join(sets + ([bump] if bump else []))):
+            return self._one(type(record), f"SELECT * FROM {table} {where}", row)
+        sql = f"UPDATE {table} SET {sets} {where} RETURNING *"
         return self._one(type(record), sql, row)
 
     def machine(self, id: t.MachineId) -> t.Machine | None:
@@ -252,11 +268,12 @@ class Transaction:
         before: int | None, limit: int, mine: t.TokenId | None = None,
     ) -> list[t.Machine]:  # fmt: skip
         """Newest first, below the position before. A tombstone shows only when
-        its state is asked for."""
-        sql = """SELECT * FROM machines
-                 WHERE (state = ?1 OR (?1 IS NULL AND state <> 'deleted'))
-                 AND (?2 IS NULL OR rowid < ?2)
-                 AND (?3 IS NULL OR token_id = ?3)"""
+        its state is asked for, so a page of live machines reads no tombstone."""
+        index, which = ("machines_state", "state = ?1") if state else (
+            "machines_live_name", "state <> 'deleted'"
+        )  # fmt: skip
+        sql = f"""SELECT * FROM machines INDEXED BY {index} WHERE {which}
+                  AND (?2 IS NULL OR rowid < ?2) AND (?3 IS NULL OR token_id = ?3)"""
         label = "SELECT 1 FROM json_each(metadata) WHERE key = ? AND value = ?"
         sql += f" AND EXISTS ({label})" * len(labels)
         args = [state, before, mine, *(part for pair in labels for part in pair), limit]
@@ -282,11 +299,14 @@ class Transaction:
             raise Refused(code) from error
 
     def write_machine(self, machine: t.Machine) -> t.Machine | None:
-        """None means a stale revision. instance_id moves only with the slot row."""
-        fixed = {"id", "revision", "instance_id"}
-        tail = ", revision = revision + 1 WHERE id = :id AND revision = :revision"
+        """None means a stale revision. instance_id moves only with the slot row,
+        and token_id never, since each operation copies it as its maker."""
+        fixed = {"id", "revision", "instance_id", "token_id"}
+        where = "WHERE id = :id AND revision = :revision"
         try:
-            return self._update("machines", machine, fixed, tail)
+            return self._update(
+                "machines", machine, fixed, where, bump="revision = revision + 1"
+            )
         except sqlite3.IntegrityError as error:
             raise Refused(HttpErrorCode.NAME_TAKEN) from error
 
@@ -312,20 +332,23 @@ class Transaction:
         self, machine_id: t.MachineId | None, state: t.OperationState | None,
         before: int | None, limit: int, mine: t.TokenId | None = None,
     ) -> list[t.Operation]:  # fmt: skip
-        """Newest first, below the position before."""
-        sql = """SELECT * FROM operations
-                 WHERE (?1 IS NULL OR machine_id = ?1) AND (?2 IS NULL OR state = ?2)
-                 AND (?3 IS NULL OR rowid < ?3)
-                 AND (?5 IS NULL OR
-                      machine_id IN (SELECT id FROM machines WHERE token_id = ?5))
-                 ORDER BY rowid DESC LIMIT ?4"""
+        """Newest first, below the position before. A machine's page reads that
+        machine's operations, and a token's those of the machines it made."""
+        of = "?1 IS NULL" if machine_id is None else "o.machine_id = ?1"
+        # A machine's few rows beat walking every row its maker has.
+        maker = "o.maker" if machine_id is None else "+o.maker"
+        made = "?5 IS NULL" if mine is None else f"{maker} = ?5"
+        below = "?3 IS NULL" if before is None else "o.rowid < ?3"  # a seek, not a walk
+        sql = f"""SELECT o.* FROM operations AS o WHERE {of} AND {made} AND {below}
+                  AND (?2 IS NULL OR o.state = ?2)
+                  ORDER BY o.rowid DESC LIMIT ?4"""
         rows = self._conn.execute(sql, (machine_id, state, before, limit, mine))
         return [_load(t.Operation, r) for r in rows]
 
     def insert_operation(self, operation: t.Operation) -> None:
         self.moved.add(operation.id)
         try:
-            self._insert("operations", operation)
+            self._insert("operations", operation, maker=MAKER)
         except sqlite3.IntegrityError as error:
             if self.operation(operation.id):
                 raise Refused(HttpErrorCode.INTERNAL) from error
@@ -334,9 +357,9 @@ class Transaction:
 
     def write_operation(self, operation: t.Operation) -> t.Operation | None:
         """None means the operation had already ended and nothing changed."""
-        tail = f" WHERE id = :id AND {ACTIVE}"
         self.moved.add(operation.id)
-        return self._update("operations", operation, {"id", "steps"}, tail)
+        where = f"WHERE id = :id AND {ACTIVE}"
+        return self._update("operations", operation, {"id", "steps"}, where)
 
     def add_steps(self, id: t.OperationId, calls: list[list[dict]]) -> None:
         """Only this writes `steps`, so a stale copy of the row never undoes it."""
@@ -562,7 +585,8 @@ class Transaction:
 
     def purge_tombstones(self, now: datetime) -> None:
         """The rows of machines long deleted. Their events go by their own rule."""
-        old = "FROM machines WHERE state = 'deleted' AND updated_at < ?"
+        old = """FROM machines INDEXED BY machines_deleted_at
+                 WHERE state = 'deleted' AND updated_at < ?"""
         cutoff = (_encode(now - KEPT_FOR),)
         for table in ("operations", "leases", "execs"):
             sql = f"DELETE FROM {table} WHERE machine_id IN (SELECT id {old})"
@@ -585,7 +609,7 @@ class Transaction:
 
     def end_exec(self, row: t.Exec, at: datetime) -> None:
         fixed = {"id", "machine_id", "command", "started_at"}
-        self._update("execs", row, fixed, " WHERE id = :id")
+        self._update("execs", row, fixed, "WHERE id = :id")
         self.touch(row.machine_id, at)
 
     def open_execs(self) -> list[t.Exec]:

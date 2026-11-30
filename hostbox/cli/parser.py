@@ -1,6 +1,14 @@
+import os
 import re
 import sys
-from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, BooleanOptionalAction
+from argparse import (
+    SUPPRESS,
+    ArgumentParser,
+    ArgumentTypeError,
+    BooleanOptionalAction,
+    _SubParsersAction,
+)
+from contextlib import suppress
 from importlib import import_module
 from pathlib import Path
 
@@ -186,6 +194,11 @@ def add_host(add, plain: ArgumentParser) -> None:
     measure = "measure whether this kernel needs them, and keep them only if so"
     setup.add_argument("--measure-dirty-limits", action="store_true", help=measure)
     setup.add_argument("--yes", action="store_true", help="make the changes it lists")
+    if not MAC:
+        purges = "delete hostbox and its data, as host uninstall --purge does"
+        setup.add_argument("--purge", action="store_true", help=purges)
+        asks = "what --purge asks for"
+        setup.add_argument("--confirm", metavar="HOSTNAME", help=asks)
     newer = action("upgrade", "host.upgrade", "move to a newer release, or back")
     released(newer, required=False)
     newer.add_argument(
@@ -457,10 +470,55 @@ def add_bench(add) -> None:
     )
 
 
+def said_version(record: Path) -> str | None:
+    """The version a record of hostbox's own names: not hostbox-sdk's or another's."""
+    said = {}
+    with open(record / "METADATA", encoding="utf-8") as lines:
+        for line in lines:
+            if not line.strip():  # the headers end at the first blank line
+                break
+            name, _, value = line.partition(": ")
+            said.setdefault(name, value.strip())
+    return said.get("Version") if said.get("Name", "").lower() == "hostbox" else None
+
+
+class Unbuilt:
+    """A command's parser that is only named: what it is given goes nowhere."""
+
+    def __init__(self, **_) -> None:
+        pass
+
+    def __getattr__(self, _):
+        return lambda *_, **__: self
+
+
+class Verbs(_SubParsersAction):
+    """Builds the parser of the command named alone, 7 ms for them all; the rest
+    are named, for --help and the list of choices."""
+
+    named: str | None = None
+
+    def add_parser(self, name, **kwargs):
+        if self.named in (None, name):
+            return super().add_parser(name, **kwargs)
+        kept, self._parser_class = self._parser_class, Unbuilt
+        try:
+            return super().add_parser(name, **kwargs)
+        finally:
+            self._parser_class = kept
+
+
 class Parser(ArgumentParser):
     @property
     def version(self) -> str:
-        """Read for --version alone: importlib.metadata takes 12 ms to import."""
+        """Read for --version alone, from the first record of hostbox on the path,
+        as importlib.metadata finds it, which takes 10 ms to import and look."""
+        for folder in sys.path:
+            with suppress(OSError):
+                for name in os.listdir(folder or "."):
+                    if name.startswith("hostbox-") and name.endswith(".dist-info"):
+                        if said := said_version(Path(folder, name)):
+                            return f"hostbox {said}"
         from importlib.metadata import version
 
         return f"hostbox {version('hostbox')}"
@@ -469,10 +527,16 @@ class Parser(ArgumentParser):
         super().error(inert(message))
 
 
-def build() -> ArgumentParser:
+def build(argv: list[str] | None = None) -> ArgumentParser:
+    """Every command's parser, or with argv only the one it names: the parser
+    takes no option with a value, so its first word not an option is that."""
     parser = Parser(prog="hostbox", description="Computers for agents.")
     parser.add_argument("--version", action="version")
-    verbs = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    verbs = parser.add_subparsers(
+        dest="command", required=True, metavar="COMMAND", action=Verbs
+    )
+    if argv is not None:
+        verbs.named = next((w for w in argv if not w.startswith("-")), "")
     plain = ArgumentParser(add_help=False)
     plain.add_argument("--json", action="store_true", help="print JSON")
     common = ArgumentParser(add_help=False, parents=[plain])

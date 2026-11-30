@@ -115,7 +115,8 @@ def vm_config(spec: base.InstanceSpec, boot_args: str) -> dict[str, Any]:
             },
         ],
         "machine-config": {
-            "vcpu_count": spec.vcpus, "mem_size_mib": spec.mem_mib,
+            "vcpu_count": spec.vcpus,
+            "mem_size_mib": spec.mem_mib,
             **huge_pages.asked(spec.mem_mib),
         },  # fmt: skip
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
@@ -279,6 +280,34 @@ def _held_socket(jail: Path, name: str, uid: int) -> int:
     return held
 
 
+def _beside_jails(release: str, folder: Path) -> str:
+    """The jailer copies its exec file into each jail with `copy_file_range`, which
+    XFS makes a reflink only from a file on the same filesystem: kept there, the copy
+    is not written again for every machine that outlives writeback. Where the copy
+    cannot be made, as on a full pool, the release's own file is the exec file, and
+    a copy that is not the release's is never run."""
+    kept, wanted = folder / "firecracker", Path(release).read_bytes()
+    with suppress(OSError), os.fdopen(os.open(kept, READ), "rb") as file:
+        if os.fstat(file.fileno()).st_mode & 0o7777 == 0o755 and file.read() == wanted:
+            return str(kept)
+    new = folder / ".firecracker.new"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        with os.fdopen(os.open(new, flags, 0o700), "wb") as file:
+            file.write(wanted)
+            os.fchmod(file.fileno(), 0o755)
+            file.flush()
+            os.fsync(file.fileno())
+        new.replace(kept)
+    except OSError as why:
+        logging.warning("no copy of firecracker beside the jails: %s", why)
+        for left in (new, kept):
+            with suppress(OSError):
+                left.unlink()
+        return release
+    return str(kept)
+
+
 def _run(*argv: object) -> None:
     try:
         done = subprocess.run(
@@ -412,6 +441,7 @@ class FirecrackerRuntime:
             self.agents,
         ):  # fmt: skip
             folder.mkdir(parents=True, exist_ok=True)
+        self.firecracker = _beside_jails(self.firecracker, self.installs / install_id)
         # The frames each guest's agent closed on, by instance, as `GET /v1/pool` says.
         self.old_agents: dict[str, tuple[str, ...]] = {}
         for vm in map(self._rooted, self._vms()):
@@ -745,6 +775,8 @@ class FirecrackerRuntime:
 
     def _launch(self, vm: _Vm, spec: base.InstanceSpec) -> None:
         base.step("jail")
+        if not spec.restore and huge_pages.asked(spec.mem_mib):
+            huge_pages.make_room(spec.mem_mib)
         self._jail(vm).mkdir()
         into = os.open(self._jail(vm), FOLDER)
         try:
@@ -1539,6 +1571,19 @@ class FirecrackerRuntime:
         with base.unsent():
             vm = self._ready(instance_id)
         return await self._exec(vm, spec)
+
+    async def end_orphan(self, instance_id: str, token: str) -> int | None:
+        """The exit code of a command a dead hostboxd started, on the agent's word once
+        it has killed and reaped it. None when the agent runs no such command or
+        predates the frame, and the token's script ends what is left."""
+        connection = await self._connect(self._ready(instance_id))
+        try:
+            ended = await wire.kill_token(connection, token)
+        except wire.NoKillToken:
+            return None
+        finally:
+            connection[1].close()
+        return None if ended is None else ended.exit_code
 
     async def open_stream(
         self, instance_id: str, target: base.StreamTarget

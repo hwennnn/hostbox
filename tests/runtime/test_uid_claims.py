@@ -82,6 +82,7 @@ def test_two_runtimes_on_one_engine_never_share_a_range(tmp_path, claims):
     assert os.readlink(claims / engine.uid("m-b")) == "install-b"
 
 
+@pytest.mark.usefixtures("no_volume_holders")
 def test_a_range_claimed_elsewhere_on_the_host_is_passed_over(claims):
     claims.mkdir()
     os.symlink("another-install", claims / "201000")
@@ -90,6 +91,7 @@ def test_a_range_claimed_elsewhere_on_the_host_is_passed_over(claims):
     assert engine.uid("m-a") == "202000"
 
 
+@pytest.mark.usefixtures("no_volume_holders")
 def test_a_removed_disk_frees_its_range(claims):
     engine = SharedEngine()
     runtime = DockerRuntime("ours", engine)

@@ -222,6 +222,8 @@ def agreed(yes: bool, terminal: Callable[[], TextIO | None] = tty):
 
 
 def install(_: None, args) -> int:
+    if getattr(args, "purge", False):  # the release's installer, after an uninstall
+        return uninstall(None, args)
     box, facts = target(), probe()
     options = Options(
         force=args.force, adopt=args.adopt, resize=args.resize,
@@ -309,6 +311,8 @@ def asked(question: str) -> str:
 def uninstall(_: None, args) -> int:
     box, name = target(), socket.gethostname()
     confirm = args.confirm
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, "ARCH")
+    tarball = f"hostbox-{version('hostbox')}-linux-{arch}.tar.gz"  # before it goes
     if args.purge and confirm is None and sys.stdin.isatty():
         confirm = asked(f"This deletes every disk. Type {name} to go on: ")
 
@@ -327,13 +331,27 @@ def uninstall(_: None, args) -> int:
         return 1
     print("hostbox is removed. Docker, Tailscale, and nftables stay.")
     for path in kept:
-        print(f"Kept {path}: {size_of(Path(path)) // 2**20} MiB.")
+        print(f"Kept {path}: {size_of(Path(path))} MiB.")
+    if kept:
+        print(f"To delete them and the disk pool: sudo sh install.sh --from {tarball} "
+              "--purge")  # fmt: skip
     return 0
 
 
-def size_of(folder: Path) -> int:
-    files = (path for path in folder.rglob("*") if path.is_file())
-    return sum(path.stat().st_size for path in files)
+def size_of(path: Path) -> int:
+    """What `du -sm` says: the blocks each file holds, a hard link once, in MiB
+    rounded up, so a sparse disk counts what it holds and a small folder is not 0."""
+    seen, found = set(), 0
+    names = [str(path)]
+    for top, folders, files in os.walk(path):
+        names += [os.path.join(top, name) for name in (*folders, *files)]
+    for name in names:
+        with suppress(OSError):
+            got = os.lstat(name)
+            if (got.st_dev, got.st_ino) not in seen:
+                seen.add((got.st_dev, got.st_ino))
+                found += got.st_blocks * 512
+    return -(-found // 2**20)
 
 
 def resize_confirmed(box: Box, facts, yes: bool) -> Callable[[Pool, Pool], bool]:

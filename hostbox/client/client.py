@@ -1,16 +1,15 @@
 import json
 import os
-import ssl
+import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from errno import ECONNREFUSED
 from math import ceil
 from random import uniform
+from threading import Lock
 from time import monotonic, sleep
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
-
-import httpx
 
 from hostbox.dirs import dirs
 
@@ -19,13 +18,26 @@ LOOPBACK_NAMES = ("127.0.0.1", "localhost")
 RETRY_BUDGET_SECONDS = 5
 FIRST_BACKOFF_SECONDS = 0.1
 LONG_POLL_SECONDS = 25
-TIMEOUT = httpx.Timeout(LONG_POLL_SECONDS + 10, connect=5)
+# A timeout: seconds for each read, write, and connect, or (seconds, connect).
+TIMEOUT = (LONG_POLL_SECONDS + 10, 5)
 PAGE_SIZE = 200
 EXEC_SECONDS = 60
 EXEC_MARGIN_SECONDS = 30
-EVENT_TIMEOUT = httpx.Timeout(45, connect=5)
-PING_TIMEOUT = httpx.Timeout(5, connect=5)
-TRANSFER_TIMEOUT = httpx.Timeout(300, connect=5)
+EVENT_TIMEOUT = (45, 5)
+PING_TIMEOUT = (5, 5)
+TRANSFER_TIMEOUT = (300, 5)
+# What h11, under httpx, takes as a header's value.
+HEADER_VALUE = re.compile(rb"(?:[^\x00\s]+(?:[ \t]+[^\x00\s]+)*)?")
+REFUSED_HEADER = "the token or a header has a character HTTP refuses"
+# The paths the plain path sends as httpx would, unchanged: unreserved characters
+# and escapes, in segments that are neither empty nor "." or "..".
+PLAIN_PATH = re.compile(r"(?:/(?!\.\.?(?:/|$))(?:[\w.~-]|%[\dA-Fa-f]{2})+)*/?", re.A)
+# A dotted IPv4 address httpx takes, or a name with a letter that it leaves alone.
+OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+PLAIN_HOST = re.compile(
+    rf"(?:{OCTET}\.){{3}}{OCTET}|(?=[\d.-]*[a-z])[a-z\d-]+(?:\.[a-z\d-]+)*\.?", re.ASCII
+)
+CODINGS = ("gzip", "deflate")  # what httpx decodes, without brotli or zstandard
 ENDED = ("succeeded", "failed")
 UP = "hostbox up starts it"
 NO_CONTENT = 204
@@ -60,12 +72,80 @@ def quoted(part: str) -> str:
         raise not_text() from None
 
 
-def refused(response: httpx.Response) -> HostboxError:
+def refused(status: int, body: bytes) -> HostboxError:
     try:
-        return HostboxError(response.json()["error"], response.status_code)
+        return HostboxError(json.loads(body)["error"], status)
     except (ValueError, KeyError, TypeError):
-        said = f"HTTP {response.status_code} with no error body"
-        return HostboxError(made_here("internal", said, False), response.status_code)
+        said = f"HTTP {status} with no error body"
+        return HostboxError(made_here("internal", said, False), status)
+
+
+def plain_shape(url: str, transport=None):
+    """The parts of an address the plain path speaks to as httpx would, else None:
+    http://, no user, query, or fragment, and a host and path httpx leaves as they
+    are. httpx is made with trust_env=False, so neither reads a proxy's variable."""
+    if transport is not None or not url.isascii() or not url.isprintable():
+        return None
+    if any(mark in url for mark in " ?#@"):
+        return None
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 raises for a port that is not one
+    except ValueError:
+        return None
+    host = PLAIN_HOST.fullmatch(parts.hostname or "")
+    path = PLAIN_PATH.fullmatch(parts.path)
+    return parts if parts.scheme == "http" and host and path else None
+
+
+def undecodable(said: str) -> HostboxError:
+    error = made_here("internal", f"hostboxd's answer did not decode: {said}", False)
+    return HostboxError(error)
+
+
+def decoded(body: bytes, coding: str | None) -> bytes:
+    """The body as httpx decodes it; a coding httpx passes on undecoded is refused."""
+    for one in reversed(unread(coding)):
+        import zlib
+
+        try:
+            if one == "deflate":
+                try:
+                    body = zlib.decompressobj().decompress(body)
+                    continue
+                except zlib.error:
+                    pass
+            wbits = zlib.MAX_WBITS | 16 if one == "gzip" else -zlib.MAX_WBITS
+            unpacked = zlib.decompressobj(wbits)
+            body = unpacked.decompress(body) + unpacked.flush()
+        except zlib.error as cause:
+            raise undecodable(str(cause)) from None
+    return body
+
+
+def unread(coding: str | None, known: str = ", ".join(CODINGS)) -> list[str]:
+    """The codings to undo, last applied last. One outside `known`, what this side
+    can undo, which for httpx is what it asked for, is refused."""
+    said = [one.strip().lower() for one in (coding or "").split(",")]
+    can = {one.strip().lower() for one in known.split(",")} | {"", "identity"}
+    if left := [one for one in said if one not in can]:
+        raise undecodable(f"Content-Encoding {', '.join(left)}")
+    return [one for one in said if one in CODINGS]
+
+
+def timed(timeout) -> tuple[float, float]:
+    return (timeout, timeout) if isinstance(timeout, int | float) else timeout
+
+
+def query(params: dict | None) -> str:
+    """The query httpx would send for these params."""
+    said = {True: "true", False: "false", None: ""}
+    pairs = [
+        (key, said.get(one, one) if isinstance(one, bool | None) else str(one))
+        for key, value in (params or {}).items()
+        for one in (value if isinstance(value, list | tuple) else [value])
+    ]
+    return urlencode(pairs)
 
 
 def events(lines: Iterable[str]) -> Iterator[tuple[str, dict]]:
@@ -99,7 +179,7 @@ def backoff(attempt: int) -> float:
     return FIRST_BACKOFF_SECONDS * 2**attempt * uniform(0.5, 1)
 
 
-class HostKeyRefused(httpx.ConnectError):
+class HostKeyRefused(ConnectionError):
     """ssh refused a Mac's virtual machine's host key: the message names what next."""
 
 
@@ -114,22 +194,40 @@ class Client:
         self.sent: str | None = None
         # Given a refusal no retry answers; True sends the request once more.
         self.on_refusal: Callable[[HostboxError], bool] | None = None
-        headers = dict(headers or {})
+        self.headers = dict(headers or {})
         if token:
-            headers["Authorization"] = f"Bearer {token}"
+            self.headers["Authorization"] = f"Bearer {token}"
         if (parts := urlsplit(url)).hostname in LOOPBACK_NAMES:
-            headers["Host"] = f"127.0.0.1:{parts.port or 80}"
-        # An http:// address speaks no TLS, so it reads no CA bundle, 8 ms: this
-        # context trusts nothing, and would refuse any TLS asked of it.
-        plain = transport is None and parts.scheme == "http"
-        self._http = httpx.Client(
-            base_url=url, headers=headers, timeout=TIMEOUT, transport=transport,
-            trust_env=False, verify=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT) if plain
-            else True,
-        )  # fmt: skip
+            self.headers["Host"] = f"127.0.0.1:{parts.port or 80}"
+        # An http:// address with no transport of its own is spoken to through
+        # http.client: importing httpx, and what it imports, takes 30 ms.
+        # The plain path takes only the addresses it is proved equal to httpx on.
+        self.plain = plain_shape(url, transport)
+        self.transport, self.made, self.making = transport, None, Lock()
+
+    @property
+    def _http(self):
+        """httpx, for TLS, a tunnel, a stream, or an upload."""
+        with self.making:  # hostbox mcp calls tools from more than one thread
+            if self.made is None:
+                import httpx
+
+                verify = True
+                # An http:// address speaks no TLS, so it reads no CA bundle, 8 ms:
+                # this context trusts nothing, and refuses any TLS asked of it.
+                if self.plain:
+                    import ssl
+
+                    verify = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                self.made = httpx.Client(
+                    base_url=self.url, headers=self.headers, transport=self.transport,
+                    timeout=as_httpx(TIMEOUT), trust_env=False, verify=verify,
+                )  # fmt: skip
+            return self.made
 
     def close(self) -> None:
-        self._http.close()
+        if self.made is not None:
+            self.made.close()
 
     @classmethod
     def from_env(cls) -> "Client":
@@ -140,22 +238,77 @@ class Client:
         return client
 
     def _once(self, method: str, path: str, safe: bool, **sent) -> dict:
+        if self.plain and "content" not in sent and PLAIN_PATH.fullmatch(path):
+            status, kind, body = self._plainly(method, path, safe, **sent)
+        else:
+            status, kind, body = self._through_httpx(method, path, safe, **sent)
+        if status == NO_CONTENT:
+            return {}
+        if kind == "image/png":
+            return body
+        if 200 <= status < 300:
+            return json.loads(body)  # a ValueError says it is not hostboxd's answer
+        raise refused(status, body)
+
+    def _through_httpx(self, method: str, path: str, safe: bool, **sent):
+        import httpx
+
+        given = sent.get("timeout")
+        sent["timeout"] = as_httpx(TIMEOUT if given is None else given)
         try:
             response = self._http.request(method, path, **sent)
         except httpx.LocalProtocolError:
-            said = "the token or a header has a character HTTP refuses"
-            raise HostboxError(made_here("bad_request", said, False), 400) from None
+            error = made_here("bad_request", REFUSED_HEADER, False)
+            raise HostboxError(error, 400) from None
+        except httpx.DecodingError as cause:
+            raise undecodable(str(cause)) from None
         except UnicodeEncodeError:  # raised as the request is built, before it goes
             raise not_text() from None
-        except httpx.TransportError as cause:
+        except (httpx.TransportError, ConnectionError) as cause:
             raise self.unreached(cause, safe) from cause
-        if response.status_code == NO_CONTENT:
-            return {}
-        if response.headers.get("content-type") == "image/png":
-            return response.content
-        if response.is_success:
-            return response.json()
-        raise refused(response)
+        asked = response.request.headers.get("accept-encoding", "")
+        unread(response.headers.get("content-encoding"), asked)  # httpx undid those
+        kind = response.headers.get("content-type")
+        return response.status_code, kind, response.content
+
+    def _plainly(
+        self, method: str, path: str, safe: bool, json=None, params=None,
+        headers=None, timeout=None,
+    ) -> tuple[int, str | None, bytes]:  # fmt: skip
+        from http.client import HTTPConnection, HTTPException
+
+        sent = self.headers | (headers or {})
+        try:
+            for value in sent.values():
+                if not HEADER_VALUE.fullmatch(value.encode("ascii")):
+                    error = made_here("bad_request", REFUSED_HEADER, False)
+                    raise HostboxError(error, 400)
+            if body := None if json is None else dumped(json):
+                sent["Content-Type"] = "application/json"
+            target = self.plain.path.rstrip("/") + path
+            target += f"?{asked}" if (asked := query(params)) else ""
+        except UnicodeEncodeError:
+            raise not_text() from None
+        seconds, connect = timed(TIMEOUT if timeout is None else timeout)
+        where = self.plain.hostname, self.plain.port or 80
+        # A connection of its own each time, closed after: none is used again, so
+        # none goes stale, and a request goes twice only as request() resends it.
+        place = HTTPConnection(*where, timeout=connect)
+        try:
+            place.connect()
+            place.sock.settimeout(seconds)
+            place.request(method, target, body, sent)
+            response = place.getresponse()
+            while 101 < response.status < 200:  # 103 from a proxy: not the answer
+                response.headers = response.msg = None
+                response.begin()
+            status, kind = response.status, response.getheader("content-type")
+            coding, body = response.getheader("content-encoding"), response.read()
+        except (OSError, HTTPException) as cause:
+            raise self.unreached(cause, safe) from cause
+        finally:
+            place.close()
+        return status, kind, decoded(body, coding)
 
     def stopped(self, cause: BaseException | None) -> HostboxError | None:
         """Nothing on the Mac listens on the port while its virtual machine is stopped,
@@ -167,7 +320,7 @@ class Client:
             cause = cause.__cause__ or cause.__context__
         return None
 
-    def unreached(self, cause: httpx.TransportError, safe: bool) -> HostboxError:
+    def unreached(self, cause: Exception, safe: bool) -> HostboxError:
         if isinstance(cause, HostKeyRefused):
             said = f"cannot reach hostboxd in the virtual machine: {cause}"
             return HostboxError(made_here("host_unavailable", said, False))
@@ -177,7 +330,7 @@ class Client:
         error = made_here("host_unavailable", said, safe)
         return self.stopped(cause) or HostboxError(error)
 
-    def lost(self, cause: httpx.TransportError, what: str, again: bool) -> HostboxError:
+    def lost(self, cause: Exception, what: str, again: bool) -> HostboxError:
         said = f"lost hostboxd at {self.url}; {what} ({cause})"
         error = made_here("host_unavailable", said, again)
         return self.stopped(cause) or HostboxError(error)
@@ -185,7 +338,7 @@ class Client:
     def request(
         self, method: str, path: str, *, body: dict | None = None,
         params: dict | None = None, key: str | None = None, confirm: str | None = None,
-        budget: float = RETRY_BUDGET_SECONDS, timeout=httpx.USE_CLIENT_DEFAULT,
+        budget: float = RETRY_BUDGET_SECONDS, timeout=None,
     ) -> dict:  # fmt: skip
         headers = {"Idempotency-Key": key} if key else {}
         if confirm:
@@ -232,7 +385,9 @@ class Client:
 
     def use(self, token: str) -> None:
         self.token = token
-        self._http.headers["Authorization"] = f"Bearer {token}"
+        self.headers["Authorization"] = f"Bearer {token}"
+        if self.made is not None:
+            self.made.headers["Authorization"] = f"Bearer {token}"
 
     def create_token(self, body: dict) -> dict:
         return self.request("POST", "/v1/admin/tokens", body=body)
@@ -260,14 +415,13 @@ class Client:
         sent = {
             "headers": {} if after is None else {"Last-Event-ID": str(after)},
             "params": {"machineId": machine} if machine else None,
-            "timeout": PING_TIMEOUT,
+            "timeout": as_httpx(PING_TIMEOUT),
         }  # fmt: skip
         deadline, found, last = monotonic() + seconds, [], after
         try:
             with self._http.stream("GET", "/v1/events/stream", **sent) as response:
                 if not response.is_success:
-                    response.read()
-                    raise refused(response)
+                    raise refused(response.status_code, response.read())
                 for line in response.iter_lines():
                     if line.startswith("id: "):
                         last = int(line.removeprefix("id: "))
@@ -275,7 +429,7 @@ class Client:
                         found.append(json.loads(line.removeprefix("data: ")))
                     elif line == ": ping" and (found or monotonic() >= deadline):
                         break
-        except httpx.TransportError as cause:
+        except (httpx_module().TransportError, ConnectionError) as cause:
             raise self.lost(cause, "call again", True) from cause
         return {"events": found, "last": last}
 
@@ -314,21 +468,20 @@ class Client:
         seconds = body.get("timeoutSeconds", EXEC_SECONDS) + EXEC_MARGIN_SECONDS
         return self.request(
             "POST", f"{machine_path(machine)}/exec", body=body,
-            timeout=httpx.Timeout(seconds, connect=5),
+            timeout=(seconds, 5),
         )  # fmt: skip
 
     def exec_events(self, machine: str, body: dict) -> Iterator[tuple[str, dict]]:
         path, headers = f"{machine_path(machine)}/exec", {"Accept": "text/event-stream"}
-        sent = {"json": body, "headers": headers, "timeout": EVENT_TIMEOUT}
+        sent = {"json": body, "headers": headers, "timeout": as_httpx(EVENT_TIMEOUT)}
         try:
             with self._http.stream("POST", path, **sent) as response:
                 if not response.is_success:
-                    response.read()
-                    raise refused(response)
+                    raise refused(response.status_code, response.read())
                 yield from events(response.iter_lines())
         except UnicodeEncodeError:
             raise not_text() from None
-        except httpx.TransportError as cause:
+        except (httpx_module().TransportError, ConnectionError) as cause:
             raise self.lost(cause, "the command may have run", False) from cause
 
     def files(self, machine: str, path: str | None = None) -> dict:
@@ -348,16 +501,15 @@ class Client:
     @contextmanager
     def file_bytes(self, machine: str, path: str) -> Iterator[Iterator[bytes]]:
         address = f"{machine_path(machine)}/files/content"
-        sent = {"params": {"path": path}, "timeout": TRANSFER_TIMEOUT}
+        sent = {"params": {"path": path}, "timeout": as_httpx(TRANSFER_TIMEOUT)}
         try:
             with self._http.stream("GET", address, **sent) as response:
                 if not response.is_success:
-                    response.read()
-                    raise refused(response)
+                    raise refused(response.status_code, response.read())
                 yield response.iter_bytes()
         except UnicodeEncodeError:
             raise not_text() from None
-        except httpx.TransportError as cause:
+        except (httpx_module().TransportError, ConnectionError) as cause:
             raise self.lost(cause, "the file did not come whole", True) from cause
 
     def hold_lease(
@@ -449,6 +601,23 @@ class Client:
             return answer
         operation = self.wait(answer, seconds)
         return operation.get("machine", operation)
+
+
+def httpx_module():
+    import httpx
+
+    return httpx
+
+
+def as_httpx(timeout):
+    seconds, connect = timed(timeout)
+    return httpx_module().Timeout(seconds, connect=connect)
+
+
+def dumped(body) -> bytes:
+    """As httpx writes a JSON body."""
+    text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return text.encode()
 
 
 def new_key() -> str:

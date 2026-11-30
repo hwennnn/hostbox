@@ -40,7 +40,8 @@ async def kill_orphan(store: Store, runtime: Runtime, row: t.Exec) -> bool:
 
 async def ended(runtime: Runtime, instance_id: str, token: str) -> int:
     """The command's exit code once it has ended. Docker's engine says whether the
-    exec ended; elsewhere only the guest's kill can, by the token."""
+    exec ended, and Firecracker's agent whether the command it started has; for what
+    neither knows, only the guest's kill can, by the token."""
     if hasattr(runtime, "end_orphan") and (
         code := await runtime.end_orphan(instance_id, token)
     ) is not None:

@@ -112,7 +112,9 @@ async def relay(websocket: WebSocket, id: str, target, protocol: str) -> None:
     try:
         machine, held, reader, writer = await opened(websocket, id, target, protocol)
     except ApiError as error:
-        return await websocket.send_denial_response(error.render(f"req_{ulid()}"))
+        response = error.render(id := f"req_{ulid()}")
+        response.headers["X-Request-Id"] = id
+        return await websocket.send_denial_response(response)
     kept = screened(state, machine, held) if target == "vnc" else bytes
 
     async def inward() -> None:

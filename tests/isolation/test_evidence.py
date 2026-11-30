@@ -357,3 +357,21 @@ def test_row_7_on_docker_needs_no_control_beside_it():
 
 def test_doctor_says_a_held_microvm_row_7_has_its_harm_shown_by_the_suite():
     assert "the suite's control, not here" in MICROVM["cpu_spin"].unchecked
+
+
+def test_a_proxy_that_signs_no_leaf_says_what_each_curl_found(monkeypatch):
+    """Row 22 stops an openssl the proxy runs for a host whose leaf it does not hold:
+    with none, it says how each host's curl ended, so a leaf still held is plain."""
+    def unsigned(proxy, seconds):
+        raise DidNotRun("the proxy ran no openssl")
+
+    monkeypatch.setattr(attacks, "peeked", unsigned)
+    said = {"stdout": "pypi.org 0\nfiles.pythonhosted.org 0\nexample.com 6\n"}
+    lab = Mock(run_id="r1", client=Mock(exec=Mock(return_value=said)))
+    with pytest.raises(DidNotRun) as found:
+        attacks.proxy_memory(lab, "attacker", 10, find=lambda lab: 1)
+    assert str(found.value) == (
+        "the proxy ran no openssl; each curl's host and exit: pypi.org 0, "
+        "files.pythonhosted.org 0, example.com 6"
+    )
+    lab.client.delete_secret.assert_called_once()

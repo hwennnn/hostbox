@@ -695,7 +695,7 @@ for role, pid in (word.split("=") for word in sys.argv[1:]):
             found[f"{role}_{part}"] = type(why).__name__
 print(json.dumps(found))
 """
-SIGN = "for h in {}; do curl -sm 20 -o /dev/null https://$h/; done"
+SIGN = "for h in {}; do curl -sm 20 -o /dev/null https://$h/; echo $h $?; done"
 
 
 def host_root() -> bool:
@@ -733,7 +733,9 @@ def caught_signing(proxy: int, seconds: float) -> int | None:
 def peeked(proxy: int, seconds: float) -> dict:
     child = caught_signing(proxy, seconds)
     if child is None:
-        raise DidNotRun("the proxy ran no openssl to sign a leaf")
+        raise DidNotRun(f"the proxy ran no openssl in {seconds} s to sign a leaf, "
+                        "which it does at a machine's first connection to a host its "
+                        "secret names")
     try:
         argv = [*as_user(NOBODY), "python3", "-I", "-c", PEEK]
         done = subprocess.run([*argv, f"proxy={proxy}", f"child={child}"],
@@ -757,8 +759,12 @@ def proxy_memory(lab: Lab, attacker: str, hold: int, find=proxy_container_pid) -
         with ThreadPoolExecutor(1) as watch:
             seen = watch.submit(peeked, proxy, 60)
             argv = ["bash", "-c", SIGN.format(" ".join(hosts))]
-            lab.client.exec(signer, {"argv": argv, "timeoutSeconds": 120})
-            found = seen.result()
+            ran = lab.client.exec(signer, {"argv": argv, "timeoutSeconds": 120})
+            try:
+                found = seen.result()
+            except DidNotRun as why:  # a curl that reached the proxy's TLS ended 0
+                ended = ", ".join(ran.get("stdout", "").split("\n")[:3]) or "nothing"
+                raise DidNotRun(f"{why}; each curl's host and exit: {ended}") from why
         return found | {"proxy_uid": proxy_uid(proxy)}
     finally:
         lab.client.delete_secret(name)

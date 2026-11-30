@@ -3,6 +3,7 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from docker_rig import docker_runtimes
@@ -42,6 +43,13 @@ def synced(monkeypatch):
     monkeypatch.setattr(os, "replace", renamed(replace))
     monkeypatch.setattr(durable, "syncfs", lambda _: steps.append("syncfs"))
     return steps
+
+
+@pytest.fixture
+def no_volume_holders(monkeypatch):
+    """For a stand-in engine with no image to run a holder on."""
+    held = "hostbox.runtime.docker.DockerRuntime.hold_volumes"
+    monkeypatch.setattr(held, AsyncMock())
 
 
 def reached_the_engine():

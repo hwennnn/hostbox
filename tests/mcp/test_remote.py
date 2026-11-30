@@ -210,8 +210,9 @@ def test_calls_are_rate_limited_per_token(hostbox):
     assert refusal(refused) == (429, "quota_exceeded")
     hostbox.stop()
     read.join()
-    (line,) = [line for line in lines if refused.headers["X-Request-Id"] in line]
-    assert "tok_own" in line
+    called, failed = [line for line in lines if refused.headers["X-Request-Id"] in line]
+    assert "hostbox.api.auth" in called and "tok_own" in called
+    assert " 429 " in failed and failed.endswith(" by token tok_own\n")
 
 
 def test_a_tool_waiting_for_a_worker_never_starts_once_its_caller_left():
