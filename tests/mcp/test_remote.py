@@ -151,6 +151,7 @@ def test_a_token_sees_only_the_tools_it_may_call(hostbox, admin):
         "reap_now",
         "list_secrets",
         "delete_secret",
+        "list_audit",
     }
     made = admin.tool("create_machine", name="mine")
     pinned = remote(hostbox, mint(hostbox, "machine", made["id"]))

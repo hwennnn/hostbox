@@ -30,7 +30,10 @@ class Failed(Exception):
 def environment(argv: Sequence[str]) -> dict[str, str] | None:
     """For `docker`, one that reaches hostboxd's engine whatever the caller's
     variables and Docker config pick, since DOCKER_HOST beats a config's current
-    context; for anything else, None, so the caller's."""
+    context; for `apt-get`, the caller's in the C locale, so a lock it waits on reads
+    as apt's own English words; for anything else, None, so the caller's."""
+    if argv and PurePath(argv[0]).name == "apt-get":
+        return dict(os.environ, LC_ALL="C")
     if not argv or PurePath(argv[0]).name != "docker":
         return None
     kept = {k: v for k, v in os.environ.items() if k not in CHOSEN_ELSEWHERE}

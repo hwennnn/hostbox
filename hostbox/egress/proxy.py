@@ -5,7 +5,7 @@ import re
 import socket
 import ssl
 import time
-from collections import Counter
+from collections import Counter, deque
 from contextlib import closing, suppress
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -22,6 +22,29 @@ TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 TARGET = re.compile(r"/[\x21-\x7e]*|https://([^/]*)(/[\x21-\x7e]*)?")
 FIELD = re.compile(r"[\t\x20-\x7e\x80-\xff]*")
 AUTHORITY = re.compile(r"([0-9a-z.-]+)(?::([0-9]{1,5}))?")
+LOG_MOST = 100
+LOGGED = re.compile(r"[0-9a-z_.-]{1,253}|\[[0-9a-f:.]{2,45}\]")
+
+
+class Counted:
+    """A writer that adds the size of each write to one side of a log row."""
+
+    def __init__(self, writer, row: dict, side: str):
+        self.writer, self.row, self.side = writer, row, side
+
+    def write(self, data: bytes) -> None:
+        self.row[self.side] = self.row.get(self.side, 0) + len(data)
+        self.writer.write(data)
+
+    def __getattr__(self, name: str):
+        return getattr(self.writer, name)
+
+
+def port_named(method: str, target: str, port: str) -> int:
+    with suppress(ValueError):
+        given = int(port) if method == "CONNECT" else urlsplit(target).port or 80
+        return given if 0 < given < 65536 else 0
+    return 0
 
 
 class Secret(NamedTuple):
@@ -227,6 +250,8 @@ class Proxy:
         self.leaves: dict[tuple[str, str], tuple[float, ssl.SSLContext]] = {}
         self.tallies: Counter[tuple[str, str]] = Counter()
         self.generations = itertools.count(1)
+        self.logs: dict[str, deque[dict]] = {}
+        self.since: dict[str, float] = {}
 
     def set_policy(self, entries: list[dict], authority: dict | None = None) -> None:
         """Replace the policy and the authority whole, or raise and change nothing.
@@ -242,6 +267,8 @@ class Proxy:
         machines = {machine for _, machine, *_ in policy.values()}
         kept = {key: n for key, n in self.tallies.items() if key[0] in machines}
         self.policy, self.tallies = policy, Counter(kept)
+        self.since = {m: self.since.get(m, time.time()) for m in machines}
+        self.logs = {m: rows for m, rows in self.logs.items() if m in machines}
         if authority != self.authority:
             self.authority, self.leaves = authority, {}
         named = {(machine, host) for _, machine, _, secrets in policy.values()
@@ -253,6 +280,17 @@ class Proxy:
         rows = sorted(self.tallies.items())
         return [dict(zip(keys, k, strict=True), count=n) for k, n in rows]
 
+    def log(self, machine: str) -> dict:
+        rows = [dict(row) for row in self.logs.get(machine, ())]
+        return {"since": self.since.get(machine), "kept": LOG_MOST, "connections": rows}
+
+    def note(self, machine: str, host: str, port: int, row: dict, current) -> None:
+        """Log a connection by its host and port alone, while its entry stands."""
+        if current() and LOGGED.fullmatch(host):
+            row |= {"at": round(time.time(), 3), "host": host, "port": port,
+                    "result": "refused", "bytesOut": 0, "bytesIn": 0}  # fmt: skip
+            self.logs.setdefault(machine, deque(maxlen=LOG_MOST)).appendleft(row)
+
     async def handle(self, reader, writer) -> None:
         """Count each connection once, under the entry it was accepted with:
         allowed once its first byte goes upstream, else refused, and not at all
@@ -260,7 +298,7 @@ class Proxy:
         info = writer.get_extra_info
         pair = info("sockname")[0], info("peername")[0]
         generation, machine, hosts, secrets = self.policy.get(pair, (0, "", set(), ()))
-        counted, admits = False, machine if generation else pair
+        counted, admits, row = False, machine if generation else pair, {}
 
         def current() -> bool:
             return generation == self.policy.get(pair, (0,))[0] != 0
@@ -269,6 +307,8 @@ class Proxy:
             nonlocal counted
             if current() and (again or not counted):
                 self.tallies[(machine, result)] += 1
+                if "host" in row and not counted:
+                    row["result"] = result
             counted = True
 
         if self.open_now[admits] >= self.most:
@@ -279,8 +319,8 @@ class Proxy:
             async with asyncio.timeout(TIMEOUT):
                 head = await reader.readuntil(b"\r\n\r\n")
             text = head.decode("latin-1")
-            await self.tunnel(machine, hosts, secrets, current, tally, text, reader,
-                              writer)  # fmt: skip
+            await self.tunnel(machine, hosts, secrets, current, tally, row, text,
+                              reader, writer)  # fmt: skip
         except (OSError, ValueError, EOFError, asyncio.LimitOverrunError):
             pass
         finally:
@@ -290,15 +330,17 @@ class Proxy:
                 del self.open_now[admits]
             writer.close()
 
-    async def tunnel(self, machine, hosts, secrets, current, tally, head, reader,
-                     writer):  # fmt: skip
+    async def tunnel(self, machine, hosts, secrets, current, tally, row, head,
+                     reader, writer):  # fmt: skip
         """The CONNECT head is the proxy's alone and goes no further: only bytes
         after it reach the host."""
         method, _, target = head.partition("\r\n")[0].partition(" ")
         target = target.partition(" ")[0]
         name, _, port = target.rpartition(":")
         plain = urlsplit(target).hostname or ""
+        plain = f"[{plain}]" if ":" in plain else plain  # an IPv6 literal, as named
         host = hostname(name if method == "CONNECT" else plain)
+        self.note(machine, host, port_named(method, target, port), row, current)
         if method != "CONNECT" or literal(host) or host not in hosts or not current():
             return await self.refuse(writer, tally)
         if misaimed(head, host, secrets):
@@ -313,7 +355,7 @@ class Proxy:
         writer.write(OK)
         if leaf:
             return await self.substitute(host, leaf, secrets, addresses, current,
-                                         tally, reader, writer)  # fmt: skip
+                                         tally, row, reader, writer)  # fmt: skip
         async with asyncio.timeout(TIMEOUT):
             hello, message = await client_hello(reader)
         if hostname(server_name(message)) != host:
@@ -322,10 +364,12 @@ class Proxy:
         with closing(up_writer):
             if current():
                 tally("allowed")
-                up_writer.write(hello)
-                await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+                up = Counted(up_writer, row, "bytesOut")
+                up.write(hello)
+                back = Counted(writer, row, "bytesIn")
+                await asyncio.gather(pipe(reader, up), pipe(up_reader, back))
 
-    async def substitute(self, host, leaf, secrets, addresses, current, tally,
+    async def substitute(self, host, leaf, secrets, addresses, current, tally, row,
                          reader, writer):  # fmt: skip
         """Open TLS as host, with a leaf the install's authority signs, and send
         each request on over TLS with its placeholders swapped. The connection
@@ -336,11 +380,14 @@ class Proxy:
         with closing(up):
             async with asyncio.timeout(TIMEOUT):
                 await up.start_tls(self.trust, server_hostname=host)
-            sent = self.requests(host, secrets, current, tally, reader, writer, up)
-            await either(sent, pipe(back, writer))
+            sent = self.requests(host, secrets, current, tally, row, reader, writer,
+                                 up)  # fmt: skip
+            await either(sent, pipe(back, Counted(writer, row, "bytesIn")))
 
-    async def requests(self, host, secrets, current, tally, reader, writer, up):
+    async def requests(self, host, secrets, current, tally, row, reader, writer, up):
+        body = Counted(up, row, "bytesOut")
         while head := await reader.readuntil(b"\r\n\r\n"):
+            row["bytesOut"] = row.get("bytesOut", 0) + len(head)  # before a swap
             try:
                 head, swapped, size, chunked = rewritten(head, host, self.port,
                                                          secrets)  # fmt: skip
@@ -351,7 +398,7 @@ class Proxy:
                 return
             tally("substituted" if swapped else "allowed")
             up.write(head)
-            await (chunks(reader, up) if chunked else exactly(reader, up, size))
+            await (chunks(reader, body) if chunked else exactly(reader, body, size))
             await up.drain()
 
     async def leaf(self, machine: str, host: str) -> ssl.SSLContext:

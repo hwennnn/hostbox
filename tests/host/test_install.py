@@ -40,7 +40,7 @@ def test_a_qualifying_mount_gets_the_disk_pool(box, machine, release):
 def test_a_small_disk_keeps_compute_capacity(box, machine, release):
     host.install(box, release, replace(FACTS, disk_free_gib=18))
     config = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
-    assert config["pool"]["max_instances"] == 23
+    assert config["pool"]["max_instances"] == 22
     assert config["limits"]["disk_budget_gib"] == 5
 
 
@@ -50,7 +50,7 @@ def test_install_writes_the_plan(box, machine, release):
     config = tomllib.loads((root / "etc/hostbox/config.toml").read_text())
     assert config["runtime"] == "docker"
     assert config["cgroup_parent"] == "hostbox.slice"
-    assert config["pool"]["max_instances"] == 23
+    assert config["pool"]["max_instances"] == 22
     assert "dedicated" not in config["pool"]
     assert config["isolation"]["boundary"] == "shared_kernel"
     assert config["isolation"]["statement"] == done.statement
@@ -202,9 +202,9 @@ def test_an_engine_that_is_there_is_never_replaced(box, machine, release):
         return with_no_engine(argv)
 
     fresh = replace(box, root=with_no_engine.root, run=nothing_there)
-    host.install(fresh, release, replace(FACTS, docker_version=""))
-    wanted = ("apt-get", "install", "-y", "docker.io", "nftables", "xfsprogs")
-    assert wanted in with_no_engine.calls
+    host.install(fresh, release, replace(FACTS, docker_version="", docker_engine=False))
+    wanted = ("docker.io", "nftables", "xfsprogs")
+    assert ("apt-get", "install", "-y", "--no-remove", *wanted) in with_no_engine.calls
 
 
 def test_no_pairing_code_off_a_terminal():
@@ -292,7 +292,7 @@ def test_host_status_says_the_pool_in_a_sentence(
     saved = saved_pool(config["pool"], config["limits"])
     lines = status_of(box, monkeypatch, capsys).splitlines()
     assert lines[1] == f"Pool: {pool_line(saved)}."
-    assert lines[1].startswith("Pool: up to 23 machines at once, ")
+    assert lines[1].startswith("Pool: up to 22 machines at once, ")
 
 
 def test_host_status_json_keeps_the_pool_as_numbers(
@@ -302,7 +302,7 @@ def test_host_status_json_keeps_the_pool_as_numbers(
     found = json.loads(status_of(box, monkeypatch, capsys, "--json"))
     assert found.pop("poolMemory")["short_mib"] == 0
     assert found == host.status(box)
-    assert found["pool"]["max_instances"] == 23
+    assert found["pool"]["max_instances"] == 22
 
 
 @pytest.mark.parametrize("config", ["not = [toml\n", "[pool]\nmax_instances = 1\n"])

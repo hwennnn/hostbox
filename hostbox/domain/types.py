@@ -204,6 +204,20 @@ class Token:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Audit:
+    seq: int | None
+    at: datetime
+    token_id: TokenId
+    token_name: str
+    scope: TokenScope
+    call: str
+    machine_id: str | None
+    status: int
+    code: str | None
+    command: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Secret:
     name: str
     value: str

@@ -71,8 +71,8 @@ def logs(client: Client, args) -> int | None:
 
 
 def wait(client: Client, args) -> int:
-    def once(seconds: float | None) -> dict:
-        return jobs.wait(client, args.machine, args.job, seconds)
+    def once(seconds: float | None, ref: str) -> dict:
+        return jobs.wait(client, ref, args.job, seconds)
 
     job = woken(client, args.machine, once, args.timeout, fresh)
     if "machineId" in job:

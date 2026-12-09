@@ -1,6 +1,5 @@
 """Retention of `tokens`, as ops.md#retention-of-tokens states it."""
 
-import asyncio
 import hashlib
 from contextlib import closing
 from dataclasses import replace
@@ -13,6 +12,7 @@ from test_store import NOW, machine, operation
 from test_store_history import steps
 
 from hostbox.domain import types as t
+from hostbox.engine import reaper
 from hostbox.store import store as kept
 from hostbox.store.store import Store, _encode
 
@@ -41,7 +41,8 @@ def as_(value):
 
 
 def dated(store, id, **at):
-    """The API stamps tokens with real time; the reaper's clock is ahead."""
+    """The API stamps tokens with real time; the reaper's clock is ahead only while
+    the test trims, so a tick of its own loop never sees a token not yet dated."""
     sets = ", ".join(f"{column} = ?" for column in at)
     with store.transaction():
         args = [*(_encode(v) for v in at.values()), id]
@@ -62,12 +63,17 @@ def made_with(client, value, name):
     return done["machine"]["id"]
 
 
-def trimmed(client):
-    while asyncio.run(client.app.state.reaper.trim()):
+def trimmed(client, day):
+    client.clock.by = timedelta(days=day)
+    client.portal.call(client.app.state.reaper.purge)
+    while client.portal.call(client.app.state.reaper.trim):
         pass
 
 
-def test_a_harness_minting_a_token_a_run_for_months_keeps_a_bounded_table(store):
+def test_a_harness_minting_a_token_a_run_for_months_keeps_a_bounded_table(
+    store, monkeypatch
+):
+    monkeypatch.setattr(reaper, "TICK_SECONDS", 0.005)  # its own loop races ours
     with serving(store) as client:
         start = client.clock()
         maker = mint(client, "maker", scope="owner", expiresInDays=365)
@@ -81,8 +87,7 @@ def test_a_harness_minting_a_token_a_run_for_months_keeps_a_bounded_table(store)
         dated(store, late["id"], revoked=start)
         first = None
         for day in range(1, 121):
-            client.clock.by = timedelta(days=day)
-            now = client.clock()
+            now = client.clock() + timedelta(days=day)
             run = mint(client, f"run-{day}", maxMachines=1, expiresInDays=1)
             first = first or run
             gone = client.delete(
@@ -103,8 +108,7 @@ def test_a_harness_minting_a_token_a_run_for_months_keeps_a_bounded_table(store)
                 with store.transaction():
                     sql = "UPDATE machines SET updated_at = ? WHERE id = ?"
                     store._conn.execute(sql, (_encode(now), doomed))
-            asyncio.run(client.app.state.reaper.purge())
-            trimmed(client)
+            trimmed(client, day)
             assert len(ids(store)) <= 9 + 2, day
             assert {maker["id"], keeper["id"]} <= ids(store)
             if day == 8:
@@ -112,6 +116,7 @@ def test_a_harness_minting_a_token_a_run_for_months_keeps_a_bounded_table(store)
                 tombs = client.get("/v1/machines", params={"state": "deleted"})
                 tomb = [m for m in tombs.json()["machines"] if m["id"] == doomed]
                 assert [m["tokenId"] for m in tomb] == [late["id"]]
+            client.clock.by = timedelta()
 
         assert first["id"] not in ids(store)
         assert client.get(f"/v1/machines/{kept_machine}").json()["tokenId"] == (

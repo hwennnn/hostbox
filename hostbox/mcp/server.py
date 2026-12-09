@@ -29,16 +29,19 @@ VERSION, CAPABILITIES, SERVER_INFO = (
     for key in ("protocolVersion", "clientCapabilities", "serverInfo")
 )
 PNG = "image/png"
+UNICODE = {"ensure_ascii": False}
 NAMED = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
 DRAIN_SECONDS = 10
 
 
-def tool_result(value: dict | bytes, failed: bool) -> dict:
-    if isinstance(value, bytes):
-        image = {"type": "image", "data": b64encode(value).decode(), "mimeType": PNG}
-        return {"content": [image], "isError": failed}
-    text = json.dumps(value, ensure_ascii=False)
-    return {"content": [{"type": "text", "text": text}], "isError": failed}
+def tool_result(value: dict | bytes | tuple[bytes, dict], failed: bool) -> dict:
+    """An image, a JSON text, or an image and the JSON text that goes with it."""
+    png, said = value if isinstance(value, tuple) else (None, value)
+    if isinstance(said, bytes):
+        png, said = said, None
+    image = png and {"type": "image", "data": b64encode(png).decode(), "mimeType": PNG}
+    text = said is not None and {"type": "text", "text": json.dumps(said, **UNICODE)}
+    return {"content": [part for part in (image, text) if part], "isError": failed}
 
 
 def outcome(client: Client, tools: dict[str, Tool], name: str, arguments: dict) -> dict:

@@ -1,6 +1,5 @@
 """Retention of `events`, as ops.md#retention-of-events states it."""
 
-import asyncio
 from datetime import datetime, timedelta
 
 import pytest
@@ -45,7 +44,7 @@ def trimmed(client, day):
     """Retention as the reaper's ticks apply it `day` days on. The clock moves
     only here, so a tick of the reaper's own loop never sees rows not yet dated."""
     client.clock.by = timedelta(days=day)
-    while asyncio.run(client.app.state.reaper.trim()):
+    while client.portal.call(client.app.state.reaper.trim):
         pass
 
 

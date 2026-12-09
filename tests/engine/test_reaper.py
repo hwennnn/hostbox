@@ -288,7 +288,9 @@ def remember(store, key, days, now):
 
 
 def rows(store, sql, *args):
-    return store._conn.execute(sql, args).fetchall()
+    """On the store's reader: the app's writer thread uses its own connection."""
+    with store.read() as tx:
+        return tx._conn.execute(sql, args).fetchall()
 
 
 def test_purge_removes_keys_and_tombstones_after_7_days(store):

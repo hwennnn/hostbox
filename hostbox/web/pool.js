@@ -6,7 +6,7 @@ async function signIn(code) {
   const headers = { "Content-Type": "application/json" };
   const body = JSON.stringify({ code });
   const answer = await fetch("/v1/session", { method: "POST", headers, body }).catch(() => null);
-  if (answer?.ok) return location.reload();
+  if (answer?.ok) return location.replace(location.href); // A reload of a page a chat linked to is cross-site.
   document.getElementById("said").textContent = answer
     ? "That code did not work. Run hostbox pair for a new one."
     : "hostboxd did not answer. Once it is up, run hostbox pair for a new code.";

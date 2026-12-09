@@ -1,11 +1,13 @@
+import asyncio
 import json
 import logging
 import re
 import socket
+from time import monotonic, sleep
 
 from test_logs import mcp, started, stopped
 
-from hostbox.api import journal, wire
+from hostbox.api import journal, limits, wire
 
 BAD = "hba_" + "x" * 43
 LINE = r"{} hostbox\.api\.requests: {} {} {} \d+ ms (req_\w{{26}}){}"
@@ -14,6 +16,31 @@ LINE = r"{} hostbox\.api\.requests: {} {} {} \d+ ms (req_\w{{26}}){}"
 def lines(caplog, level=None):
     return [r for r in caplog.records if r.name == journal.LOG.name
             and (level is None or r.levelno >= level)]  # fmt: skip
+
+
+def line_of(caplog, id, seconds=10):
+    """A streamed answer's line is written on its empty last message, which the
+    client need not wait for: it has every byte the length named before that."""
+    deadline = monotonic() + seconds
+    while not any(id in r.getMessage() for r in lines(caplog)):
+        assert monotonic() < deadline, f"no line for {id}"
+        sleep(0.01)
+    return lines(caplog)[-1].getMessage()
+
+
+def held_end(monkeypatch, seconds=0.3):
+    """The server reaches that last message late, as a loaded host makes it."""
+    inner = limits.Release.__call__
+
+    async def call(self, scope, receive, send):
+        async def sending(message):
+            if message["type"] == "http.response.body" and not message.get("body"):
+                await asyncio.sleep(0 if message.get("more_body") else seconds)
+            await send(message)
+
+        await inner(self, scope, receive, sending)
+
+    monkeypatch.setattr(limits.Release, "__call__", call)
 
 
 def test_a_request_that_answers_below_400_writes_no_line(tmp_path):
@@ -72,6 +99,7 @@ def test_a_500_writes_one_error_line_with_the_request_id(fake, monkeypatch, capl
 
 
 def test_the_lines_of_failed_requests_are_bounded(fake, monkeypatch, caplog):
+    held_end(monkeypatch)
     now = [1000.0]
     monkeypatch.setattr(journal, "monotonic", lambda: now[0])
     sent = {"Authorization": f"Bearer {BAD}"}
@@ -80,8 +108,7 @@ def test_the_lines_of_failed_requests_are_bounded(fake, monkeypatch, caplog):
             assert fake.http.get("/v1/machines", headers=sent).status_code in (401, 429)
         assert len(lines(caplog)) == journal.LINES_PER_MINUTE
         now[0] += 61
-        fake.http.get("/v1/nothing")
-    last = lines(caplog)[-1].getMessage()
+        last = line_of(caplog, fake.http.get("/v1/nothing").headers["X-Request-Id"])
     assert last.startswith("GET /v1/nothing 404 ")
     assert last.endswith("; 15 lines like it were left out in the minute before")
     assert BAD not in caplog.text

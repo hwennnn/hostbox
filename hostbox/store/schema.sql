@@ -71,6 +71,22 @@ CREATE TABLE IF NOT EXISTS execs (
 CREATE INDEX IF NOT EXISTS execs_of_machine ON execs (machine_id, id);
 CREATE INDEX IF NOT EXISTS execs_open ON execs (machine_id) WHERE exit_code IS NULL;
 
+CREATE TABLE IF NOT EXISTS audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, token_id TEXT NOT NULL, token_name TEXT NOT NULL,
+    scope TEXT NOT NULL, call TEXT NOT NULL, machine_id TEXT, status INTEGER NOT NULL, code TEXT, command TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS audit_of_token ON audit (token_id, seq);
+CREATE INDEX IF NOT EXISTS audit_of_name ON audit (token_name, seq);
+
+CREATE TABLE IF NOT EXISTS batches (
+    id TEXT PRIMARY KEY, token_id TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, cancelled_at TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS runs (
+    batch_id TEXT NOT NULL, idx INTEGER NOT NULL, state TEXT NOT NULL, machine_id TEXT, result TEXT,
+    started_at TEXT, ended_at TEXT, seq INTEGER, PRIMARY KEY (batch_id, idx)
+) STRICT;
+CREATE INDEX IF NOT EXISTS runs_open ON runs (batch_id) WHERE state IN ('queued', 'running');
+
 CREATE TRIGGER IF NOT EXISTS machine_made AFTER INSERT ON machines BEGIN
     INSERT INTO events (at, kind, machine_id, data)
     VALUES (new.updated_at, 'machine_state', new.id, json_object('state', new.state));

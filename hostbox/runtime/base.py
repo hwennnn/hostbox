@@ -51,13 +51,18 @@ exit 0"""
 # The agent's input as hostboxd starts it in a desktop, and the check that ends
 # every such process of desktop's, releases the keys and buttons a killed one
 # held down, and says 0 only then.
-INPUT = "^xdotool (mousemove|click|type|key) "
-END_INPUT = """pkill -KILL -U desktop -f "$0"
+# The browser's broker answers `idle` once its request in flight has ended: a click
+# whose asker was killed sends no mouse event after that.
+BROKER = "/usr/local/lib/hostbox/browser.py"
+INPUT = (f"^(xdotool (mousemove|click|type|key) |"
+         f"python3 -I {BROKER} ask (click|type|press|navigate|tab)( |$))")
+END_INPUT = f"""pkill -KILL -U desktop -f "$0"
 for _ in $(seq 50); do
     pgrep -U desktop -f "$0" >/dev/null; found=$?
     [ "$found" = 1 ] && break; [ "$found" = 0 ] || exit 2; sleep 0.1
 done
 [ "$found" = 1 ] || exit 1
+[ ! -e {BROKER} ] || python3 -I {BROKER} ask idle || exit 4
 xdotool keyup --delay 0 $(seq 10 255) || exit 3
 for button in 1 2 3; do xdotool mouseup "$button" || exit 3; done"""
 
@@ -66,6 +71,16 @@ for button in 1 2 3; do xdotool mouseup "$button" || exit 3; done"""
 # isolation.md says why 500 and not 1000.
 GUEST_OOM_SCORE_ADJ = 500
 SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
+# A graceful stop ends a template's screen through its own script first, which
+# lets the browser quit and write its profile (desktop.md); `exec` leaves no
+# shell of desktop's for the script's own signals to end.
+STOP_SCREEN = "D=/usr/local/bin/hostbox-desktop; [ ! -x $D ] || exec $D stop"
+SCREEN_SECONDS = 10
+GRACE = (
+    ("desktop", STOP_SCREEN, SCREEN_SECONDS),
+    ("agent", "kill -TERM -1", 1),
+    ("desktop", "kill -TERM -1", 1),
+)
 
 
 def kill_by_token(token: str, *leaders: str) -> list[str]:
@@ -147,6 +162,7 @@ class ImageMissing(Exception):
 class RuntimeUnavailable(Exception):
     reason: str
     context: str = ""
+    status: int = 0  # the HTTP status the engine answered with, 0 where none
 
     def __str__(self):
         return self.context + self.reason
@@ -346,6 +362,7 @@ class Runtime(Protocol):
     async def stats(self, instance_id: str) -> Stats: ...
     async def set_clocks(self) -> None: ...
     async def egress_counts(self) -> dict[tuple[str, str], int]: ...
+    async def egress_log(self, machine_id: str) -> dict | None: ...
     async def mend_route(self) -> None: ...
 
     async def list_foreign(self) -> list[ForeignInfo]: ...

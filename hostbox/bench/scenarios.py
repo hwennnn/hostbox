@@ -20,13 +20,15 @@ def nonce() -> str:
 
 
 def split(phases: dict, taken: list) -> dict[str, float] | None:
-    """The sample's operation's steps, every attempt, and the rest of its converge.
+    """The sample's operation's steps, every attempt, and the rest of its accept and
+    converge: a step can begin before the create's answer reaches the client.
     None is a split not to be trusted."""
     steps: dict[str, float] = {}
     try:
         for each in taken:
             steps[each["step"]] = round(steps.get(each["step"], 0) + each["ms"], 3)
-        rest = round(phases["converge"] - sum(steps.values()), 3) if steps else 0
+        spans = phases["accept"] + phases["converge"]
+        rest = round(spans - sum(steps.values()), 3) if steps else 0
     except (KeyError, TypeError):
         return None
     return None if rest < 0 else steps | ({"rest": rest} if steps else {})

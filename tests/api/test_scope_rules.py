@@ -26,6 +26,8 @@ WRITES = {
     f"PUT {ONE}/files": (f"{ONE}/files?path=/data/late", {}),
     f"POST {ONE}/desktop/actions": (f"{ONE}/desktop/actions", {"type": "scroll",
                                                                 "direction": "up"}),
+    f"POST {ONE}/browser/actions": (f"{ONE}/browser/actions", {"type": "click",
+                                                                "ref": "e1"}),
     "DELETE /v1/secrets/{name}": ("/v1/secrets/KEY", None),
     "PUT /v1/secrets/{name}": ("/v1/secrets/LATE", {"value": "v", "hosts": ["a.io"]}),
     "POST /v1/admin/tokens": ("/v1/admin/tokens", {"name": "made"}),
@@ -46,10 +48,12 @@ THE_RULE = {
 READS = {
     f"GET {ONE}": (ONE, MACHINES),
     f"GET {ONE}/metrics": (f"{ONE}/metrics", MACHINES),
+    f"GET {ONE}/egress": (f"{ONE}/egress", MACHINES),
     f"GET {ONE}/files": (f"{ONE}/files?path=/data", MACHINES),
     f"GET {ONE}/files/content": (f"{ONE}/files/content?path=/data/seen", MACHINES),
     f"POST {ONE}/exec": (f"{ONE}/exec", MACHINES),
     f"GET {ONE}/desktop/screenshot": (f"{ONE}/desktop/screenshot", MACHINES),
+    f"GET {ONE}/browser/snapshot": (f"{ONE}/browser/snapshot", MACHINES),
     "GET /v1/operations/{id}": ("/v1/operations/{id}", OPERATIONS),
     f"GET {SNAPSHOT}": (SNAPSHOT, SNAPSHOTS),
     "GET /v1/machines": ("/v1/machines", MACHINES),
@@ -58,7 +62,7 @@ READS = {
     "GET /v1/events/stream": ("/v1/events/stream", EVENTS),
 }
 SHARED = {"GET /v1/host", "GET /v1/pool", "GET /v1/templates"}
-SECRETS = {"GET /v1/secrets"}
+ALL_ONLY = {"GET /v1/secrets", "GET /v1/audit"}
 OWNER_ONLY = {
     "GET /metrics", "GET /healthz", "GET /v1/admin/tokens", "GET /",
     "GET /m/{id}/screen", "GET /web/{name}",
@@ -66,6 +70,7 @@ OWNER_ONLY = {
 A_MACHINE_TOKEN_MAY = {
     f"GET {ONE}", f"GET {ONE}/metrics", f"GET {ONE}/files", f"POST {ONE}/exec",
     f"GET {ONE}/files/content", "GET /v1/operations/{id}", f"GET {SNAPSHOT}",
+    f"GET {ONE}/egress",
 }  # fmt: skip
 
 
@@ -216,7 +221,7 @@ def seen(client, method, path, every):
 
 def test_every_read_route_is_held_to_the_rule_here():
     reads = {r for r in SERVED if r.startswith("GET ")}
-    assert reads == {*READS, *SHARED, *OWNER_ONLY, *SECRETS} - {f"POST {ONE}/exec"}
+    assert reads == {*READS, *SHARED, *OWNER_ONLY, *ALL_ONLY} - {f"POST {ONE}/exec"}
 
 
 @pytest.mark.parametrize("caller", THE_RULE)

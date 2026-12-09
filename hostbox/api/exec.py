@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from hostbox.api import wire
 from hostbox.api.auth import ENDED, acted, acting, caller_id, token_ended
+from hostbox.api.egress import refused_since
 from hostbox.api.errors import ApiError
 from hostbox.api.lookup import find, ulid
 from hostbox.domain import types as t
@@ -187,9 +188,12 @@ async def started(request: Request, machine: t.Machine, body: wire.Exec) -> Run:
         if body.cwd is not None:
             await refuse_bad_cwd(state, machine.instance_id, body.cwd)
         row = record(machine, body)
+        request.state.command = row.command
         # The writer wakes its askers in commit order, so the command is sent before
         # a revocation that commits after this check can answer.
-        await acted(state.store, lambda tx: tx.begin_exec(row), records=True)
+        check = getattr(request.state, "check", None) or (lambda tx: None)
+        begun = lambda tx: (check(tx), tx.begin_exec(row))  # noqa: E731
+        await acted(state.store, begun, records=True)
         handle = await state.runtime.exec(machine.instance_id, exec_spec(body, row.id))
     except BaseException as error:
         state.seats.give_back(machine.id)
@@ -203,20 +207,27 @@ async def started(request: Request, machine: t.Machine, body: wire.Exec) -> Run:
     return Run(request, handle, row)
 
 
-async def before_the_token_ends(state, opened, handle: ExecHandle):
+async def before_the_token_ends(state, opened, handle: ExecHandle, request=None):
+    """What opened gives, unless the token ends or the request's client leaves
+    first: either kills the helper."""
     reading = asyncio.ensure_future(opened)
     lapsed = asyncio.ensure_future(token_ended(state.store, caller_id()))
+    left = asyncio.ensure_future(client_gone(request) if request else lapsed)
     try:
-        await asyncio.wait({reading, lapsed}, return_when=asyncio.FIRST_COMPLETED)
+        waits = {reading, lapsed, left}
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
         if reading.done():
             return reading.result()
         reading.cancel()
         await asyncio.wait({reading})
         await stop(handle)
-        raise ApiError(Http.INVALID_KEY, ENDED)
+        if lapsed.done():
+            raise ApiError(Http.INVALID_KEY, ENDED)
+        raise ApiError(Http.BAD_REQUEST, "the client left before the guest answered")
     finally:
         reading.cancel()
         lapsed.cancel()
+        left.cancel()
 
 
 async def collect(handle: ExecHandle, kept: dict[str, bytearray], cut: set) -> None:
@@ -247,10 +258,19 @@ async def feed(handle: ExecHandle, lines: asyncio.Queue) -> None:
         await say(stream, b"", True)
 
 
-async def stream_to_the_end(run: Run, lines: asyncio.Queue) -> None:
+async def egress_told(run: Run, machine: t.Machine, status: ExitStatus) -> dict:
+    """Only a failed exec on an allowlist machine reads the proxy's log, once."""
+    if status.exit_code == 0 or machine.egress_mode is not t.EgressMode.ALLOWLIST:
+        return {}
+    refused = await refused_since(run.state.runtime, machine, run.row.started_at)
+    return {"egressRefused": refused} if refused else {}
+
+
+async def stream_to_the_end(run: Run, lines: asyncio.Queue, machine) -> None:
     try:
         status = await run.outcome()
-        last = sse("exit", json.dumps(run.ending(status)))
+        told = await egress_told(run, machine, status)
+        last = sse("exit", json.dumps(run.ending(status) | told))
     except ApiError as error:
         last = sse("error", error.render(run.request.state.id).body.decode())
     except Exception as error:
@@ -278,10 +298,10 @@ async def sent(lines: asyncio.Queue):
         lines.task_done()
 
 
-def streamed(run: Run) -> Response:
+def streamed(run: Run, machine: t.Machine) -> Response:
     lines = asyncio.Queue()
     run.attend(feed(run.handle, lines))
-    run.streaming = asyncio.create_task(stream_to_the_end(run, lines))
+    run.streaming = asyncio.create_task(stream_to_the_end(run, lines, machine))
     return StreamingResponse(sent(lines), media_type="text/event-stream")
 
 
@@ -298,7 +318,7 @@ async def exec_machine(request: Request, id: str) -> Response:
     run = await started(request, machine, body)
     request.app.state.metrics.exec_overhead.observe(monotonic() - began)
     if "text/event-stream" in request.headers.get("accept", ""):
-        return streamed(run)
+        return streamed(run, machine)
     kept, cut = {"stdout": bytearray(), "stderr": bytearray()}, set()
     run.attend(collect(run.handle, kept, cut))
     try:
@@ -307,4 +327,5 @@ async def exec_machine(request: Request, id: str) -> Response:
         logging.warning("exec: %s", error.reason)
         raise ApiError(Http.HOST_UNAVAILABLE, MAY_HAVE_RUN) from error
     text = {name: data.decode(errors="replace") for name, data in kept.items()}
-    return JSONResponse(run.ending(status) | text | {"truncated": bool(cut)})
+    told = await egress_told(run, machine, status)
+    return JSONResponse(run.ending(status) | text | {"truncated": bool(cut)} | told)

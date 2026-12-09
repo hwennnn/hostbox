@@ -289,6 +289,13 @@ def test_the_event_loop_never_takes_the_write_lock_while_serving(tmp_path):
     store = Store(tmp_path / "db")
     caps = Capabilities(True, True, False, False, 0)
     runtime = FakeRuntime(caps, store.meta.install_id)
+    destroy = runtime.destroy_instance
+
+    async def slow_stop(*args):
+        await asyncio.sleep(0.3)
+        return await destroy(*args)
+
+    runtime.destroy_instance = slow_stop
     with listening(lambda port: served(store, runtime, "sha256:b", port)) as server:
         store._lock = taken = Taken(store._lock)
         owner = Client(server.url, "hbo_t")
@@ -303,6 +310,9 @@ def test_the_event_loop_never_takes_the_write_lock_while_serving(tmp_path):
         owner.settle(owner.act(machine, "resume"))
         assert owner.reap()["reaper"]["staleWrites"] == 0
         owner.revoke_token(made["id"], stop=True)
+        # The revoke answers once its stops are queued, not once they end.
+        (stop,) = [o for o in owner.operations(machine) if o["type"] == "stop"]
+        assert owner.settle(stop, 10)["state"] == "stopped"
         owner.settle(owner.save_snapshot(machine, "s"))
         for operation in owner.fork(machine, "c")["operations"]:
             owner.settle(operation)

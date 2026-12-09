@@ -94,7 +94,7 @@ def test_the_memory_row_names_swap_and_a_refusal_does_too():
     small = replace(BUSY, mem_total_mib=4096, mem_available_mib=2400)
     assert row(small, "Memory").said == (
         "MemAvailable 2400 MiB minus 1024 MiB of swap in use and headroom 1024 MiB "
-        "leaves a pool of 256 MiB, and one default machine reserves 512 MiB."
+        "leaves a pool of 256 MiB, and one default machine reserves 519 MiB."
     )
 
 
@@ -103,7 +103,7 @@ def test_a_host_with_no_swap_in_use_is_unchanged():
     assert report(NO_SWAP) == report(free)
     found = row(free, "Memory")
     assert (found.verdict, found.said) == (Verdict.OK, "15300 of 16384 MiB available")
-    assert report(free).pool == size_pool(16384, 15300, 8, 60, overhead_mib=0)
+    assert report(free).pool == size_pool(16384, 15300, 8, 60, overhead_mib=7)
 
 
 def test_the_list_says_the_plan_counts_swap(box):

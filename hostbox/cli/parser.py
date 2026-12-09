@@ -138,6 +138,8 @@ def add_set(add) -> None:
     parser = add("set", "commands.set_", "change a machine's settings")
     parser.add_argument("machine", help="id or name")
     add_settings(parser)
+    many(parser, "--allow", metavar="HOST", help="let the machine reach this host")
+    many(parser, "--disallow", metavar="HOST", help="take this host off its list")
     for flag in ("interactive", "batch"):
         parser.add_argument(
             f"--{flag}", dest="priority", action="store_const", const=flag
@@ -283,6 +285,11 @@ def add_guest(add) -> None:
     read.add_argument("machine", help="id or name")
     read.add_argument("--tail", type=int, default=20, metavar="N", help="how many")
     read.add_argument("-f", "--follow", action="store_true", help="keep printing")
+
+
+def add_egress(add) -> None:
+    seen = add("egress", "guest.egress", "show a machine's last connections out")
+    seen.add_argument("machine", help="id or name")
 
 
 def add_files(add) -> None:
@@ -566,8 +573,24 @@ def build(argv: list[str] | None = None) -> ArgumentParser:
     target, named = later("connect.target"), later("connect.host_name")
     joining = add("connect", "connect.connect", said, here=True)
     joining.add_argument(
-        "target", type=target, help="ssh://USER@ADDR, https://NAME, or local"
+        "target", type=target, nargs="?",
+        help="ssh://USER@ADDR, https://NAME, or local; none to change only clients",
+    )  # fmt: skip
+    picks = later("clients.named")
+    joining.add_argument(
+        "--add-to", type=picks, nargs="?", const=[], metavar="CLIENTS",
+        help="add hostbox mcp to these MCP clients, by commas: claude-code, codex, "
+        "cursor, vscode, claude-desktop; with none, pick from those found",
+    )  # fmt: skip
+    joining.add_argument(
+        "--remove-from", type=picks, metavar="CLIENTS", help="take it out of these"
     )
+    for flag, said in (
+        ("--replace", "replace another server of that name"),
+        ("--dry-run", "print each entry and command a change would make; make none"),
+        ("--check", "say which host each client's hostbox runs for, and if it answers"),
+    ):
+        joining.add_argument(flag, action="store_true", help=said)
     joining.add_argument(
         "--pair", metavar="CODE", help="a pairing code; leave it out to be asked"
     )
@@ -608,6 +631,12 @@ def build(argv: list[str] | None = None) -> ArgumentParser:
     said = "show the host, the pool, and whether hostboxd is up"
     add("status", "service.status", said)
     add("pool", "service.pool", "show slots, the queue, and machine counts")
+    trail = add("audit", "audit.show", "list what tokens did, oldest first")
+    trail.add_argument("--token", metavar="NAME|ID", help="only this token's")
+    trail.add_argument(
+        "--since", type=duration, default=86400, metavar="D", help="default 1d"
+    )
+    trail.add_argument("--until", type=duration, metavar="D", help="this long ago")
     add_template(add)
     add_create(add)
     listing = add("ls", "commands.ls", "list machines")
@@ -630,6 +659,7 @@ def build(argv: list[str] | None = None) -> ArgumentParser:
     remove.add_argument("--yes", action="store_true", help="do not ask first")
     add_set(add)
     add_guest(add)
+    add_egress(add)
     add_files(add)
     forward = add("port", "port.run", "serve a guest's port on this computer")
     forward.add_argument("machine", help="id or name")

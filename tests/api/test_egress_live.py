@@ -1,5 +1,4 @@
 import asyncio
-from time import monotonic
 
 import pytest
 from test_egress_counts import EGRESS, ask
@@ -36,10 +35,13 @@ def test_a_running_machines_new_hosts_apply_with_no_restart(store):
         id, path = made["id"], f"/v1/machines/{made['id']}"
         proxy = client.app.state.runtime.proxy
         assert client.portal.call(ask, proxy, id, "example.org") == DENIED
-        began = monotonic()
+        calls = client.app.state.runtime.calls
+        before = len(calls)
         patched(client, path, ["pypi.org", "example.org"])
         assert client.portal.call(ask, proxy, id, "example.org").endswith(JOINED)
-        assert monotonic() - began < 2
+        made_anew = {"ensure_instance", "destroy_instance", "suspend_instance"}
+        assert "update_egress" in {name for name, _ in calls[before:]}
+        assert not made_anew & {name for name, _ in calls[before:]}, calls[before:]
         machine = patched(client, path, ["example.org"])
         assert client.portal.call(ask, proxy, id, "pypi.org") == DENIED
         assert client.portal.call(ask, proxy, id, "example.org").endswith(JOINED)

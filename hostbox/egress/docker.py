@@ -9,7 +9,6 @@ from pathlib import Path
 
 NAME = IMAGE = "hostbox-egress"
 CONTROL = ["python3", "-m", "hostbox.egress"]
-POLICY = [*CONTROL, "policy"]
 COUNTS = [*CONTROL, "counts"]
 IMAGE_LABELS = '{"hostbox.egress": "image"}'
 HERE = Path(__file__).parent
@@ -41,8 +40,8 @@ def listed(said: str | bytes) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys(hosts))
 
 
-def files() -> list[Path]:
-    return sorted([*HERE.glob("*.py"), HERE / "Dockerfile"])
+def files(here: Path = HERE) -> list[Path]:
+    return sorted([*here.glob("*.py"), here / "Dockerfile"])
 
 
 def build(tag: str = IMAGE) -> str:
@@ -62,8 +61,8 @@ def context() -> bytes:
     return out.getvalue()
 
 
-def tag() -> str:
-    digest = hashlib.sha256(b"".join(path.read_bytes() for path in files()))
+def tag(here: Path = HERE) -> str:
+    digest = hashlib.sha256(b"".join(path.read_bytes() for path in files(here)))
     return f"{IMAGE}:{digest.hexdigest()[:12]}"
 
 
@@ -125,7 +124,7 @@ def create_body(
     run = "rw,nosuid,nodev,noexec,size=1m,mode=1777"
     joined = {"NetworkMode": network} if network else {}
     return {
-        "Image": image, "User": user,
+        "Image": image, "User": user, "OpenStdin": True,
         "Labels": {"hostbox.install": install_id, "hostbox.egress": "proxy"},
         "HostConfig": {
             "CapDrop": ["ALL"], "ReadonlyRootfs": True, "Tmpfs": {"/run": run},
@@ -178,3 +177,11 @@ def policy(networks: list[dict], grant=lambda name: None, allowed=None) -> list[
         for network in networks
         for labels in [network["Labels"]]
     ]
+
+
+def asked(sent: bytes, tag: str) -> bytes:
+    """A policy as one line on the proxy's stdin, after a line break that ends any
+    line a send cut short left there."""
+    given = json.loads(sent)
+    given = given if isinstance(given, dict) else {"policy": given}
+    return b"\n" + json.dumps(given | {"id": tag}).encode() + b"\n"

@@ -17,10 +17,12 @@ FACTS = HostFacts(
     distribution="ubuntu 24.04", docker_version="29.1.0", tailscale_running=False,
     port_holder="", install_id="", metadata_reachable=False, containers=(),
     memory_users=(), docker_denied=False, quota_mount=True, data_mounted=True,
+    docker_engine=True,
 )  # fmt: skip
 READ_ONLY = {
-    "getent", "nft --version", "xfs_quota -V", "docker --version",
-    "docker image inspect", "docker ps", "iptables -n -L", "iptables -S",
+    "getent", "nft --version", "xfs_quota -V", "docker --version", "docker version",
+    "docker image inspect", "docker info", "docker ps", "iptables -n -L", "iptables -S",
+    "sudo -n printenv PATH", "apt-get --version",
     "sh -c f=\"$1/.hostbox-dirty-check",  # its unit removes what it writes
 }  # fmt: skip
 LIVE = "sys/fs/cgroup/hostbox.slice"
@@ -65,6 +67,9 @@ class Machine:
             home = home if home.is_relative_to(self.root) else self.root / str(home)[1:]
             home.parent.mkdir(parents=True, exist_ok=True)
             (home.parent / "hostbox").touch()
+            proxy = home.parent.parent / "lib/python3.13/site-packages/hostbox/egress"
+            proxy.mkdir(parents=True, exist_ok=True)
+            (proxy / "Dockerfile").write_text("FROM debian:trixie-slim\n")
         elif said.startswith("getent passwd") and argv[2] not in self.users:
             raise Failed("no such user")
         elif argv[0] == "useradd":
@@ -82,8 +87,12 @@ class Machine:
             self.add_subordinate(argv)
         elif argv[:2] == ("docker", "tag"):
             self.images.update(argv[2:4])
+        elif said == "docker version --format {{.Server.Version}}":
+            return f"{FACTS.docker_version}\n"
         elif said.startswith("docker image inspect") and argv[-1] not in self.images:
             raise Failed("no such image")
+        elif said.startswith("docker image inspect --format {{json .RepoTags}}"):
+            return "[]\n"  # the stand-in tracks no tag of an image by its id
         elif argv[:4] == ("docker", "rm", "--force", "--volumes"):
             self.containers -= set(argv[4:])
         elif said.startswith("docker ps -a --filter label=hostbox.hold "):

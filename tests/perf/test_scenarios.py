@@ -225,11 +225,17 @@ def test_steps_that_cannot_be_read_never_keep_a_machine():
 
 def test_every_attempt_of_the_operation_counts_in_its_split():
     attempts = [{"step": "boot", "ms": 99, "failed": True}, {"step": "boot", "ms": 101}]
-    assert split({"converge": 250}, attempts) == {"boot": 200, "rest": 50}
+    assert split({"accept": 5, "converge": 245}, attempts) == {"boot": 200, "rest": 50}
 
 
-def test_steps_that_outrun_their_converge_are_not_trusted():
-    assert split({"converge": 110}, [{"step": "launch", "ms": 100}] * 2) is None
+def test_steps_that_began_before_the_answer_reached_the_client_are_trusted():
+    phases = {"accept": 60, "converge": 2}
+    assert split(phases, [{"step": "disk", "ms": 50}]) == {"disk": 50, "rest": 12}
+
+
+def test_steps_that_outrun_their_accept_and_converge_are_not_trusted():
+    phases = {"accept": 5, "converge": 105}
+    assert split(phases, [{"step": "launch", "ms": 100}] * 2) is None
     trusted = Sample("hostbox", 2, {}, None, {"launch": 1, "rest": 1})
     untrusted = Sample("hostbox", 2, {}, None, None)
     assert summarize([trusted, untrusted])["steps"] is None

@@ -16,6 +16,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from hostbox.api import wire
+from hostbox.api.audit import list_audit
 from hostbox.api.auth import (
     CALLER,
     acted,
@@ -29,17 +30,20 @@ from hostbox.api.auth import (
     refuse_to_act,
     sees,
 )
+from hostbox.api.browser import browser_action, browser_snapshot
 from hostbox.api.dashboard import dashboard, open_session, screen_page, script
 from hostbox.api.desktop import desktop, desktop_action, screenshot
+from hostbox.api.egress import machine_egress
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import exec_machine
 from hostbox.api.files import get_files, put_file, read_content
 from hostbox.api.host import Host
-from hostbox.api.lookup import find, find_snapshot, shown, ulid
+from hostbox.api.lookup import FOUND, RUN, find, find_snapshot, shown, ulid
 from hostbox.api.pair import make_code, pair
 from hostbox.api.ports import ask_access
 from hostbox.api.secrets import delete_secret, list_secrets, put_secret
 from hostbox.api.tokens import create_token, list_tokens, revoke_token
+from hostbox.api.viewing import mint
 from hostbox.api.watch import (
     get_metrics,
     get_pool,
@@ -76,6 +80,12 @@ HINTS = {
 }
 
 
+def named(machine_id: str | None) -> None:
+    """The machine a request acted on, for its entry in the trail."""
+    if machine_id and (found := FOUND.get()) is not None:
+        found["machine"] = machine_id
+
+
 def stored(row: t.Idempotency) -> Response:
     return Response(row.response, row.status, media_type="application/json")
 
@@ -87,13 +97,16 @@ async def keyed(request: Request, raw: bytes, answer) -> Response:
         raise ApiError(Http.BAD_REQUEST, message)
     mark = fingerprint(request.method, request.url.path, raw)
     state, now = request.app.state, datetime.now(UTC)
-    key = f"{caller_id() or 'owner'}/{key}"
+    key = f"{'batch' if RUN.get() else caller_id() or 'owner'}/{key}"
 
     def step(tx) -> tuple[t.MachineId | None, t.Idempotency]:
         if first := tx.replay(key, mark):
             state.store.reported()
+            said = json.loads(first.response)  # an operation's, or a machine's own
+            named(said.get("machineId", said.get("id")))
             return None, first
         machine_id, status, payload = answer(tx, now)
+        named(machine_id)
         row = t.Idempotency(
             key=key, fingerprint=mark, status=status,
             response=json.dumps(payload), created_at=now,
@@ -180,6 +193,9 @@ async def act(
         if kind is Kind.CREATE:
             tx.insert_machine(row)
             tx.insert_operation(operation)
+            if run := RUN.get():  # in the commit that makes it, so no stop loses it
+                sql = "UPDATE runs SET machine_id = ? WHERE batch_id = ? AND idx = ?"
+                tx._conn.execute(sql, (row.id, *run))
         else:
             tx.submit(machine, row, operation)
         accepted(tx, row, operation)
@@ -553,6 +569,7 @@ async def patch_machine(request: Request, id: str) -> Response:
         if machine.state in (S.DELETING, S.DELETED):
             message = f"machine is {machine.state}; nothing is left to change"
             raise ApiError(Http.OPERATION_CONFLICT, message)
+        refuse_stale(machine, request.headers.get("if-match"))
         cannot = not state.runtime.capabilities().suspend
         if cannot and body.idleAction is t.IdleAction.SUSPEND:
             code = Http.UNSUPPORTED_ON_RUNTIME
@@ -575,6 +592,12 @@ async def patch_machine(request: Request, id: str) -> Response:
         return machine.id, 200, wire.machine(state, tx, tx.machine(machine.id))
 
     return await keyed(request, raw, answer)
+
+
+def refuse_stale(machine: t.Machine, asked: str | None) -> None:
+    if asked is not None and asked != str(machine.revision):
+        said = f"If-Match: the machine is at revision {machine.revision}, not {asked}"
+        raise ApiError(Http.OPERATION_CONFLICT, f"{said}; read it and send again")
 
 
 def lifecycle_route(kind: Kind, shape: type[wire.Body] = wire.Body):
@@ -824,6 +847,7 @@ ROUTES = (
     ("GET", "/v1/pool", get_pool),
     ("GET", "/metrics", get_metrics),
     ("GET", "/v1/machines/{id}/metrics", machine_metrics),
+    ("GET", "/v1/machines/{id}/egress", machine_egress),
     ("GET", "/v1/events/stream", stream_events),
     ("GET", "/v1/templates", list_templates),
     ("GET", "/v1/operations", list_operations),
@@ -851,6 +875,9 @@ ROUTES = (
     ("POST", "/v1/machines/{id}/desktop", desktop),
     ("GET", "/v1/machines/{id}/desktop/screenshot", screenshot),
     ("POST", "/v1/machines/{id}/desktop/actions", desktop_action),
+    ("POST", "/v1/machines/{id}/desktop/view", mint),
+    ("GET", "/v1/machines/{id}/browser/snapshot", browser_snapshot),
+    ("POST", "/v1/machines/{id}/browser/actions", browser_action),
     ("POST", "/v1/machines/{id}/snapshots", save_snapshot),
     ("GET", "/v1/snapshots", list_snapshots),
     ("GET", "/v1/snapshots/{id}", get_snapshot),
@@ -858,4 +885,5 @@ ROUTES = (
     ("PUT", "/v1/secrets/{name}", put_secret),
     ("GET", "/v1/secrets", list_secrets),
     ("DELETE", "/v1/secrets/{name}", delete_secret),
+    ("GET", "/v1/audit", list_audit),
 )

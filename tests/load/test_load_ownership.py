@@ -27,7 +27,7 @@ class Remote:
         theirs = {"id": "m_theirs", "name": "", "state": "running", "priority": "batch",
                   "slotHeld": True}  # fmt: skip
         self.rows = {"m_theirs": theirs}
-        self.log, self.wait_ms = [], 0
+        self.log, self.wait_ms, self.clock = [], 0, monotonic
 
     def note(self, kind: str, id: str, data: dict) -> None:
         self.log.append({"seq": len(self.log) + 1, "kind": kind, "machineId": id,
@@ -60,7 +60,7 @@ class Remote:
         waiting = [r for r in self.waiting() if r["state"] == "starting"]
         waiting.sort(key=lambda r: r["priority"] != "interactive")
         for row in waiting[: 4 - held]:
-            row["slotHeld"], row["runsAt"] = True, monotonic() + self.boot
+            row["slotHeld"], row["runsAt"] = True, self.clock() + self.boot
             self.note("slot_granted", row["id"], {"waitMs": self.wait_ms})
 
     def waiting(self) -> list[dict]:
@@ -82,7 +82,7 @@ class Remote:
     def machines(self, state=None, metadata=()) -> list[dict]:
         with self.lock:
             for row in self.rows.values():
-                if row["slotHeld"] and row.get("runsAt", 0) <= monotonic():
+                if row["slotHeld"] and row.get("runsAt", 0) <= self.clock():
                     row["state"] = "running"
             rows = [dict(r) for r in self.rows.values() if r["state"] != "deleted"]
         return [r for r in rows if state in (None, r["state"])]
@@ -189,17 +189,20 @@ def test_spike_reads_each_create_s_queue_wait_from_its_grant_event(monkeypatch):
 def test_queue_waits_only_for_what_the_pool_admits_and_not_for_its_own_pacing(
     monkeypatch,
 ):
-    """The pool says 8 slots but admits 4, and each grant takes 0.2 s to run."""
-    remote = Remote(slots=8, boot=0.2)
+    """The pool says 8 slots but admits 4, and each grant takes 0.2 s to run, on a
+    clock that moves only when the test sleeps."""
+    remote, now = Remote(slots=8, boot=0.2), [0.0]
     monkeypatch.setenv("HOSTBOX_URL", "http://remote.invalid")
     monkeypatch.setattr(load.Client, "from_env", lambda: remote)
     monkeypatch.setattr(load, "ROUND_SECONDS", 3)
-    began = monotonic()
+    remote.clock = lambda: now[0]
+    monkeypatch.setattr(load, "monotonic", remote.clock)
+    monkeypatch.setattr(load, "sleep", lambda seconds: now.append(now.pop() + seconds))
     values = load.measure("queue", {"count": 8, "interactive": 2})["values"]
-    assert monotonic() - began < 3
+    assert now[0] < 3, f"it waited out a round: {now[0]:.2f} s"
     assert values["errors"] == 0
     assert (values["interactive_passed"], values["batch_out_of_order"]) == (0, 0)
-    assert values["interactive_wait_p95_ms"] < 150 > values["batch_wait_p95_ms"]
+    assert values["interactive_wait_p95_ms"] == 0 == values["batch_wait_p95_ms"]
 
 
 def test_queue_on_a_full_shared_pool_waits_for_a_slot_someone_else_frees(monkeypatch):

@@ -4,7 +4,9 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
+from hostbox.domain.capabilities import DOCKER
 from hostbox.host import dirty
+from hostbox.host.box import SOCKET
 from hostbox.host.plan import (
     DEFAULT_MACHINE_DISK_GIB,
     SIXTY_LINE,
@@ -29,9 +31,26 @@ from hostbox.runtime.uid_claims import configured
 
 ARCHITECTURES = ("x86_64", "aarch64")
 CONTROLLERS = frozenset({"memory", "pids", "cpu", "cpuset", "io"})
-SUPPORTED = ("ubuntu 24.04", "ubuntu 22.04", "debian 12", "debian 13", "amzn 2023")
+# A release named by its major version, as "rocky 9", holds for every minor one.
+SUPPORTED = (
+    "ubuntu 24.04", "ubuntu 22.04", "debian 12", "debian 13", "amzn 2023", "rocky 9"
+)  # fmt: skip
+RHEL = frozenset({"rhel", "rocky", "almalinux", "ol", "centos"})
+MANAGERS = {"debian": "apt-get", "ubuntu": "apt-get", "amzn": "dnf"} | {
+    name: "dnf" for name in RHEL
+}
+ENGINE_PACKAGES = {"debian": "docker.io", "ubuntu": "docker.io", "amzn": "docker"}
 ENGINE_FOR_EGRESS = 29
-DOCKER_OVERHEAD_MIB = 0
+OLDEST_ENGINE = 25  # its Engine API, 1.44, is the version hostbox's client speaks
+SPEAKS = (
+    f"older than {OLDEST_ENGINE}, the oldest that speaks Engine API 1.44, "
+    "which hostbox uses"
+)
+GUIDE = "https://docs.docker.com/engine/install/"
+# A distribution whose own engine package is older, as a run on it found.
+OLD_PACKAGES = {
+    "debian 12": ("Debian 12's docker.io is Docker 20.10", f"{GUIDE}debian/"),
+}
 WAVED_WHEN_INSTALLED = frozenset({"Memory", "Disk"})
 
 
@@ -129,7 +148,7 @@ def _sized(f: HostFacts, disk_free_gib: int) -> Pool:
     with machines running gives what it gives with them stopped."""
     return size_pool(
         f.mem_total_mib, f.mem_available_mib, f.cpus, disk_free_gib,
-        overhead_mib=DOCKER_OVERHEAD_MIB, dedicated=f.dedicated,
+        overhead_mib=DOCKER.overhead_mib, dedicated=f.dedicated,
         swap_used=f.swap_used_mib, room_gib=f.pool_choice, guests=f.guests_mib or 0,
         mem_mib=f.mem_choice,
     )  # fmt: skip
@@ -154,10 +173,77 @@ def _kvm(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.WARN, f"{wall.why_not}, so Docker. To get a VM: {wall.to_change}"
 
 
+def family(f: HostFacts) -> str:
+    return f.distribution.partition(" ")[0]
+
+
+CONFINED = (
+    "its engine runs confined, where it cannot open hostbox's release under "
+    "/opt/hostbox or mount its pool at /var/lib/hostbox, so no machine could start"
+)
+REMOVE_SNAP = "remove it with sudo snap remove docker, then run this again"
+
+
+def engine_refusal(f: HostFacts, installed: bool) -> str | None:
+    """Why the Docker runtime cannot run on the engine here, or on the one the
+    distribution would install. An engine installed but stopped is judged once it
+    starts; a `docker` command alone is no engine."""
+    if f.docker_snap and f.docker_version:
+        return f"Docker's snap answers on {SOCKET}, and {CONFINED}: {REMOVE_SNAP}"
+    if f.docker_snap:
+        return (
+            f"Docker's snap is installed and does not answer, and started, {CONFINED}; "
+            f"another engine beside it would fight it for {SOCKET}: {REMOVE_SNAP}"
+        )
+    if f.docker_version:
+        return version_refusal(f.docker_version)
+    if installed:
+        return None
+    if family(f) in RHEL:
+        return (
+            f"{f.distribution} packages no Docker Engine, and none is installed: "
+            f"install docker-ce from Docker's repository, as {GUIDE}rhel/ says, "
+            "then run this again"
+        )
+    if f.distribution not in OLD_PACKAGES:
+        return None
+    package, guide = OLD_PACKAGES[f.distribution]
+    return (
+        f"{package}, {SPEAKS}: install docker-ce from Docker's apt repository, as "
+        f"{guide} says, then run this again"
+    )
+
+
+def version_refusal(version: str) -> str | None:
+    """Why an engine that answered `docker version` with this cannot carry the
+    Docker runtime: too old, or no version hostbox can read."""
+    major = re.match(r"\d+", version)
+    if major and int(major[0]) >= OLDEST_ENGINE:
+        return None
+    if major:
+        return (
+            f"Docker {version} is {SPEAKS}: upgrade it, as {GUIDE} says, "
+            "then run this again"
+        )
+    if not version:
+        return unjudged("`docker version` named no engine version")
+    released = f"install a released Docker {OLDEST_ENGINE} or newer, as {GUIDE} says"
+    return unjudged(f"`docker version` answered {version!r}, not a version", released)
+
+
+def unjudged(why: str, do: str = "") -> str:
+    do = do or "see `systemctl status docker` and `journalctl -u docker`"
+    return f"Docker's engine cannot be judged, since {why}: {do}, then run this again"
+
+
 def _docker(f: HostFacts) -> tuple[Verdict, str]:
     if not f.docker_version and f.docker_denied:
         said = f"could not check: uid {f.uid} cannot open the socket; try sudo"
         return Verdict.WARN, said
+    if refused := engine_refusal(f, f.docker_engine):
+        return Verdict.WARN, f"the Docker runtime cannot run here: {refused}"
+    if not f.docker_version and f.docker_engine:
+        return Verdict.WARN, "no engine answers; the installer starts it and judges it"
     if not f.docker_version:
         return Verdict.WARN, "no engine answers; the installer installs one if needed"
     major = re.match(r"\d+", f.docker_version)
@@ -419,6 +505,10 @@ def _dirty(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK if holds else Verdict.WARN, said
 
 
+def supported(distribution: str) -> bool:
+    return distribution in SUPPORTED or distribution.split(".")[0] in SUPPORTED
+
+
 def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]]:
     return {
         "Root": _must(f.uid == "0", f"uid {f.uid}", "run as root"),
@@ -431,7 +521,7 @@ def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]
             f.arch in ARCHITECTURES, f.arch, "needs x86_64 or aarch64"
         ),
         "Distribution": _must(
-            f.distribution in SUPPORTED, f.distribution or "no /etc/os-release",
+            supported(f.distribution), f.distribution or "no /etc/os-release",
             "the installer stops unless --force",
         ),
         "Memory": _memory(f, now),

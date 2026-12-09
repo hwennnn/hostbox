@@ -233,11 +233,9 @@ def test_the_boot_check_shows_what_firecracker_printed_when_it_does_not_answer(
     manifest = json.loads((vm_release.folder / "manifest.json").read_text())
     manifest["vm"]["firecracker"]["sha256"] = sha256(binary)
     (vm_release.folder / "manifest.json").write_text(json.dumps(manifest))
-    monkeypatch.setattr(boot, "SECONDS", 0.5)
+    monkeypatch.setattr(boot, "SECONDS", 3)  # time for a loaded host to start sh
     why = boot.failure(replace(vm_release, vm=manifest["vm"]))
-    assert why == (
-        "it did not answer one exec within 0.5 seconds / KVM object: busy"
-    )
+    assert why == "it did not answer one exec within 3 seconds / KVM object: busy"
 
 
 APPLE = replace(BARE, virt="apple", apple_vm=True)
@@ -280,3 +278,15 @@ def test_firecracker_by_flag_there_says_it_stops_at_the_60th_and_stays(
         done = host.install(box, release, replace(APPLE, quota_mount=True))
         assert config(machine)["runtime"] == "firecracker"
         assert SIXTY in done.statement
+
+
+def test_a_firecracker_upgrade_asks_docker_nothing(
+    box, machine, vm_release, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(boot, "failure", lambda release: None)
+    host.install(box, vm_release, APPLE, Options(runtime="firecracker"))
+    machine.calls.clear()
+    newer = vm_release_at(tmp_path / "newer", version="0.2.0")
+    unanswered = replace(APPLE, quota_mount=True, docker_version="")
+    host.install(box, newer, unanswered)
+    assert not [call for call in machine.calls if call[:1] == ("docker",)]

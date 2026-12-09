@@ -27,6 +27,12 @@ DATA = "/var/lib/hostbox"
 LISTEN = "0A"
 DIRTY = ("bytes", "background_bytes", "ratio", "background_ratio")
 TABLE = ("nft", "list", "table", "inet", "hostbox")
+ENGINE_VERSION = ("docker", "version", "--format", "{{.Server.Version}}")
+CLIENT = ("docker", "--version")
+ENGINE_UNIT = ("systemctl", "show", "--property=LoadState", "--value", "docker.service")
+SNAP_UNIT = ENGINE_UNIT[:-1] + ("snap.docker.dockerd.service",)  # Docker's snap
+ENGINE_ROOT = ("docker", "info", "--format", "{{.DockerRootDir}}")
+SNAP_ROOT = "/var/snap/docker/"  # where the snap's engine keeps its data
 SCRATCH = ("unshare", "--net", "sh", "-c", f'nft -f "$0" && {" ".join(TABLE)}')
 LABELS = ("hostbox.install", "hostbox.helper", "hostbox.hold")
 CONTAINERS = ("docker", "ps", "--format", "\t".join(
@@ -59,6 +65,8 @@ class HostFacts:
     docker_denied: bool
     quota_mount: bool
     kvm_denied: bool = False
+    docker_engine: bool = False
+    docker_snap: bool = False
     install_denied: bool = False
     passwd: str = ""
     group: str = ""
@@ -95,6 +103,21 @@ class HostFacts:
     slice_pins: tuple[str, ...] = ()
 
 
+def docker_engine(client: str, unit: str) -> bool:
+    """Docker's engine is installed, answering or not: Docker's own client, and a
+    docker.service that systemd has loaded. A `docker` command alone is no engine."""
+    return client.startswith("Docker version") and unit.strip() == "loaded"
+
+
+def docker_snap(engine: str, run: Callable[[Sequence[str]], str]) -> bool:
+    """The engine that answers on the socket hostbox uses is Docker's snap, by where
+    it says it keeps its data; with none answering, or one that will not say where,
+    the snap's unit is loaded."""
+    if root := run(ENGINE_ROOT).strip() if engine else "":
+        return root.startswith(SNAP_ROOT)
+    return run(SNAP_UNIT).strip() == "loaded"
+
+
 def command(argv: Sequence[str]) -> str:
     try:
         # An install is on Linux; doctor on a Mac asks the engine its owner uses.
@@ -115,9 +138,10 @@ def probe(
     # Read with meminfo, before the slow probes: the two are added together.
     guests = guests_mib(root / "sys/fs/cgroup" / GUEST_SLICE)
     config = _config(_text(root / "etc/hostbox/config.toml"))
-    docker_version = ("docker", "version", "--format", "{{.Server.Version}}")
     uid, install_id = run(("id", "-u")).strip(), _text(root / "etc/hostbox/install_id")
     holder = _port_holder(proc, port)
+    client = run(CLIENT)  # podman-docker's answers `docker version` with podman's
+    engine = "" if client.startswith("podman") else run(ENGINE_VERSION).strip()
     return HostFacts(
         mem_total_mib=_mib(meminfo, "MemTotal"),
         mem_available_mib=_mib(meminfo, "MemAvailable"),
@@ -133,7 +157,7 @@ def probe(
             _text(root / "sys/fs/cgroup/cgroup.controllers").split()
         ),
         distribution=_distribution(_text(root / "etc/os-release")),
-        docker_version=run(docker_version).strip(),
+        docker_version=engine,
         tailscale_running=bool(
             re.search(
                 r'"BackendState":\s*"Running"', run(("tailscale", "status", "--json"))
@@ -145,6 +169,8 @@ def probe(
         containers=_others(run(CONTAINERS), install_id.strip()),
         memory_users=_memory_users(proc),
         docker_denied=_denied(root / "var/run/docker.sock"),
+        docker_engine=docker_engine(client, run(ENGINE_UNIT)),
+        docker_snap=docker_snap(engine, run),
         quota_mount=limits_disks(_text(proc / "self/mountinfo")),
         kvm_denied=_denied(root / "dev/kvm"),
         install_denied=_closed(root / "etc/hostbox"),

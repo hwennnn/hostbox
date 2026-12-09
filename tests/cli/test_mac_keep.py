@@ -7,10 +7,9 @@ from argparse import Namespace
 from contextlib import suppress
 from functools import partial
 from threading import Thread
-from time import monotonic
 
 import pytest
-from cli_rig import CLOSED
+from cli_rig import CLOSED, unsleeping
 from mcp_agent import Agent
 from test_mac_install import RUNNING, Lima, saved_in_lima
 
@@ -190,11 +189,8 @@ def lima_home(home, address):
 
 def test_a_stopped_vm_is_named_at_once_to_the_cli_and_to_an_agent(tmp_path):
     env = lima_home(tmp_path, CLOSED)
-    started = monotonic()
-    said = subprocess.run([sys.executable, "-m", "hostbox", "ls"], env=env,
-                          capture_output=True, text=True, timeout=60)  # fmt: skip
-    assert said.returncode == 1 and STOPPED in said.stderr
-    assert monotonic() - started < 3
+    said = unsleeping(env, "ls")
+    assert said.returncode == 1 and STOPPED in said.stderr, said.stderr
     agent = Agent(env)
     try:
         refusal = agent.refusal("list_machines")

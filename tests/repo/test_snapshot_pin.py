@@ -61,16 +61,44 @@ def test_release_refuses_a_stale_pin_before_it_builds(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_the_pin_is_not_near_the_age_a_release_refuses():
-    done = subprocess.run(["sh", str(SCRIPT), "check"], capture_output=True, text=True)
+DUE_DAYS = 3  # the gate fails this many days before a release refuses the pin
+
+
+def judged(script):
+    """What the gate says of the pin's age and whether it fails, or None if fresh."""
+    done = subprocess.run(["sh", str(script), "check"], capture_output=True, text=True)
     if done.returncode:
-        warnings.warn(done.stderr.strip(), stacklevel=1)
-    elif (days := int(done.stdout)) > MAX_DAYS - 7:
-        warnings.warn(
-            f"the Debian snapshot pin is {days} days old, and scripts/release.sh "
-            f"refuses it in {MAX_DAYS + 1 - days} days: scripts/snapshot-pin.sh bump",
-            stacklevel=1,
-        )
+        return done.stderr.strip(), True
+    days = int(done.stdout)
+    if days <= MAX_DAYS - 7:
+        return None
+    left = MAX_DAYS + 1 - days
+    said = (
+        f"the Debian snapshot pin is {days} days old, and scripts/release.sh refuses "
+        f"it in {left} days: run scripts/snapshot-pin.sh bump, rebuild base and dev, "
+        "and commit the pin"
+    )
+    return said, left <= DUE_DAYS
+
+
+@pytest.mark.parametrize(
+    ("days_old", "fails"),
+    [(-1, True), (MAX_DAYS - 7, None), (MAX_DAYS - DUE_DAYS, False)]
+    + [(MAX_DAYS + 1 - DUE_DAYS, True), (MAX_DAYS, True), (MAX_DAYS + 1, True)],
+)
+def test_the_gate_warns_a_week_ahead_and_fails_3_days_ahead(tmp_path, days_old, fails):
+    tree(tmp_path, days_old)
+    said = judged(tmp_path / "scripts/snapshot-pin.sh")
+    assert (said and said[1]) == fails
+    if said and days_old >= 0:
+        assert "scripts/snapshot-pin.sh bump" in said[0]
+
+
+def test_the_pin_is_bumped_before_a_release_refuses_it():
+    if said := judged(SCRIPT):
+        if said[1]:
+            pytest.fail(said[0], pytrace=False)
+        warnings.warn(said[0], stacklevel=1)
 
 
 def fake_curl(tmp_path):
@@ -89,36 +117,71 @@ def fake_curl(tmp_path):
     return {**os.environ, "PATH": f"{bin}:{os.environ['PATH']}"}
 
 
-def test_bump_sets_the_pin_and_the_index_dates(tmp_path):
+SETTLE_HOURS = 48
+
+
+def settled_day(hours=SETTLE_HOURS):
+    return (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y%m%d")
+
+
+def bump(tmp_path, *day):
+    argv = ["sh", str(tmp_path / "scripts/snapshot-pin.sh"), "bump", *day]
+    return subprocess.run(argv, env=fake_curl(tmp_path), capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_bump_sets_the_pin_and_the_index_dates(tmp_path, named):
     tree(tmp_path, 3)
-    env = fake_curl(tmp_path)
-    today = datetime.now(UTC).strftime("%Y%m%d")
-    argv = ["sh", str(tmp_path / "scripts/snapshot-pin.sh"), "bump", today]
-    done = subprocess.run(argv, env=env, capture_output=True, text=True)
+    day = settled_day()
+    done = bump(tmp_path, *([day] if named else []))
     assert done.returncode == 0, done.stderr
     assert "hostbox template build base" in done.stdout
     script = (tmp_path / "templates/base/snapshot.sh").read_text()
-    assert script.count(f"{today}T000000Z") == 1
+    assert script.count(f"{day}T000000Z") == 1
     for suite, date in DATES.items():
         assert f"{suite}) date='{date}';;" in script
     fetched = (tmp_path / "bin/fetched").read_text().split()
     site = "https://snapshot.debian.org/archive"
     assert fetched == [
-        f"{site}/debian/{today}T000000Z/dists/trixie/InRelease",
-        f"{site}/debian/{today}T000000Z/dists/trixie-updates/InRelease",
-        f"{site}/debian-security/{today}T000000Z/dists/trixie-security/InRelease",
+        f"{site}/debian/{day}T000000Z/dists/trixie/InRelease",
+        f"{site}/debian/{day}T000000Z/dists/trixie-updates/InRelease",
+        f"{site}/debian-security/{day}T000000Z/dists/trixie-security/InRelease",
     ]
 
 
-@pytest.mark.parametrize("when", ["20200101", "2026-12-02", "29990101"])
-def test_bump_refuses_a_date_behind_the_pin_or_ahead_of_today(tmp_path, when):
-    tree(tmp_path, 3)
+def refused(tmp_path, day, why):
     before = (tmp_path / "templates/base/snapshot.sh").read_text()
-    argv = ["sh", str(tmp_path / "scripts/snapshot-pin.sh"), "bump", when]
-    done = subprocess.run(argv, env=fake_curl(tmp_path), capture_output=True, text=True)
+    done = bump(tmp_path, day)
     assert done.returncode == 2
+    assert why in done.stderr
     assert (tmp_path / "templates/base/snapshot.sh").read_text() == before
     assert not (tmp_path / "bin/fetched").exists()
+
+
+@pytest.mark.parametrize("hours", [0, 24, None])
+def test_bump_refuses_a_day_whose_snapshot_can_still_change(tmp_path, hours):
+    """The archive imports some runs hours late under the times they were made, so a
+    snapshot from less than 48 hours ago can still change its indices."""
+    tree(tmp_path, 3)
+    day = "29990101" if hours is None else settled_day(hours)
+    refused(tmp_path, day, f"less than {SETTLE_HOURS} hours ago")
+
+
+@pytest.mark.parametrize("when", ["20200101", "2026-12-02", "behind"])
+def test_bump_refuses_a_day_too_old_or_behind_a_settled_pin(tmp_path, when):
+    tree(tmp_path, 3)
+    day = settled_day(24 * 5) if when == "behind" else when
+    why = {"20200101": f"more than {MAX_DAYS} days", "behind": "before the pin"}
+    refused(tmp_path, day, why.get(when, "usage"))
+
+
+def test_bump_goes_back_from_a_pin_whose_snapshot_could_still_change(tmp_path):
+    tree(tmp_path, 1)
+    day = settled_day(24 * 3)
+    done = bump(tmp_path, day)
+    assert done.returncode == 0, done.stderr
+    pin = (tmp_path / "templates/base/snapshot.sh").read_text()
+    assert f"snapshot={day}T000000Z" in pin
 
 
 def test_the_release_records_the_pin_that_doctor_judges(tmp_path):

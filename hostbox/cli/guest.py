@@ -1,8 +1,9 @@
 import json
 import sys
+from argparse import Namespace
 from time import sleep
 
-from hostbox.cli.commands import given, piped_text, show
+from hostbox.cli.commands import given, piped_text, show, table
 from hostbox.cli.terminal import inert, write
 from hostbox.client.client import Client, HostboxError, made_here
 from hostbox.client.wake import woken
@@ -26,9 +27,15 @@ def waking(run):
     more. The CLI waits for the wake as long as hostbox start does."""
 
     def woke(client: Client, args) -> int | None:
-        return woken(client, args.machine, lambda _: run(client, args), None, fresh)
+        return woken(client, args.machine, lambda _, ref: run(client, on(args, ref)),
+                     None, fresh)  # fmt: skip
 
     return woke
+
+
+def on(args, machine: str):
+    """args naming the machine by the id a wake read it as."""
+    return Namespace(**vars(args) | {"machine": machine})
 
 
 def command(words: list[str]) -> dict:
@@ -53,13 +60,31 @@ def shown(args, result: dict) -> int:
     return result["exitCode"]
 
 
+def seen(name: str, text: str) -> bool:
+    """Whether guest text is the last a person sees before hostbox's next line."""
+    return bool(text) and (name == "stderr" or sys.stdout.isatty())
+
+
+def refusal(args, said: dict, last: str) -> None:
+    if said.get("exitCode") and said.get("egressRefused") and not args.json:
+        # Only here: it imports the proxy's module, which an exec needs no other time.
+        from hostbox.client.refusal import refused_line
+
+        line = refused_line(args.machine, said["egressRefused"], person=True)
+        gap = "\n" if last and not last.endswith("\n") else ""
+        print(gap + inert(line), file=sys.stderr)
+
+
 def streamed(client: Client, args, body: dict) -> int:
+    last = ""
     for name, data in client.exec_events(args.machine, body):
         if args.json:
             print(json.dumps({"event": name} | data), flush=True)
         elif name != "exit":
             write(args, sys.stdout if name == "stdout" else sys.stderr, data["data"])
+            last = data["data"] if seen(name, data["data"]) else last
         if name == "exit":
+            refusal(args, data, last)
             return data["exitCode"]
     said = "the stream ended before the command did; it may have run"
     raise HostboxError(made_here("host_unavailable", said, False))
@@ -68,10 +93,16 @@ def streamed(client: Client, args, body: dict) -> int:
 def exec_(client: Client, args) -> int:
     body = exec_body(args)
 
-    def once(_) -> int:
+    def once(_, ref: str) -> int:
         if args.stream:
-            return streamed(client, args, body)
-        return shown(args, client.exec(args.machine, body))
+            return streamed(client, on(args, ref), body)
+        result = client.exec(ref, body)
+        code = shown(args, result)
+        out, err = (result[name] for name in ("stdout", "stderr"))
+        shown_last = err or (out if seen("stdout", out) else "")
+        last = "\n" if result["truncated"] else shown_last
+        refusal(args, result, last)
+        return code
 
     try:
         return woken(client, args.machine, once, None, fresh)
@@ -136,6 +167,17 @@ def metrics(client: Client, args) -> None:
     answer = client.machine_metrics(args.machine, args.since)
     lines = map(sample_line, answer["samples"])
     show(args, answer, "\n".join(lines) or NO_SAMPLES)
+
+
+def egress(client: Client, args) -> None:
+    answer = client.machine_egress(args.machine)
+    rows = [
+        (r["at"], r["host"], str(r["port"]), r["result"], str(r["bytesOut"]),
+         str(r["bytesIn"])) for r in answer["connections"]
+    ]  # fmt: skip
+    head = ("AT", "HOST", "PORT", "RESULT", "OUT", "IN")
+    empty = answer["reason"] or f"no connections since {answer['since']}"
+    show(args, answer, table([head, *rows]) if rows else empty)
 
 
 def logs(client: Client, args) -> None:

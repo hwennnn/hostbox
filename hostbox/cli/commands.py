@@ -173,6 +173,7 @@ def last_error(m: dict) -> tuple[str | None, str | None]:
 def describe(m: dict) -> str:
     spec, (error, since) = m["spec"], last_error(m)
     labels = " ".join(f"{key}={value}" for key, value in m["metadata"].items())
+    egress = m.get("egress") or {}
     facts = {
         "name": m["name"], "id": m["id"], "state": m["state"],
         "operation": m["operationId"], "template": template(m),
@@ -182,6 +183,8 @@ def describe(m: dict) -> str:
         "idle": idle(m),
         "max run": f"{m['maxRunMinutes']} minutes",
         "after a reboot": REBOOT.get(m.get("startOnBoot")),
+        "egress": egress.get("mode") == "allowlist"
+                  and " ".join(("allowlist", *egress["hosts"])),
         "delete at": m["deleteAt"],
         "metadata": labels,
         "last error": error, "since then": since,
@@ -261,8 +264,33 @@ def fork(client: Client, args) -> None:
 
 
 def set_(client: Client, args) -> None:
-    machine = client.update(args.machine, settings(args))
+    body = settings(args)
+    if args.allow or args.disallow:
+        machine = hosts_set(client, args, body)
+    else:
+        machine = client.update(args.machine, body)
+    if "egress" in body and machine["operationId"]:
+        client.wait(client.request("GET", f"/v1/operations/{machine['operationId']}"))
+        machine = client.machine(machine["id"])
+    for host in set(args.disallow or ()) & set(machine["egress"]["hosts"]):
+        print(inert(f"{host} stays: the template's list names it"), file=sys.stderr)
     show(args, machine, describe(machine))
+
+
+def hosts_set(client: Client, args, body: dict, tries: int = 5) -> dict:
+    """The machine's hosts as read, with --allow added and --disallow taken out,
+    sent only while its revision is the one read, so no other write is lost."""
+    while True:
+        read = client.machine(args.machine)
+        gone, hosts = set(args.disallow or ()), read["egress"]["hosts"]
+        hosts = [h for h in (*hosts, *(args.allow or ())) if h not in gone]
+        body["egress"] = {"mode": "allowlist", "hosts": list(dict.fromkeys(hosts))}
+        try:
+            return client.update(read["id"], body, revision=read["revision"])
+        except HostboxError as error:
+            tries -= 1
+            if not (tries and error.message.startswith("If-Match")):
+                raise
 
 
 def reap(client: Client, args) -> None:

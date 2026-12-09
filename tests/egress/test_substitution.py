@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import ssl
 from contextlib import suppress
@@ -402,3 +403,16 @@ def test_a_new_machine_has_the_proxy_sign_though_another_holds_its_hosts_leaves(
         assert len(proxy.leaves) == 2
 
     run(pki, scenario, policy=(keep,))
+
+
+def test_a_substituted_connection_logs_what_the_guest_sent_and_no_secret(pki):
+    async def scenario(proxy, ask, heard):
+        _, answers = await ask(LISTED, get(KEY), CHUNKED)
+        [row], kept = proxy.log("m_a")["connections"], json.dumps(proxy.log("m_a"))
+        assert (row["host"], row["result"], len(answers)) == (LISTED, "substituted", 2)
+        assert row["bytesOut"] == len(get(KEY)) + len(CHUNKED)
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n"
+        assert row["bytesIn"] == sum(len(head % len(h)) + len(h) for h in heard)
+        assert REAL not in kept and KEY not in kept
+
+    run(pki, scenario)

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from hostbox.api import wire
-from hostbox.api.auth import CALLER, RULES, SESSION_KEY, WIDE, refuse_to_act
+from hostbox.api.auth import CALLER, RULES, SESSION_KEY, WIDE, linked, refuse_to_act
 from hostbox.api.errors import ApiError
 from hostbox.api.files import running, seated
 from hostbox.domain import types as t
@@ -80,22 +80,36 @@ def held(control) -> ApiError:
                     controller=control.controller, since=since)  # fmt: skip
 
 
-def unheld(state, machine: t.Machine):
+def hidden(state, machine: t.Machine, session: str):
+    """The control a watch link's session may not see past: another person's. The
+    agent is blind then too, so a link its agent opened shows it nothing more."""
+    control = state.controls.get(machine.id)
+    if linked(session) and control and control.instance_id == machine.instance_id:
+        if control.settle(state.controls.clock()).holder not in (None, session):
+            return control
+    return None
+
+
+def unheld(state, machine: t.Machine) -> tuple:
+    """The agent's admission: its control and the epoch it was admitted in, taken
+    before any wait, so a takeover during one refuses the call."""
     control = state.controls.of(machine.id, machine.instance_id)
     if control.controller != "agent":
         raise held(control)
-    return control
+    return control, control.epoch
 
 
-async def script(state, machine, *args: str, control=None) -> tuple[int | None, bytes]:
+async def script(state, machine, *args: str, admitted=None,
+                 stdin: bytes | None = None) -> tuple[int | None, bytes]:  # fmt: skip
     """The template's hostbox-desktop, run as desktop. No API caller can ask the
     runtime for that user, so these few commands are the only way to the screen."""
     argv = args if args[0] == "xdotool" else ("hostbox-desktop", *args)
     env = DISPLAY if args[0] == "xdotool" else {}
-    spec = ExecSpec([*argv], "/", env, None, "desktop", SECONDS)
+    spec = ExecSpec([*argv], "/", env, stdin, "desktop", SECONDS)
+    control, epoch = admitted or (None, None)
     if control:  # A takeover handed back early still ends input: none starts under it.
         await control.ended.wait()
-    out, epoch = bytearray(), control and control.epoch
+    out = bytearray()
     control and control.idle.clear()
     try:
         refuse_to_act(state.store)
@@ -156,12 +170,17 @@ async def desktop(request: Request, id: str) -> Response:
     if body.action in ("takeover", "handback") and person is None:
         said = f"{body.action} is a person's, from the dashboard's viewer, not a token"
         raise ApiError(Http.PERMISSION_DENIED, said)
+    if linked(person) and body.action not in ("status", "takeover", "handback"):
+        said = f"a watch link watches, takes control, and hands back; not {body.action}"
+        raise ApiError(Http.PERMISSION_DENIED, said)
     machine = with_desktop(state, id)
     if body.action not in ("status", "start", "stop"):
         async with seated(state, machine):
             if (size := await screen(state, machine)) is None:
                 raise ApiError(Http.DESKTOP_NOT_RUNNING, OFF)
             control = state.controls.of(machine.id, machine.instance_id)
+            if body.action == "takeover" and hidden(state, machine, person):
+                raise held(control)
             await changed(state, control, body, person, machine)
             return JSONResponse(shown(control, size, person))
     async with seated(state, machine), state.controls.lock(machine.id):
@@ -237,8 +256,8 @@ async def screenshot(request: Request, id: str) -> Response:
     state = request.app.state
     machine = with_desktop(state, id)
     async with seated(state, machine), state.controls.lock(machine.id):
-        control = unheld(state, machine)
-        code, png = await script(state, machine, "screenshot", control=control)
+        admitted = unheld(state, machine)
+        code, png = await script(state, machine, "screenshot", admitted=admitted)
         if code == 0 and png.startswith(PNG):
             return Response(png, media_type="image/png")
         if await screen(state, machine) is None:
@@ -253,7 +272,7 @@ async def desktop_action(request: Request, id: str) -> Response:
     argv = xdotool(Action.parse(await request.body()))
     machine = with_desktop(state, id)
     async with seated(state, machine), state.controls.lock(machine.id):
-        code, _ = await script(state, machine, *argv, control=unheld(state, machine))
+        code, _ = await script(state, machine, *argv, admitted=unheld(state, machine))
         if code != 0 and await screen(state, machine) is None:
             raise ApiError(Http.DESKTOP_NOT_RUNNING, OFF)
     if code != 0:

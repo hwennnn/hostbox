@@ -3,6 +3,8 @@ import json
 import threading
 from argparse import Namespace
 from functools import partial
+from time import monotonic, sleep
+from unittest.mock import ANY
 
 import pytest
 from test_exec_contract import Listening
@@ -14,7 +16,7 @@ from hostbox.api.host import Host
 from hostbox.cli import jobs as cli_jobs
 from hostbox.client import jobs, wake
 from hostbox.client.client import Client, HostboxError
-from hostbox.daemon import FAKE_TEMPLATE
+from hostbox.daemon import FAKE_DESKTOP, FAKE_TEMPLATE
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Budget
 from hostbox.mcp.tools import offered
@@ -22,6 +24,7 @@ from hostbox.runtime.fake import COUNTER, FakeRuntime
 from hostbox.store.store import Store
 
 NOTE = {"path": "/data/home/note"}
+ON_D = {"machine": "d"}
 WAKING = {
     "exec": {"cmd": "echo hi"},
     "start_job": {"cmd": "true"},
@@ -70,7 +73,7 @@ def full(tmp_path):
     store = Store(tmp_path / "db")
     runtime = FakeRuntime(
         Capabilities(True, True, False, False, 0), store.meta.install_id,
-        templates=(FAKE_TEMPLATE,),
+        templates=(FAKE_TEMPLATE, FAKE_DESKTOP),
     )  # fmt: skip
     budget = Budget(max_instances=1, mem_budget_mib=4096, vcpu_budget=4)
     host = Host(budget=budget, max_queue=0)
@@ -84,7 +87,7 @@ def full(tmp_path):
 
     runtime.ensure_instance = held
     agent = Local(server.url, offered())
-    agent.hold, agent.url = hold, server.url
+    agent.hold, agent.url, agent.runtime = hold, server.url, runtime
     yield agent
     hold.set()
     server.stop()
@@ -179,3 +182,158 @@ def test_a_full_pool_answers_quota_exceeded_with_next(full):
     assert (refusal["code"], refusal["retryable"]) == ("quota_exceeded", True)
     assert refusal["next"] == "Wait, then call exec again."
     assert full.tool("get_machine", machine="s")["state"] == "stopped"
+
+
+def test_a_tool_says_it_woke_the_machine_and_how_long_it_waited(agent):
+    agent.tool("create_machine", name="t", desiredState="stopped")
+    started = agent.tool("exec", machine="t", cmd="echo hi")
+    assert started["guestOutput"]["stdout"] == "hi\n"
+    woke = started["woke"]
+    assert (woke["type"], woke["operationId"][:3]) == ("start", "op_"), woke
+    assert isinstance(woke["waitedMs"], int) and 0 <= woke["waitedMs"] < 120_000
+    assert "woke" not in agent.tool("exec", machine="t", cmd="true")
+    agent.tool("suspend_machine", machine="t")
+    assert agent.tool("list_files", machine="t")["woke"]["type"] == "resume"
+
+
+def test_desktop_tools_resume_a_machine_with_its_screen(agent):
+    agent.tool("create_machine", name="d", templateId="desktop")
+    agent.tool("desktop_start", machine="d", width=1024, height=768)
+    agent.tool("suspend_machine", machine="d")
+    seen = agent.ask("tools/call", name="desktop_screenshot", arguments=ON_D)
+    image, said = seen["result"]["content"]
+    assert image["type"] == "image"
+    assert json.loads(said["text"])["woke"]["type"] == "resume"
+    agent.tool("suspend_machine", machine="d")
+    pressed = agent.tool("desktop_action", machine="d", type="key", keys=["a"])
+    assert pressed["ok"] is True and pressed["woke"]["type"] == "resume"
+
+
+def test_desktop_start_starts_a_stopped_machine_and_status_does_not(agent):
+    agent.tool("create_machine", name="d", templateId="desktop", desiredState="stopped")
+    assert agent.refusal("desktop_status", machine="d")["code"] == "machine_not_running"
+    on = agent.tool("desktop_start", machine="d")
+    assert on["running"] is True and on["woke"]["type"] == "start"
+    agent.tool("stop_machine", machine="d")
+    blind = agent.refusal("desktop_action", machine="d", type="key", keys=["a"])
+    assert blind["code"] == "desktop_not_running" and blind["woke"]["type"] == "start"
+    assert "desktop_start" in blind["next"]
+
+
+def until(seen, seconds=10):
+    ends = monotonic() + seconds
+    while not seen():
+        assert monotonic() < ends, "never seen"
+        sleep(0.01)
+
+
+def starts(full) -> list:
+    ops = Client(full.url, "hbo_t").operations()
+    return [op for op in ops if op["type"] in ("start", "resume")]
+
+
+def test_two_calls_at_once_wake_the_machine_once(full, monkeypatch):
+    full.tool("create_machine", name="t", desiredState="stopped")
+    full.hold.clear()
+    settle, settling, answers = Client.settle, [], []
+
+    def counted(self, answer, seconds=None):
+        settling.append(answer.get("id"))
+        return settle(self, answer, seconds)
+
+    def call():
+        caller = Local(full.url, offered())
+        answers.append(caller.tool("exec", machine="t", cmd="echo hi"))
+
+    monkeypatch.setattr(Client, "settle", counted)
+    calls = [threading.Thread(target=call) for _ in range(2)]
+    calls[0].start()
+    until(lambda: settling)
+    calls[1].start()
+    until(lambda: len(settling) == 2 or not calls[1].is_alive())
+    full.hold.set()
+    for each in calls:
+        each.join(10)
+    assert [said["guestOutput"]["stdout"] for said in answers] == ["hi\n"] * 2
+    woke = {said["woke"]["operationId"] for said in answers}
+    assert woke == {op["id"] for op in starts(full)} and len(woke) == 1
+
+
+def test_a_machine_being_deleted_is_not_woken(full, monkeypatch):
+    full.tool("create_machine", name="t", desiredState="stopped")
+    gone, removing = full.runtime.remove_disk, threading.Event()
+
+    async def held(machine_id):
+        await asyncio.to_thread(removing.wait)
+        await gone(machine_id)
+
+    full.runtime.remove_disk = held
+    boss = Client(full.url, "hbo_t")
+    boss.delete("t", confirm="t")
+    try:
+        assert boss.machine("t")["state"] == "deleting"
+        refused = full.refusal("exec", machine="t", cmd="true")
+        assert refused["code"] == "machine_not_running"
+        stale = boss.machine("t") | {"state": "stopped", "operationId": None}
+        monkeypatch.setattr(Client, "machine", lambda self, machine: stale)
+        assert full.refusal("exec", machine="t", cmd="true") == refused | {
+            "requestId": ANY}
+        assert starts(full) == []
+    finally:
+        removing.set()
+
+
+def test_a_machine_token_joins_a_wake_another_caller_began(full, monkeypatch):
+    made = full.tool("create_machine", name="t", desiredState="stopped")
+    boss = Client(full.url, "hbo_t")
+    body = {"name": "one", "scope": "machine", "machineId": made["id"]}
+    token = boss.request("POST", "/v1/admin/tokens", body=body)["token"]
+    full.hold.clear()
+    boss.act("t", "start")
+    read, answers = Client.machine, []
+
+    def reading(self, machine):
+        reads.append(machine)
+        return read(self, machine)
+
+    reads = []
+    monkeypatch.setattr(Client, "machine", reading)
+    caller = Local(full.url, offered(), token)
+    joined = threading.Thread(
+        target=lambda: answers.append(caller.ask(
+            "tools/call", name="exec", arguments={"machine": "t", "cmd": "echo hi"}
+        )["result"])
+    )  # fmt: skip
+    joined.start()
+    until(lambda: len(reads) > 1 or not joined.is_alive())
+    full.hold.set()
+    joined.join(10)
+    said = json.loads(answers[0]["content"][0]["text"])
+    assert not answers[0]["isError"], said
+    assert said["guestOutput"]["stdout"] == "hi\n"
+    assert said["woke"]["type"] == "start" and "operationId" not in said["woke"]
+    assert len(starts(full)) == 1
+
+
+def test_a_rename_during_the_call_does_not_move_the_wake(full, monkeypatch):
+    first = full.tool("create_machine", name="d", templateId="desktop",
+                      desiredState="stopped")  # fmt: skip
+    other = full.tool("create_machine", name="e", templateId="desktop",
+                      desiredState="stopped")  # fmt: skip
+    boss, read = Client(full.url, "hbo_t"), Client.machine
+
+    def renaming(self, machine):
+        found = read(self, machine)
+        if machine == "d":
+            monkeypatch.setattr(Client, "machine", read)
+            boss.update(first["id"], {"name": "old"})
+            boss.update(other["id"], {"name": "d"})
+        return found
+
+    monkeypatch.setattr(Client, "machine", renaming)
+    on = full.tool("desktop_start", machine="d")
+    assert on["running"] is True and on["woke"]["type"] == "start"
+    woke = boss.request("GET", f"/v1/operations/{on['woke']['operationId']}")
+    assert woke["machineId"] == first["id"]
+    assert boss.machine(first["id"])["state"] == "running"
+    assert boss.machine(other["id"])["state"] == "stopped"

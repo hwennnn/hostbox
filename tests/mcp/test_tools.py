@@ -22,7 +22,7 @@ SCOPED = {
     "get_machine", "update_machine", "start_machine", "stop_machine",
     "suspend_machine", "resume_machine", "exec", "list_files", "read_file",
     "write_file", "hold_lease", "release_lease", "get_operation",
-    "get_machine_metrics", "save_snapshot",
+    "get_machine_metrics", "get_machine_egress", "save_snapshot",
     "start_job", "list_jobs", "job_status", "job_logs", "wait_job", "kill_job",
 }  # fmt: skip
 QUEUED = {

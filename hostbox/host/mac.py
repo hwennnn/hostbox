@@ -35,6 +35,9 @@ IMAGE = {
     "arch": "aarch64",
     "digest": "sha256:1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55",
 }
+IMAGE_MIB = 591  # Ubuntu's listing of IMAGE's folder: how far a fetch of it has got.
+# Off a terminal Lima shows no progress: it writes a fetch to a file of its cache.
+CACHE = "Library/Caches/lima/download/by-url-sha256"
 FIRST, END = configured({}).first, configured({}).last + 1
 MOVE = f"""#!/bin/sh
 set -eu
@@ -59,7 +62,9 @@ REST = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any"}
 FORWARDS = [LOOPBACK | {"guestPort": PORT, "hostPort": PORT}, REST | {"ignore": True}]
 
 # Each step of the install on this Mac, and those of the installer inside, it heard.
-STEPS = Steps()
+QUIET_SECONDS = 10
+STEPS = Steps(still=QUIET_SECONDS)
+BEGUN = re.compile(r"hostbox: (.+) \.\.\.")
 TOOK = re.compile(r"hostbox: (.+) took (\d+) s")
 LIMA_SAID = re.compile(r'level=\w+ msg="((?:[^"\\]|\\.)*)"')
 
@@ -105,15 +110,44 @@ def passed(line: str) -> None:
     STEPS.heard()
     if took := TOOK.fullmatch(line):
         STEPS.inside(took[1], int(took[2]))
+    elif begun := BEGUN.fullmatch(line):
+        STEPS.begun(begun[1])
     lima = LIMA_SAID.search(line)
     print(f"hostbox:   {lima[1]}" if lima else line, file=sys.stderr, flush=True)
 
 
+def fetched(folder: Path, pattern: str, of_mib: int = 0) -> Callable[[], str]:
+    """How much of a file that a fetch writes there is written."""
+
+    def said() -> str:
+        try:
+            found = [p.stat() for p in folder.glob(pattern)]
+        except OSError:  # The fetch ended between the glob and the stat.
+            return ""
+        # A killed fetch leaves its file: the one written last is the one growing.
+        last = max((file.st_mtime_ns for file in found), default=None)
+        newest = [file.st_size for file in found if file.st_mtime_ns == last]
+        if len(newest) != 1:
+            return ""
+        mib = f"{newest[0] // 2**20} MiB" + (f" of {of_mib} MiB" if of_mib else "")
+        return f"{mib} fetched"
+
+    return said
+
+
+def image_fetched() -> Callable[[], str]:
+    import hashlib  # Every command on a Mac imports this module.
+
+    key = hashlib.sha256(IMAGE["location"].encode()).hexdigest()
+    return fetched(Path.home() / CACHE / key, "data.tmp.*", IMAGE_MIB)
+
+
 def step(
-    name: str, run: Run, argv: Sequence[str], left: str = LEFT, streamed=False
-) -> str:
+    name: str, run: Run, argv: Sequence[str], left: str = LEFT, streamed=False,
+    progress: Callable[[], str] = lambda: "",
+) -> str:  # fmt: skip
     try:
-        with STEPS(name):
+        with STEPS(name, progress):
             heard = streamed if callable(streamed) else passed
             return run(argv, heard=heard) if streamed else run(argv)
     except Failed as why:
@@ -127,7 +161,8 @@ def found(run: Run) -> dict | None:
 
 
 def created(run: Run, vm: Vm) -> None:
-    with STEPS(f"making the virtual machine {NAME}"), TemporaryDirectory() as folder:
+    making = STEPS(f"making the virtual machine {NAME}", image_fetched())
+    with making, TemporaryDirectory() as folder:
         path = Path(folder) / f"{NAME}.yaml"
         for nested in (True, False):
             path.write_text(template(vm, nested))
@@ -232,7 +267,7 @@ def bootstrap(
                     if line.startswith(("Self-test passed:", "Self-test skipped:")):
                         print(line)
     finally:
-        with suppress(Failed):
+        with suppress(Failed), STEPS("removing the copies of the release"):
             run((*SHELL, "sudo", "rm", "-rf", work, f"{GUEST}{tarball.name}"))
 
 
@@ -245,7 +280,11 @@ def limactl(run: Run) -> str:
     with suppress(Failed), STEPS("finding limactl"):
         if lima_1(said := run(("limactl", "--version"))):
             return said
-    step(f"fetching Lima {opt.VERSION}", lambda _: opt.fetch(run), (), NOTHING)
+    got = fetched(opt.folder(), f".lima.*/{opt.ARCHIVE}")
+    step(
+        f"fetching Lima {opt.VERSION}", lambda _: opt.fetch(run), (), NOTHING,
+        progress=got,
+    )  # fmt: skip
     said = step("running the Lima it fetched", run, ("limactl", "--version"), NOTHING)
     if not lima_1(said):
         raise Refused(f"hostbox needs Lima 1.0 or newer, and found {said.strip()}")
@@ -272,11 +311,12 @@ def make(
     if there is None:
         raise Failed(f"Lima made no virtual machine {NAME}. {NOTHING}")
     if ours(there)["status"] != "Running":
-        step(starting, run, (*START, NAME), streamed=True)
+        step(starting, run, (*START, NAME), streamed=True, progress=image_fetched())
     keep = (*SHELL, "sudo", "sh", "-c", KEEP_KEYS)
     step("keeping the SSH host key across boots", run, keep)
     bootstrap(run, tarball, digest, flags, ask)
-    ready()
+    with STEPS("waiting for hostboxd"):
+        ready()
     status = json.loads(step("reading the install", run, (*SHELL, *STATUS, "--json")))
     lines = step("reading the pool", run, (*SHELL, *STATUS)).splitlines()
     status["pool"] = next((x for x in lines if x.startswith("Pool: ")), "")

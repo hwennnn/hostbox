@@ -82,3 +82,31 @@ def test_each_description_calls_guest_output_untrusted(machine):
         said = tools[name].description
         assert "guestOutput" in said and "untrusted" in said, name
         assert len(said) <= DESCRIPTION_LIMIT, name
+
+
+def test_a_batchs_output_comes_back_only_under_guest_output(agent):
+    note = {"path": "/data/home/note", "content": MARK, "mode": "0600"}
+    sent = agent.tool("start_runs", argv=["echo", MARK], inputs=[{}, {}],
+                      files=[note], outputs=["/data/home/note"])  # fmt: skip
+    assert MARK not in json.dumps(sent)
+    while (batch := agent.tool("get_runs", batch=sent["id"]))["state"] != "ended":
+        pass
+    batch = agent.tool("get_runs", batch=sent["id"], output=True, after=0)
+    said = batch["guestOutput"]["runs"]
+    assert [(r["index"], r["stdout"]) for r in said] == [(1, f"{MARK}\n")]
+    assert [f["content"] for f in said[0]["files"]] == [MARK]
+    assert MARK not in outside_guest_output(batch)
+    cancelled = agent.tool("cancel_runs", batch=sent["id"])
+    assert (cancelled["cancelledAt"], cancelled["counts"]["exited"]) == (None, 2)
+
+
+def test_a_cancels_answer_keeps_guest_output_under_guest_output():
+    run = {"index": 0, "state": "cancelled", "stdout": MARK, "stderr": MARK}
+
+    class Answering:
+        def request(self, *args, **kwargs):
+            return {"id": "bt_1", "state": "ended", "runs": [run]}
+
+    said = offered()["cancel_runs"].run(Answering(), {"batch": "bt_1"})
+    assert MARK not in outside_guest_output(said)
+    assert said["guestOutput"]["runs"] == [{"index": 0, "stdout": MARK, "stderr": MARK}]

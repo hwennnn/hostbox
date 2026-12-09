@@ -41,7 +41,7 @@ def test_the_missing_packages_are_named_before_the_package_lists(tmp_path, capsy
         return machine(argv)
 
     box = Box(ready=lambda: None, root=tmp_path, run=run)
-    packages(box, replace(FACTS, docker_version=""), DOCKER)
+    packages(box, replace(FACTS, docker_version="", docker_engine=False), DOCKER)
     said = capsys.readouterr().err.splitlines()
     assert said[0] == "hostbox: not installed: docker.io, nftables"
     assert said[1:3] == [
@@ -50,7 +50,8 @@ def test_the_missing_packages_are_named_before_the_package_lists(tmp_path, capsy
     ]
     installs = [call for call in machine.calls if call[0] == "apt-get"]
     assert installs == [
-        ("apt-get", "update"), ("apt-get", "install", "-y", "docker.io", "nftables"),
+        ("apt-get", "update"),
+        ("apt-get", "install", "-y", "--no-remove", "docker.io", "nftables"),
     ]  # fmt: skip
     assert box.steps.took.keys() >= {"fetching the package lists", "starting Docker"}
 

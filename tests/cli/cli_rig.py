@@ -25,6 +25,14 @@ ahead = lambda: datetime.now(UTC) + timedelta(minutes=2)
 daemon.create_app = partial(daemon.create_app, now=ahead)
 raise SystemExit(main({argv!r}))
 """
+UNSLEEPING = """
+import sys, time
+def slept(seconds):
+    raise SystemExit(f"hostbox slept {seconds} s, as a retry does")
+time.sleep = slept
+from hostbox.cli.main import main
+raise SystemExit(main(sys.argv[1:]))
+"""
 CLOSED = "http://127.0.0.1:9"
 FIRST_RUN = (
     ("ls",), ("token", "create", "laptop"), ("token", "ls"),
@@ -94,6 +102,14 @@ class Rig:
         os.close(screen)
         os.close(side)
         return seen.decode()
+
+
+def unsleeping(env, *argv):
+    """A command that answers at once: any sleep, which a retry takes, ends it."""
+    return subprocess.run(
+        [sys.executable, "-c", UNSLEEPING, *argv], env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
 
 
 class LateReaper(Rig):

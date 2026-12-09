@@ -2,12 +2,14 @@
 the builds since the upgrade made, which a purge by the older release may not read."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 from install_fakes import FACTS, release_at, vm_release_at
-from test_purge_own import Engine, holding, purge
+from test_purge_own import DEBIAN, EGRESS, Engine, build_proxy_pulling, holding, purge
 
+from hostbox.egress import docker as egress
 from hostbox.host import boot, builds
 from hostbox.host import install as host
 from hostbox.host.box import Box, Failed
@@ -139,12 +141,13 @@ def test_a_purge_that_leaves_no_labelled_image_says_nothing_of_them(
 
 
 def test_a_rollback_removes_the_step_images_and_names_the_versions_built_since(
-    machine, release, tmp_path, capsys
+    machine, release, tmp_path, capsys, monkeypatch
 ):
     engine, box = engine_box(machine, [NEW, STEP1, STEP2])
     host.install(box, release, FACTS)
     engine.archive = "bbbbbbbbbbbb"
     host.upgrade(box, release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb"), FACTS)
+    monkeypatch.setattr(builds, "running", lambda: "0.2.0")
     data = machine.root / "var/lib/hostbox"
     for image in (STEP1, STEP2, NEW):
         builds.made(data, image)
@@ -161,6 +164,160 @@ def test_a_rollback_removes_the_step_images_and_names_the_versions_built_since(
     assert "a purge by 0.1.0 may leave it" in out
     assert f"once nothing uses it: docker rmi {' '.join(built)}" in out
     assert json.loads((data / "images.json").read_text())["images"] == [NEW]
+
+
+EGRESS_B, PROXY_B = "hostbox-egress:bbbbbbbbbbbb", "sha256:" + "b" * 64
+LATE, NEWER = "sha256:" + "a" * 64, ("0.2.0", "bbbbbbbbbbbb")
+
+
+def build(engine, data, tag=EGRESS_B, chain=(PROXY_B,), rooted=True):
+    builds.proxy_image(data, tag, sorted(engine.ids))
+    engine.ids |= set(chain)
+    engine.tags[tag] = chain[0]
+    builds.proxy_image(data, tag, None, list(chain), rooted)
+
+
+def roll_back_past_a_proxy_build(machine, release, tmp_path, monkeypatch, using=(),
+                                 spoil=None, base=DEBIAN, late=False):  # fmt: skip
+    """The older release builds its proxy, pulling the base, and one more if `late`,
+    as the upgrade stops it; the newer one on that base; then a rollback."""
+    engine, box = build_proxy_pulling(machine, release, {}, using)
+    engine.archive, data = "bbbbbbbbbbbb", machine.root / "var/lib/hostbox"
+    stop = host.stop_hostboxd
+    if late:  # as the code of the older release, which runs it again on the image
+        monkeypatch.setattr(host, "stop_hostboxd", lambda box: (
+            build(engine, data, EGRESS, [LATE]), engine.used.add(LATE), stop(box)))
+    monkeypatch.setattr(builds, "running", lambda: "0.1.0")
+    host.upgrade(box, release_at(tmp_path / "newer", *NEWER), FACTS)
+    monkeypatch.setattr(builds, "running", lambda: "0.2.0")
+    engine.tags[f"debian@{base}"] = base
+    build(engine, data, EGRESS_B, [PROXY_B, STEP1, base])
+    spoil(data) if spoil else None
+    engine.calls.clear()
+    assert host.rollback(box) == "0.1.0"
+    return engine
+
+
+@pytest.mark.parametrize("using, late", [({}, False), ({}, True),
+                                         ({"egress": "pppppppppppp", "e": DEBIAN}, 0)])
+def test_a_rollback_names_only_what_the_newer_release_built(
+    machine, release, tmp_path, capsys, monkeypatch, using, late
+):
+    roll_back_past_a_proxy_build(machine, release, tmp_path, monkeypatch, using,
+                                 late=late)  # fmt: skip
+    out = capsys.readouterr().out
+    assert f"Built by 0.2.0, and kept: image {PROXY_B[7:19]}" in out
+    assert f"once nothing uses it: docker rmi {EGRESS_B}\n" in out
+    assert out.count("Built by") == 1 and "Pulled" not in out
+    for older in ("ppppp", EGRESS, DEBIAN[7:19], "debian:", LATE[7:19]):
+        assert older not in out
+
+
+@pytest.mark.parametrize("fail", [None, *range(25)])
+def test_a_rollback_names_a_pulled_base_and_no_removal_unless_the_engine_answers(
+    machine, release, tmp_path, capsys, monkeypatch, fail
+):
+    calls, report = [], builds.kept_since
+
+    def run(docker, *argv):  # the Nth call the report makes to the engine fails
+        if len(calls) == fail:
+            raise Failed(f"docker {argv[0]} failed: error during connect")
+        return calls.append(argv) or docker(*argv)
+    monkeypatch.setattr(builds, "kept_since", lambda data, docker, *rest: report(
+        data, lambda *argv: run(docker, *argv), *rest))
+    roll_back_past_a_proxy_build(machine, release, tmp_path, monkeypatch,
+                                 {"web": SHOP}, base=SHOP)  # fmt: skip
+    out, ok = capsys.readouterr().out, fail is None
+    assert (f"Pulled by a build of 0.2.0, and kept: image {SHOP[7:19]}" in out) == ok
+    assert (f"docker rmi {SHOP}\n" in out) == ok != ("cannot tell" in out)
+    assert out.count("docker rmi") == 2 * ok and len(calls) == (25 if ok else fail)
+
+
+def unread(name):
+    return lambda data: (data / name).write_text("{\"cut")
+
+
+def spoilt(name, *path):  # a record JSON still reads, with a value of another type
+    def spoil(data):
+        record = json.loads((data / name).read_text())
+        (record[path[0]] if len(path) > 2 else record)[path[-2]] = path[-1]
+        (data / name).write_text(json.dumps(record))
+    return spoil
+
+
+def failing(name):  # a read the kernel refuses
+    return lambda data: (data / name).unlink() or (data / name).mkdir()
+
+
+@pytest.mark.parametrize("spoil", [
+    unread("images.json"), unread("built.json"), spoilt("images.json", "upgrade", 0),
+    failing("built.json"),
+    failing("images.json"), spoilt("images.json", "by", "0.2.0", "sha256:" + "p" * 64),
+    spoilt("images.json", "by", "0.2.0", [7]), spoilt("images.json", "by", ["0.2.0"]),
+    spoilt("images.json", "upgrade", "from", 1), spoilt("images.json", "made", 7),
+    spoilt("images.json", "pulled", {"a": "b"}), spoilt("built.json", EGRESS, "x"),
+])  # fmt: skip
+def test_a_rollback_that_cannot_read_what_was_built_since_names_none(
+    machine, release, tmp_path, capsys, monkeypatch, spoil
+):
+    engine = roll_back_past_a_proxy_build(machine, release, tmp_path, monkeypatch,
+                                          spoil=spoil)  # fmt: skip
+    out = capsys.readouterr().out
+    assert out.count("hostbox cannot tell which images 0.2.0 built") == 1
+    assert "Built by" not in out and "docker rmi" not in out
+    assert not [argv for argv in engine.calls if argv[1:3] == ("rmi", "--no-prune")]
+    said = [" ".join(argv) for argv in engine.calls if argv[0] == "systemctl"]
+    assert said[1] == "systemctl stop hostboxd" and engine.running  # started again
+
+
+@pytest.mark.parametrize("spoil", [unread("images.json"), failing("images.json")])
+def test_an_upgrade_that_cannot_read_its_record_leaves_it_and_no_mark(tmp_path, spoil):
+    (tmp_path / "images.json").write_text("{}")
+    (tmp_path / "built.json").write_text('{"hostbox-egress:o": 1}')  # nor reads this
+    spoil(tmp_path)
+    builds.upgrading(tmp_path, "0.1.0", "0.2.0")
+    assert isinstance(builds.since(tmp_path, "0.1.0", "0.2.0"), str)  # cannot tell
+    assert (r := tmp_path / "images.json").is_dir() or r.read_text() == '{"cut'
+
+
+def test_a_second_upgrade_to_a_release_still_names_what_it_built_the_first_time(
+    machine, release, tmp_path, capsys, monkeypatch
+):
+    engine, box = build_proxy_pulling(machine, release, {})
+    engine.archive, newer = "bbbbbbbbbbbb", release_at(tmp_path / "newer", *NEWER)
+    (manifest := tmp_path / "0.2.0/release/manifest.json").parent.mkdir(parents=True)
+    manifest.write_text('{"version": "0.2.0"}')  # beside the interpreter that runs
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "0.2.0"))
+    host.upgrade(box, newer, FACTS)
+    build(engine, machine.root / "var/lib/hostbox")
+    for _ in range(2):
+        capsys.readouterr()
+        assert host.rollback(box) == "0.1.0"
+        out = capsys.readouterr().out
+        assert f"Built by 0.2.0, and kept: image {PROXY_B[7:19]}" in out
+        assert out.count("Built by") == 1 and EGRESS not in out
+        host.upgrade(box, newer, FACTS)
+
+
+@pytest.mark.parametrize("held", ["its proxy tag", "a container", "its template"])
+def test_a_rollback_names_no_image_the_release_it_returns_to_runs_from(
+    machine, release, tmp_path, capsys, monkeypatch, held
+):
+    proxy, step = "sha256:" + "c" * 64, "sha256:" + "5" * 64
+    using = {"hostbox-egress-1": proxy} if held == "a container" else {}
+    engine, box = build_proxy_pulling(machine, release, {}, using)
+    engine.archive, engine.parents = "bbbbbbbbbbbb", {proxy: step}
+    host.upgrade(box, release_at(tmp_path / "b", *NEWER), FACTS)
+    monkeypatch.setattr(builds, "running", lambda: "0.2.0")
+    data, opt = machine.root / "var/lib/hostbox", machine.root / "opt/hostbox/0.1.0"
+    same = egress.tag(next(opt.glob("lib/python*/site-packages/hostbox/egress")))
+    build(engine, data, same if "proxy" in held else EGRESS_B, [proxy, step],
+          rooted=False)  # one tag, as both releases' proxy sources match
+    builds.made(data, "aaaaaaaaaaaa")  # as a build of 0.2.0 first records 0.1.0's base
+    assert host.rollback(box) == "0.1.0"
+    out = capsys.readouterr().out
+    assert "image aaaaa." not in out and "cannot tell" not in out
+    assert out.count("docker rmi") == 2 * (held == "its template")
 
 
 def test_a_built_templates_latest_stays_on_its_build_through_a_rollback_and_back(
@@ -298,13 +455,14 @@ def test_what_stays_is_named_without_an_owners_tag_or_the_engines_control_bytes(
     def docker(*argv):
         return json.dumps(tags[argv[-1]]) if "--format" in argv else argv[-1]
 
-    rows = builds.staying(docker, {shop: "", image: ""})
+    rows = builds.staying(docker, {shop: "", image: ""}, machine.root)
     assert rows[-1].endswith("docker rmi --no-prune hostbox-template-dev:666666666666")
     assert any("shop:2" in row and "not hostbox's" in row for row in rows)
     _, box = holding(machine, {})
     host.say_kept(box, Path("dev/abc"), "no\x1b[2J\r\nway " + "x" * 5000, [])
     out = capsys.readouterr().out
     assert "\x1b" not in out and out.count("\n") == 1 and len(out) < 700
+    assert "could not read its tags" in out and "docker rmi" not in out  # unread
 
 
 def test_a_purge_on_firecracker_names_no_image_it_has_no_record_of(

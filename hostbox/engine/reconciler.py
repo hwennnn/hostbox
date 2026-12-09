@@ -356,11 +356,19 @@ class Reconciler:
     async def _renew_leases(self) -> None:
         """A guest that stopped being ready since the listing is stopping, suspending,
         or gone, and its failed renewal says nothing. One still ready warns once for
-        each cause, until a renewal succeeds."""
-        ready = await self._ready()
-        said = await asyncio.gather(*map(self._renew, ready))
+        each cause, until a renewal succeeds. A running machine's guest listed
+        `starting`, as a Docker guest whose proxy image did not build, is renewed too,
+        and says nothing, so it runs on until it is ready again."""
+        guests = await self._runtime.list_instances()
+        ready = [i.instance_id for i in guests if i.phase == "ready"]
+        running = {m.instance_id for m in self._read().machines.values()
+                   if m.state is S.RUNNING}  # fmt: skip
+        kept = [i.instance_id for i in guests
+                if i.phase == "starting" and i.instance_id in running]  # fmt: skip
+        said = await asyncio.gather(*map(self._renew, ready + kept))
         if ready:
             await self._runtime.set_clocks()
+        said = said[: len(ready)]  # a kept guest's failure says nothing
         failed = {id: why for id, why in zip(ready, said, strict=True) if why}
         if failed:
             still = set(await self._ready())

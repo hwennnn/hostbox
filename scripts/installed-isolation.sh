@@ -6,16 +6,17 @@
 #     and installs it.
 #   suite [ARGS]: runs every row of the runtime against the installed hostboxd, and each
 #     control on a hostboxd of its own, then checks that the engine kept no image or
-#     holder the suite made. ARGS go to pytest, as -k disk_fill does. Its last line
+#     holder the suite made, and that /run/netns is mounted as it was. ARGS go to pytest, as -k disk_fill does. Its last line
 #     from pytest counts the rows held, failed, unproven, and skipped, and the controls
 #     harmed, failed, unshown, and skipped. HOSTBOX_ISOLATION_STRICT=1 fails the step on
 #     an unproven row or an unshown control, as for a release's evidence.
 #   doctor: hostbox doctor --isolation, as the owner runs it, against the install. A
 #     verdict of unproven passes the step, unless HOSTBOX_ISOLATION_STRICT=1.
 #   booted: hostboxd is running, and the pool is mounted as the installer mounts it.
-#   restart: an allowlist machine keeps its egress across a restart of hostboxd, the
-#     host sees the proxy namespace on Firecracker, and on Docker the guest, asked
-#     from outside hostbox throughout, never misses an answer. The machine is deleted
+#   restart: an allowlist machine keeps its egress across a restart of hostboxd, each
+#     ask a HEAD request that pypi.org answers with 200 through the proxy, the host
+#     sees the proxy namespace on Firecracker, and on Docker the guest, asked from
+#     outside hostbox throughout, never misses an answer. The machine is deleted
 #     within a minute, and on a failure too.
 #   proxy-restart [BOUND]: on Docker, the engine restarts the proxy three times under an
 #     allowlist machine, which asks an allowed and a refused host from outside hostbox
@@ -59,7 +60,7 @@ suite)
     crowd=$(nproc)
     [ "$slots" -ge $((crowd + 3)) ] || fail "the pool holds $slots machines, and row 7 needs \
 $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumber the CPUs"
-    pool=
+    pool= netns=$(findmnt -n /run/netns) || true
     if [ "$runtime" = docker ]; then
         # The controls' own hostboxd limits disks on a pool of its own, and never on the
         # installed one, whose project ids it would share.
@@ -92,6 +93,8 @@ $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumbe
         left=$(sudo find /var/lib/hostbox/templates -name 'isolation-*')
     fi
     [ -z "$left" ] || fail "the suite left on the host: $left"
+    [ "$(findmnt -n /run/netns)" = "$netns" ] ||
+        fail "the suite left /run/netns as $(findmnt -n /run/netns || echo unmounted), not ${netns:-unmounted}"
     exit "${status:-0}"
     ;;
 doctor)
@@ -119,7 +122,8 @@ booted)
     ;;
 restart)
     name=restart-$$
-    reach='curl -sS --max-time 10 -o /dev/null -w %{http_code} https://pypi.org/simple/'
+    # A HEAD, so the reach ends at the host's answer and not 49 MB of body later.
+    reach='curl -sS -I --max-time 10 -o /dev/null -w %{http_code} https://pypi.org/simple/'
     made=$name probes=$(mktemp -d)
     left() {
         [ ! -e "$probes/pid" ] || kill "$(cat "$probes/pid")" 2>/dev/null || true

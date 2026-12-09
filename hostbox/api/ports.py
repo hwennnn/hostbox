@@ -9,9 +9,10 @@ from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from hostbox.api import wire
-from hostbox.api.auth import CALLER, SESSION_KEY, check_host, refuse_a_browser
-from hostbox.api.desktop import screen, with_desktop
+from hostbox.api import auth, wire
+from hostbox.api.auth import CALLER, SESSION_KEY, check_host, linked, refuse_a_browser
+from hostbox.api.desktop import held as taken
+from hostbox.api.desktop import hidden, screen, with_desktop
 from hostbox.api.errors import ApiError
 from hostbox.api.files import running, touch
 from hostbox.api.lookup import ulid
@@ -40,12 +41,17 @@ async def ask_access(request: Request, id: str) -> JSONResponse:
     if (extra := "port" if vnc else "viewOnly") in body.model_fields_set:
         said = f"unknown field {extra!r} for purpose {body.purpose}"
         raise ApiError(Http.UNKNOWN_FIELD, said)
+    session = request.scope.get(SESSION_KEY, "owner")
+    if linked(session) and not vnc:
+        said = "a watch link opens a screen, not a port"
+        raise ApiError(Http.PERMISSION_DENIED, said)
     machine = with_desktop(state, id) if vnc else running(state, id)
+    if vnc and (other := hidden(state, machine, session)):
+        raise taken(other)
     now, tickets = datetime.now(UTC), state.tickets
     for gone in [k for k, (_, _, ends, *_) in tickets.items() if ends <= now]:
         del tickets[gone]
     ticket, ends = secrets.token_urlsafe(32), now + timedelta(seconds=60)
-    session = request.scope.get(SESSION_KEY, "owner")
     held = machine.id, body.port or "vnc", ends, body.viewOnly is not False, session
     tickets[ticket] = held
     url = f"/v1/machines/{machine.id}/{'vnc' if vnc else f'ports/{body.port}'}"
@@ -67,6 +73,8 @@ async def opened(websocket: WebSocket, id: str, target, protocol: str):
     live = held and held[2] > datetime.now(UTC)
     if not live or held[:2] != (machine and machine.id, target):
         raise ApiError(Http.INVALID_TICKET, UNUSABLE)
+    if linked(held[-1]) and not auth.link_live(state, held[-1], datetime.now(UTC)):
+        raise ApiError(Http.INVALID_KEY, "this watch link has ended; ask for a new one")
     if machine.state is not t.MachineState.RUNNING:
         raise ApiError(Http.MACHINE_NOT_RUNNING, f"machine is {machine.state}")
     if target == "vnc" and await screen(state, machine) is None:
@@ -99,7 +107,7 @@ def screened(state, machine: t.Machine, held: tuple):
 
 
 async def vnc_stream(websocket: WebSocket, id: str) -> None:
-    CALLER.set(None)  # Only the owner gets a ticket.
+    CALLER.set(None)  # Only the owner and a watch link get a ticket.
     await relay(websocket, id, "vnc", VIEWER)
 
 
@@ -132,10 +140,13 @@ async def relay(websocket: WebSocket, id: str, target, protocol: str) -> None:
 
     async def outward() -> None:
         while data := await reader.read(2**16):
+            if target == "vnc" and hidden(state, machine, held[-1]):
+                break
             await websocket.send_bytes(data)
 
     await websocket.accept(protocol)
     more = (watched(),) if target == "vnc" else ()
+    more += (auth.link_ended(state, held[-1]),) if linked(held[-1]) else ()
     pumps = [asyncio.create_task(p) for p in (inward(), outward(), *more)]
     seen = target == "vnc" and state.controls.of(machine.id, machine.instance_id)
     seen and seen.opened(held[-1])

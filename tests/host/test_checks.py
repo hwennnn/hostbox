@@ -6,6 +6,7 @@ import pytest
 
 from hostbox.cli.doctor import text
 from hostbox.cli.host import noted
+from hostbox.domain.capabilities import DOCKER
 from hostbox.host.checks import Verdict, report
 from hostbox.host.plan import VmCheck
 from hostbox.host.probe import HOSTBOXD, HostFacts, probe
@@ -46,7 +47,7 @@ def test_a_ready_host_has_nothing_to_say():
     found = report(READY)
     assert {f.verdict for f in found.findings} == {Verdict.OK}
     assert found.ready
-    assert found.pool.max_instances == 23
+    assert found.pool.max_instances == 22
 
 
 @pytest.mark.parametrize(
@@ -60,7 +61,7 @@ def test_a_ready_host_has_nothing_to_say():
             "cpuset, io, pids",
         ),
         ("Architecture", {"arch": "riscv64"}, "riscv64"),
-        ("Distribution", {"distribution": "rocky 9"}, "--force"),
+        ("Distribution", {"distribution": "rocky 8.10"}, "--force"),
         ("Memory", {"mem_available_mib": 3500}, "3500"),
         ("Memory", {"mem_total_mib": None, "mem_available_mib": None}, "meminfo"),
         ("Disk", {"disk_free_gib": 9}, "9 GiB"),
@@ -80,7 +81,7 @@ def test_a_stop_row_stops_the_host(check, change, words):
         ("KVM", {"kvm_failed": VmCheck.DEVICE}, Verdict.WARN, "/dev/kvm does not open"),
         ("Docker", {"docker_version": ""}, Verdict.WARN, "installs"),
         ("Docker", {"docker_version": "28.0.4"}, Verdict.WARN, "648 ms against 124 ms"),
-        ("Docker", {"docker_version": "dev"}, Verdict.WARN, "below 29"),
+        ("Docker", {"docker_version": "dev"}, Verdict.WARN, "'dev', not a version"),
         ("Tailscale", {"tailscale_running": False}, Verdict.NOTE, "SSH"),
         ("Existing install", {"install_id": "0b9c"}, Verdict.NOTE, "0b9c"),
         ("Metadata service", {"metadata_reachable": True}, Verdict.NOTE, "attack 9"),
@@ -112,6 +113,7 @@ def test_every_supported_system_passes():
         ("Debian 12", "debian 12"),
         ("13", "debian 13"),
         ("Amazon Linux 2023", "amzn 2023"),
+        ("Rocky Linux 9", "rocky 9.9"),
     ):
         assert name in table
         found = row(replace(READY, distribution=release), "Distribution")
@@ -207,7 +209,7 @@ def test_the_disk_check_stops_where_the_self_test_would_fail():
     assert row(replace(READY, disk_free_gib=17), "Disk").verdict is Verdict.STOP
     enough = report(replace(READY, disk_free_gib=18))
     assert enough.ready and enough.pool.disk_budget_gib == 5
-    assert enough.pool.max_instances == 23
+    assert enough.pool.max_instances == 22
 
 
 def test_the_pool_shows_on_a_host_that_only_lacks_root():
@@ -437,3 +439,12 @@ def test_the_uid_claims_row_says_whether_hostboxd_can_claim(change, verdict, wor
     facts = replace(READY, **{"claims": ROOTS, "passwd": PASSWD} | change)
     found = row(facts, "Uid claims")
     assert (found.verdict, words in found.said) == (verdict, True), found.said
+
+
+def test_a_docker_slot_reserves_what_an_idle_machine_was_measured_to_cost():
+    """docs/perf/docker-density: beyond its own cgroup, an idle machine costs the host
+    its shim, the engine's record of it, and kernel memory, at most 6.9 MiB."""
+    assert DOCKER.overhead_mib == 7
+    held = report(replace(READY, mem_choice=8 * (512 + 7) - 1)).pool
+    assert held.max_instances == 7
+    assert report(replace(READY, mem_choice=8 * (512 + 7))).pool.max_instances == 8

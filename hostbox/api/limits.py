@@ -27,6 +27,7 @@ STREAM = ("GET", "/v1/events/stream")
 PAIR = "/v1/pair"
 SESSION = "/v1/session"
 EXEC = re.compile(r"/v1/machines/[^/]+/exec")
+RUN_ENDS = re.compile(r"/v1/runs/[^/]+/events")
 RELEASE = "hostbox.release"
 WITHIN = "x-hostbox-within"
 ENDED = "hostbox.ended"
@@ -101,7 +102,9 @@ class Limits:
         request and one call in flight, and the requests its tool makes are none.
         A dashboard session spends no rate, and holds only its event streams."""
         token = CALLER.get()
-        stream = (request.method, request.url.path) == STREAM
+        stream = (request.method, request.url.path) == STREAM or bool(
+            request.method == "GET" and RUN_ENDS.fullmatch(request.url.path)
+        )
         if token is None:
             if stream and (session := request.scope.get(SESSION_KEY)):
                 self.keep(request, f"session {session}", stream)

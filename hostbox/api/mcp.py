@@ -39,6 +39,8 @@ async def serve(request: Request) -> Response:
     value = request.headers["authorization"].removeprefix("Bearer ")
     url = "http://{}:{}".format(*request.scope["server"])
     within = {WITHIN: request.scope.get(WITHIN, "")}
+    if host := request.headers.get("host"):  # The address a watch link names.
+        within["Host"] = host
     leaves, scope = Leaves(), (token.scope.value, token.machine_id)
     mirrored = {k: request.headers[k] for k in MIRRORED if k in request.headers}
     work = asyncio.ensure_future(run_in_threadpool(

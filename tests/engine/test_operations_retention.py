@@ -1,7 +1,6 @@
 """Retention of `operations`, as ops.md#retention-of-operations states it."""
 
 import asyncio
-import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -108,9 +107,9 @@ def test_an_operation_still_active_stays_however_old(store, monkeypatch):
     assert [r[0] for r in rows(store, "SELECT id FROM operations")] == ["op_2", "op_3"]
 
 
-def test_one_batch_stays_short_however_long_one_machine_has_run(store):
-    """50,000 settings changes since one start: each row's keep check must not
-    walk the machine's history back to that start."""
+def steps_of_one_batch(path, changes: int) -> int:
+    """Hundreds of SQLite VM steps one trim batch takes, over a machine whose last
+    start is followed by `changes` settings changes, all a month old."""
     now = datetime.fromisoformat("2026-03-01T00:00:00+00:00")
     old = now - timedelta(days=30)
 
@@ -118,17 +117,32 @@ def test_one_batch_stays_short_however_long_one_machine_has_run(store):
         at = kept._encode(old + timedelta(seconds=n))
         return (f"op_{n:06}", kind, at, at, at)
 
-    history = [op(0, "create")] + [op(n, "update_egress") for n in range(1, 50_000)]
-    with store.transaction() as tx:
-        tx._conn.executemany(
-            """INSERT INTO operations (id, machine_id, type, state, trigger,
-               priority, enqueued_at, created_at, updated_at)
-               VALUES (?, 'm_1', ?, 'succeeded', 'api', 'interactive', ?, ?, ?)""",
-            history,
-        )
-    with store.transaction() as tx:
-        went = time.perf_counter()
-        gone, after = tx.trim_operations(now, 0)
-        took = time.perf_counter() - went
+    history = [op(0, "create")] + [op(n, "update_egress") for n in range(1, changes)]
+    store, counted = Store(path), []
+    try:
+        with store.transaction() as tx:
+            tx._conn.executemany(
+                """INSERT INTO operations (id, machine_id, type, state, trigger,
+                   priority, enqueued_at, created_at, updated_at)
+                   VALUES (?, 'm_1', ?, 'succeeded', 'api', 'interactive', ?, ?, ?)""",
+                history,
+            )
+        with store.transaction() as tx:
+            tx._conn.set_progress_handler(lambda: counted.append(1), 100)
+            try:
+                gone, after = tx.trim_operations(now, 0)
+            finally:
+                tx._conn.set_progress_handler(None, 0)
+    finally:
+        store.close()
     assert (gone, after) == (kept.OPERATIONS_BATCH - 1, kept.OPERATIONS_BATCH)
-    assert took < 0.1, f"one batch took {took * 1000:.0f} ms"
+    return len(counted)
+
+
+def test_one_batch_stays_short_however_long_one_machine_has_run(tmp_path):
+    """50,000 settings changes since one start: each row's keep check must not
+    walk the machine's history back to that start, so a batch over that history
+    does the same work as one over a history of 2,000."""
+    short = steps_of_one_batch(tmp_path / "short", 2_000)
+    long = steps_of_one_batch(tmp_path / "long", 50_000)
+    assert long <= short * 1.1, f"{long} hundred steps against {short}"

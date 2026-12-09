@@ -6,6 +6,8 @@ from pathlib import Path
 
 from hostbox.runtime.base import NotSent, RuntimeUnavailable
 
+API = "1.44"
+
 
 def find_docker_socket() -> str | None:
     env, home = os.environ, Path.home()
@@ -48,7 +50,7 @@ class Engine:
         payload = body if tar else b"" if body is None else json.dumps(body).encode()
         upgrade = "1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nHost: x"
         version = upgrade if attach else "1.0"
-        head = f"{method} /v1.44{path} HTTP/{version}\r\n"
+        head = f"{method} /v{API}{path} HTTP/{version}\r\n"
         head += f"Content-Type: application/{'x-tar' if tar else 'json'}\r\n"
         head += f"Content-Length: {len(payload)}\r\n\r\n"
         failed = NotSent
@@ -75,7 +77,7 @@ class Engine:
                 said = json.loads(reply)["message"] or f"HTTP {status}"
             except (ValueError, KeyError, TypeError):
                 said = f"HTTP {status}"
-            raise RuntimeUnavailable(said, f"{method} {path}: ")
+            raise RuntimeUnavailable(said, f"{method} {path}: ", status)
         if ahead:
             return reader, writer
         writer.close()

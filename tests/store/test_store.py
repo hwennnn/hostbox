@@ -473,7 +473,7 @@ def test_the_migration_to_schema_6_records_no_runtime(tmp_path):
                 db.execute(statement)
         db.execute("UPDATE meta SET schema_version = 5")
     with closing(Store(path)) as store:
-        assert store.meta.schema_version == SCHEMA_VERSION == 8
+        assert store.meta.schema_version == SCHEMA_VERSION == 10
         assert (store.meta.install_id, store.meta.runtime) == (str(UUID(int=1)), None)
         store.record_runtime("docker")
     with closing(Store(path)) as store:

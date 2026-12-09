@@ -57,13 +57,16 @@ elif args[:2] == ["token", "create"]:
 elif args[:2] == ["token", "revoke"]:
     for x in tokens:
         x["revokedAt"] = x["revokedAt"] or (x["name"] == args[2] and "now") or None
+elif args[0] == "rm":
+    with open(state / "removed", "a") as removed:
+        print(args[1], file=removed)
 else:
     sys.exit(1)
 (state / "tokens.json").write_text(json.dumps(tokens))
 """
 
 
-def journey_against_a_stub(tmp_path, race):
+def journey_against_a_stub(tmp_path, race, *flags, script=JOURNEY):
     bin = tmp_path / "bin"
     bin.mkdir(parents=True)
     (bin / "hostbox").write_text(f"#!{sys.executable}\n{STUB}")
@@ -73,7 +76,8 @@ def journey_against_a_stub(tmp_path, race):
     path = f"{bin}:{Path(sys.executable).parent}:{os.environ['PATH']}"
     env = os.environ | {"PATH": path, "STUB_STATE": str(tmp_path), "STUB_RACE": race}
     done = subprocess.run(
-        ["sh", str(JOURNEY), "host"], capture_output=True, text=True, env=env
+        ["sh", str(script), *flags, "host"], capture_output=True, text=True, env=env,
+        start_new_session=True,
     )
     tokens = json.loads((tmp_path / "tokens.json").read_text())
     return done, {x["name"] for x in tokens if x["revokedAt"]}
@@ -97,6 +101,43 @@ def test_a_pairing_during_or_after_connect_keeps_its_token(tmp_path):
         journeys = {x for x in revoked if x.startswith("journey-")}
         assert {"paired-MINE", *journeys} == revoked
         assert len(revoked) == 3 and "paired-OTHER" not in revoked
+
+
+# Stands in for tests/journey/desktop_journey.py, as far as journey.sh sees it.
+DESKTOP = """import os, signal, time
+with open(os.environ["JOURNEY_RECORD"], "a") as record:
+    print("made machine:m_1", file=record, flush=True)
+    if os.environ["STUB_RACE"] == "killed":
+        os.kill(0, signal.SIGTERM)
+        time.sleep(30)
+    print("removed machine:m_1", file=record, flush=True)
+"""
+
+
+def desktop_against_a_stub(tmp_path, race):
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "tests/journey").mkdir(parents=True)
+    (tmp_path / "scripts/journey.sh").write_text(JOURNEY.read_text())
+    (tmp_path / "tests/journey/desktop_journey.py").write_text(DESKTOP)
+    script = tmp_path / "scripts/journey.sh"
+    done, revoked = journey_against_a_stub(tmp_path, race, "--desktop", script=script)
+    removed = tmp_path / "removed"
+    return done, revoked, removed.read_text().split() if removed.exists() else []
+
+
+def test_a_desktop_journey_that_passes_exits_0_and_leaves_the_machine_to_it(tmp_path):
+    done, revoked, removed = desktop_against_a_stub(tmp_path, "none")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert re.match(r"ok .*  delete$", done.stdout.split("\n")[2]), done.stdout
+    assert removed == [] and len(revoked) == 4, (removed, revoked)
+    assert "made token:paired-MINE" in done.stdout and " machine:m_1" in done.stdout
+
+
+def test_a_desktop_journey_killed_after_its_create_still_removes_the_machine(tmp_path):
+    done, revoked, removed = desktop_against_a_stub(tmp_path, "killed")
+    assert done.returncode == 130, done.stdout + done.stderr
+    assert removed == ["m_1"] and len(revoked) == 4, (removed, revoked)
+    assert "; removed machine:m_1 token:" in done.stdout, done.stdout
 
 
 def rules(*lines, docker="/web 172.17.0.2"):

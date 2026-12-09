@@ -15,6 +15,7 @@ from hostbox.egress.proxy import NO, Proxy
 from hostbox.runtime import docker
 from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, DockerRuntime
+from tests.runtime.proxy_stdin import attached
 
 PROXY, OUT, UID = f"{egress.NAME}-ours", egress.out_body("ours")["Name"], 200003
 BOUND = 3  # seconds, as runtime.md states it
@@ -31,6 +32,7 @@ class Engine:
     def __init__(self):
         self.proxy, self.started, self.taken = Proxy(), datetime.now(UTC), []
         self.networks, self.events = [NETWORK], asyncio.StreamReader()
+        self.refuse = None
 
     def restart(self, report: bool = True) -> None:
         now = max(datetime.now(UTC), self.started + timedelta(microseconds=1))
@@ -65,18 +67,17 @@ class Engine:
         found = DockerRuntime("ours", Mock(request=self.request), allowed=allowed)
         found.proxy_uid, engine = UID, self
 
-        async def start(container, argv, user, stdin=False):
-            reader, sent, proxy = asyncio.StreamReader(), [], engine.proxy
-            reader.feed_eof()
+        async def attach(container):
+            proxy = engine.proxy
 
-            def eof():
-                given = json.loads(b"".join(sent))
-                engine.taken.append(given)
-                proxy.set_policy(given)
+            def take(entries, authority=None):
+                if engine.refuse and engine.refuse():
+                    raise ValueError("refused")
+                proxy.set_policy(entries, authority)
 
-            return "e", reader, Mock(write=sent.append, write_eof=eof)
+            return attached(Mock(set_policy=take), engine.taken)
 
-        found._start = start
+        found._attach = attach
         return found
 
 
@@ -180,14 +181,14 @@ def test_a_start_missed_while_the_engine_was_away_is_sent_on_coming_back():
 
 def test_a_send_begun_before_a_narrowing_carries_the_hosts_as_they_are_when_it_goes():
     async def scenario(engine, now, runtime):
-        entered, resume, start = asyncio.Event(), asyncio.Event(), runtime._start
+        entered, resume, attach = asyncio.Event(), asyncio.Event(), runtime._attach
 
         async def paused(*args, **kwargs):
             entered.set()
             await resume.wait()
-            return await start(*args, **kwargs)
+            return await attach(*args, **kwargs)
 
-        runtime._start = paused
+        runtime._attach = paused
         engine.restart()
         await entered.wait()
         now["m-a"], sends = ["b.example"], len(engine.taken)
@@ -202,13 +203,13 @@ def test_a_send_begun_before_a_narrowing_carries_the_hosts_as_they_are_when_it_g
 
 def test_a_send_tried_again_reads_the_hosts_again():
     async def scenario(engine, now, runtime):
-        async def refused_once(method, path, *args, **options):
-            if path.startswith("/exec/") and now["m-a"] != ["b.example"]:
+        def refuse_once():
+            if now["m-a"] != ["b.example"]:
                 now["m-a"], refused[0] = ["b.example"], len(engine.taken)
-                return 200, {"ExitCode": 1}
-            return await engine.request(method, path, *args, **options)
+                return True
+            return False
 
-        refused, runtime.engine.request = [0], refused_once
+        refused, engine.refuse = [0], refuse_once
         engine.restart()
         await held(engine, {"b.example"})
         assert removed(engine, refused[0])
@@ -222,13 +223,13 @@ def test_a_send_the_engine_never_ends_is_given_up_and_the_next_goes(monkeypatch)
     monkeypatch.setattr(docker, "POLICY_SECONDS", 0.2)
 
     async def scenario(engine, now, runtime):
-        start, stalled = runtime._start, Mock()
+        attach, stalled = runtime._attach, Mock()
 
         async def never_ends(*args, **kwargs):
-            runtime._start = start
-            return "e", asyncio.StreamReader(), stalled
+            runtime._attach = attach
+            return asyncio.StreamReader(), stalled
 
-        runtime._start, now["m-a"] = never_ends, ["b.example"]
+        runtime._attach, now["m-a"] = never_ends, ["b.example"]
         async with asyncio.timeout(BOUND):
             with pytest.raises(RuntimeUnavailable, match="took no policy"):
                 await runtime._egress()

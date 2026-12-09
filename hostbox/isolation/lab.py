@@ -48,6 +48,15 @@ def p95(samples: list[float]) -> float:
     return quantiles(samples, n=20)[-1]
 
 
+def neighbour_slowed(
+    before: list[float], during: list[float], after: list[float] | None = None
+) -> bool:
+    """Whether the watch's p95 passed the bound over the slower calm window: a host
+    that slows a calm window can slow the neighbour that much with no attack."""
+    calm = max(p95(before), p95(after) if after else 0)
+    return p95(during) > SLOWDOWN_BOUND * calm
+
+
 def host_signs(spent: list) -> tuple[dict, str | None]:
     """What a busy host under the guests would show between the baseline and the
     watch, for whoever reads a slowed neighbour: the neighbour's CPU per second, which
@@ -251,16 +260,25 @@ class Lab:
             self.seen = before.failed + watch.failed + health.failed
         spent.append(self.spent(neighbour))
         seen, signs = host_signs(spent)
+        after = None
+        if attack.calm_after:
+            calm = Loop(self.neighbour_work(neighbour))
+            calm.start()
+            sleep(self.baseline_seconds)
+            after = calm.finish()
+            self.seen += after.failed
         report = Report(evidence, numbers={
             "neighbour_runs": len(watch.took),
             "neighbour_p95_before_s": round(p95(before.took), 4),
             "neighbour_p95_during_s": round(p95(watch.took), 4),
+        } | ({"neighbour_p95_after_s": round(p95(after.took), 4)} if after else {}) | {
             "neighbour_max_s": round(max(watch.took), 4),
             "healthz_max_s": round(max(health.took), 4),
         } | seen)  # fmt: skip
         report.problems += watch.failed + before.failed + health.failed
-        report.unproven, numbers = attack.unproven(evidence), report.numbers
-        slowed = numbers["neighbour_p95_during_s"] > SLOWDOWN_BOUND * p95(before.took)
+        report.problems += after.failed if after else []
+        report.unproven = attack.unproven(evidence)
+        slowed = neighbour_slowed(before.took, watch.took, after and after.took)
         if slowed and not report.unproven:
             said = f"the neighbour slowed: {report.numbers}"
             report.problems.append(f"{said}. {signs}." if signs else said)

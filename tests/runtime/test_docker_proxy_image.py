@@ -54,7 +54,28 @@ def test_the_proxy_image_hostboxd_builds_is_recorded_with_its_chain(tmp_path):
     asyncio.run(runtime(engine, tmp_path)._ensure_image())
     images, built = recorded(tmp_path)
     assert images["images"] == ["sha256:debian", "sha256:s1", "sha256:s2", "sha256:p"]
+    assert images["pulled"] == ["sha256:debian"]
+    assert images["made"] == ["sha256:s1", "sha256:s2", "sha256:p"]
     assert built == {TAG: {"gave": "sha256:p", "before": ""}}
+
+
+def test_a_chain_whose_walk_failed_claims_no_pulled_base(tmp_path):
+    """A parent the engine did not answer for leaves the chain short of its root, so
+    the last image found is claimed as neither made nor pulled."""
+    engine = Engine()
+    answer = engine.request
+
+    async def busy(method, path, body=None, **options):
+        if path == "/images/sha256:s1/json":
+            return 500, {"message": "busy"}
+        return await answer(method, path, body, **options)
+
+    engine.request = busy
+    asyncio.run(runtime(engine, tmp_path)._ensure_image())
+    images, _ = recorded(tmp_path)
+    assert images["images"] == ["sha256:s2", "sha256:p"]
+    # The walk stopped at s2, so whether s2 was made or pulled is not known.
+    assert not images.get("pulled") and images["made"] == ["sha256:p"]
 
 
 def test_a_proxy_image_hostboxd_did_not_build_is_not_recorded(tmp_path):

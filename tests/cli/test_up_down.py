@@ -10,7 +10,7 @@ from dataclasses import replace
 from time import monotonic, sleep
 
 import pytest
-from cli_rig import CLOSED, Rig
+from cli_rig import CLOSED, Rig, unsleeping
 from test_store import machine
 
 from hostbox.cli.main import main
@@ -407,9 +407,8 @@ def test_status_says_when_hostboxd_is_down(hostbox):
 
 
 def test_status_answers_at_once_when_hostboxd_is_down(tmp_path):
-    began = monotonic()
-    assert Rig(tmp_path)("status").returncode == 75
-    assert monotonic() - began < 3
+    said = unsleeping(Rig(tmp_path).env(), "status")
+    assert said.returncode == 75 and "cannot reach hostboxd" in said.stderr, said.stderr
 
 
 def test_pool_counts_slots_and_machines(hostbox):
@@ -489,3 +488,21 @@ def test_a_torn_token_is_one_line_that_names_rotate_owner(
     assert str(install.config / "token") in said
     assert "sudo hostbox token rotate-owner" in said
 
+
+
+def test_a_database_newer_than_this_release_is_a_refusal_in_one_line(tmp_path):
+    with closing(Store(tmp_path / "hostbox.sqlite3")) as store:
+        store._conn.execute("UPDATE meta SET schema_version = schema_version + 1")
+    with pytest.raises(CannotStart) as refused:
+        made_by("fake", tmp_path, "{}")
+    said = str(refused.value)
+    assert refused.value.code == REFUSED and "\n" not in said
+    assert "newer than this release" in said and "--rollback" in said
+
+
+def test_made_by_on_a_newer_database_is_the_same_refusal(install, capsys):
+    with closing(Store(install.data / "hostbox.sqlite3")) as store:
+        store._conn.execute("UPDATE meta SET schema_version = schema_version + 1")
+    assert main(["host", "made-by", "docker"]) == REFUSED
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "newer than this release" in said

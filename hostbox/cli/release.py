@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 from hostbox.cli import template
 from hostbox.dirs import dirs
 from hostbox.host import builds
-from hostbox.host.release import retag
+from hostbox.host.plan import Refused
+from hostbox.host.release import held_ids, retag
 
 LOADS_AS = "hostbox-template-base:latest"  # what an install's load gives, as ever
 
@@ -26,12 +27,14 @@ def released(folder: Path, agent: Path | None = None) -> str:
                 template.docker("save", "-o", str(saved), one)
                 with (folder / "base.tar").open("wb") as output:
                     retag(saved, output, LOADS_AS)
+            version = digest.removeprefix("sha256:")[:12]
+            held_ids(folder / "base.tar", version, whole=True)  # for either store
             if agent:
                 made = template.tools(template.TEMPLATES, helper)
                 template.export("base", agent, folder / "base.ext4", made, one, run)
         finally:
             template.untag(one, helper)
-    return digest.removeprefix("sha256:")[:12]
+    return version
 
 
 def main(argv: list[str]) -> int:
@@ -42,6 +45,9 @@ def main(argv: list[str]) -> int:
         version = released(Path(argv[0]), Path(argv[1]) if argv[1:] else None)
     except subprocess.CalledProcessError as why:
         print(f"release: docker {why.cmd[1]} failed: {why.stderr}", file=sys.stderr)
+        return 1
+    except Refused as why:
+        print(f"release: {why}", file=sys.stderr)
         return 1
     finally:
         os.dup2(stdout, 1)

@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response
 from starlette.exceptions import HTTPException
 
+from hostbox.api.audit import note
 from hostbox.api.auth import (
     MCP,
     PUBLIC,
@@ -22,10 +23,12 @@ from hostbox.api.exec import Seats
 from hostbox.api.host import Host
 from hostbox.api.journal import Logged
 from hostbox.api.limits import FAILED, BodyCap, Limits, Release, unended
+from hostbox.api.lookup import FOUND
 from hostbox.api.mcp import Lapsing, serve
 from hostbox.api.pair import Pairing
 from hostbox.api.ports import PORT, SCREEN, port_stream, vnc_stream
 from hostbox.api.routes import ROUTES, refresh_templates, ulid
+from hostbox.api.runs import RUNS, Batches
 from hostbox.desktop.control import Controls
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.engine.converger import Converger
@@ -109,7 +112,7 @@ def create_app(
         await refresh_templates(app.state)
         tasks = (
             reaper.run(), reconciler.run(), sampler.run(), keep_listing(app.state),
-            kill_orphans(store, runtime, orphans),
+            kill_orphans(store, runtime, orphans), app.state.batches.run(),
         )  # fmt: skip
         if hasattr(runtime, "hold_volumes"):  # Docker's alone
             holds = runtime.hold_templates, runtime.hold_volumes
@@ -124,6 +127,7 @@ def create_app(
             with suppress(asyncio.CancelledError):
                 await task
         await asyncio.gather(*(run.stop() for run in app.state.running.values()))
+        await store.keep_noted()
 
     app = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
@@ -139,9 +143,9 @@ def create_app(
     app.state.token_file, app.state.token_seen = token_file, None
     app.state.templates, app.state.templates_at = (), 0.0
     app.state.seats, app.state.running = Seats(), {}
-    app.state.tickets, app.state.controls = {}, Controls()
-    app.state.limits = limits = Limits()
-    for method, path, handler in ROUTES:
+    app.state.tickets, app.state.controls, app.state.links = {}, Controls(), {}
+    app.state.limits, app.state.batches = (limits := Limits()), Batches(app)
+    for method, path, handler in (*ROUTES, *RUNS):
         app.add_api_route(path, handler, methods=[method])
     app.add_api_websocket_route(PORT, port_stream)
     app.add_api_websocket_route(SCREEN, vnc_stream)
@@ -154,6 +158,7 @@ def create_app(
         if request.url.path == MCP and error.status_code == 405:
             return Response(status_code=405, headers={"Allow": "POST"})
         said = f"no route {request.method} {request.url.path}"
+        request.state.code = Http.NOT_FOUND
         return ApiError(Http.NOT_FOUND, said).render(request.state.id)
 
     app.add_middleware(BodyCap)
@@ -161,6 +166,7 @@ def create_app(
     @app.middleware("http")
     async def guard(request: Request, call_next):
         id = request.state.id = f"req_{ulid()}"
+        code, _ = None, FOUND.set({})
         try:
             try:
                 admit(request, owner_token(app.state), limits.hold)
@@ -178,14 +184,16 @@ def create_app(
             await store.flush((WROTE.get() or [0])[0])
             refuse_an_ended_answer(request)
         except ApiError as error:
-            response = error.render(id)
+            response, code = error.render(id), error.code
         except Refused as no:
-            active = no.operation_id
+            active, code = no.operation_id, no.code
             said = SAID.get(no.code, no.code)
             response = ApiError(no.code, said, bool(active), active).render(id)
         except Exception:
             logging.exception(id)
-            response = ApiError(Http.INTERNAL, "a bug; see the log").render(id)
+            code = Http.INTERNAL
+            response = ApiError(code, "a bug; see the log").render(id)
+        note(request, response.status_code, code)
         response.headers["X-Request-Id"] = id
         if unended(request):
             response.headers["Connection"] = "close"

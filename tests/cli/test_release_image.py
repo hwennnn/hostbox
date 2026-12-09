@@ -48,6 +48,8 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(template, "docker", docker)
     exported = []
     monkeypatch.setattr(template, "export", lambda *a: exported.append(a))
+    checked = docker.checked = []  # a real archive's ids: tests/host/test_image_store
+    monkeypatch.setattr(release, "held_ids", lambda *a, **k: checked.append((a, k)))
     (folder := tmp_path / "templates").mkdir()
     return docker, folder, exported
 
@@ -70,6 +72,7 @@ def test_the_release_moves_no_tag_and_leaves_nothing(engine, tmp_path):
         read = {m.name: json.load(t.extractfile(m)) for m in members if m.name in NAMED}
     image = read["repositories"]["hostbox-template-base"]["latest"]
     assert version == image[:12]
+    assert docker.checked[0] == ((folder / "base.tar", version), {"whole": True})
     assert read["manifest.json"][0]["RepoTags"] == ["hostbox-template-base:latest"]
     assert read["index.json"]["manifests"][0]["annotations"] == {
         "io.containerd.image.name": "docker.io/library/hostbox-template-base:latest",

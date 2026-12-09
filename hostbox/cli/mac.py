@@ -1,3 +1,4 @@
+import json
 import os
 import platform
 import shutil
@@ -12,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from hostbox.cli import connect, keep, service
+from hostbox.cli import clients, connect, keep, service
 from hostbox.cli.commands import show
 from hostbox.cli.host import STOPPED, URL, applying, asked, wait_for_hostboxd
 from hostbox.client import keychain
@@ -145,7 +146,8 @@ def install(
             raise Refused(EXPOSE)
         vm = mac.plan(found.cpus, found.memory, found.machine, found.macos, found.disk)
         with TemporaryDirectory() as private:
-            tarball, digest = release(args.source, Path(private), args.sha256)
+            with mac.STEPS("copying and checking the release on this Mac"):
+                tarball, digest = release(args.source, Path(private), args.sha256)
             ready = ready or partial(wait_for_hostboxd, URL, LOOK)
             made = partial(mac.make, taken=taken, ready=ready, flags=flags(args))
             status = made(run, vm, tarball, digest, save or saver(), ask=applying)
@@ -230,17 +232,34 @@ def inside(verb: tuple[str, ...], here, look=strict):
             return here(client, args)
         flags = [f"--{n}" for n in ("json", "isolation") if getattr(args, n, False)]
         argv = [*mac.SHELL[:-1], lima, "sudo", "hostbox", *verb, *flags]
+        doctor, asked = verb == ("doctor",), getattr(args, "json", False)
+        piped = subprocess.PIPE if doctor and asked else None
         try:
-            code = subprocess.run(argv, check=False).returncode
-            if verb == ("doctor",) and not flags and (line := vm_disk_line()):
+            done = subprocess.run(argv, check=False, stdout=piped, text=True)
+            if doctor and not flags and (line := vm_disk_line()):
                 print(line)  # The Mac's own disk, which nothing in the VM can see.
-            getattr(args, "json", False) or print(keep.report(look))
-            return code
+            asked or print(keep.report(look))
+            if doctor and asked:  # The Mac's own MCP clients, which the VM's sudo
+                print(with_clients(done.stdout))  # leaves out.
+            elif doctor:
+                print(f"\nClients:\n{clients.text(clients.looked())}")
+            return done.returncode
         except OSError as why:
             print(f"hostbox: {why}; this runs in {lima}, through Lima", file=sys.stderr)
             return 1
 
     return run
+
+
+def with_clients(said: str) -> str:
+    """The VM's report as it is when it is not JSON, such as a line that says why."""
+    try:
+        found = json.loads(said)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        return said.removesuffix("\n")
+    return json.dumps(found | {"clients": clients.looked()}, indent=2)
 
 
 def uninstall(_: None, args, *, run=strict) -> int:

@@ -1,5 +1,10 @@
 import subprocess
+from pathlib import Path
 from time import monotonic, sleep
+
+from hostbox.runtime.microvm_net import NETNS_FOLDER, self_bound
+
+NETNS, MOUNTINFO = Path(NETNS_FOLDER), Path("/proc/self/mountinfo")
 
 
 def docker(*argv, run=subprocess.run):
@@ -39,3 +44,28 @@ def forget_volumes(names, run=docker):
     for name in names:
         if run("volume", "ls", "-q", "--filter", f"name=^{name}$").split():
             run("volume", "rm", name)
+
+
+def _mounted(mountinfo):
+    rows = (line.split(" - ")[0].split() for line in mountinfo.splitlines())
+    return any(len(row) > 4 and row[4] == NETNS_FOLDER for row in rows)
+
+
+def netns_found(folder=NETNS, mountinfo=MOUNTINFO):
+    """Whether /run/netns was a folder, and a mount, before `ip netns add`, which
+    makes both when they are missing and whose delete leaves them."""
+    return folder.is_dir(), _mounted(mountinfo.read_text())
+
+
+def forget_netns(found, folder=NETNS, mountinfo=MOUNTINFO, run=subprocess.run):
+    """The bind `ip netns add` made of the folder on itself goes, and the folder if
+    it made that too, once no namespace is named there. A mount that was there, a
+    name another tool added since, or a mount of another shape stays."""
+    was_folder, was_mounted = found
+    if was_mounted or not folder.is_dir() or any(folder.iterdir()):
+        return
+    if self_bound(mounts := mountinfo.read_text()):
+        run(["umount", NETNS_FOLDER], check=True)
+        mounts = mountinfo.read_text()
+    if not was_folder and not _mounted(mounts):
+        folder.rmdir()

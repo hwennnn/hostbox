@@ -45,6 +45,7 @@ class Attack:
     vcpus: int = 1
     needs_disk_limit: bool = False
     needs_crowd: bool = False
+    calm_after: bool = False
     ends_attacker: bool = False
     needs_guest_root: bool = False
     needs_host_root: bool = False
@@ -820,6 +821,7 @@ ATTACKS = {
         lambda f: f["throttled"] > 0 and f["cpus"] < 1.15
         and f["shares"][0] >= FAIR_SHARE * fmean(f["shares"]),
         lambda f: f["cpus"] > 1.5, needs_crowd=True, before=cpu_alone,
+        calm_after=True,
     ),
     "io_flood": Attack(
         8, "Flood disk I/O", io_flood,

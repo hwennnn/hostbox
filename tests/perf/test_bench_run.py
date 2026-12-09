@@ -20,9 +20,29 @@ QUICK = ["--runs", "2", "--samples", "3"]
 ROOT = Path(__file__).parents[2]
 
 
-def bench(tmp_path, *argv):
+LATE_ANSWER = """
+import asyncio, time
+from hostbox.client.client import Client
+from hostbox.runtime.fake import FakeRuntime
+
+create, ensure_disk = Client.create, FakeRuntime.ensure_disk
+
+def late(self, *args, **kwargs):
+    answer = create(self, *args, **kwargs)
+    time.sleep(0.2)
+    return answer
+
+async def slow(self, *args, **kwargs):
+    await asyncio.sleep(0.05)
+    return await ensure_disk(self, *args, **kwargs)
+
+Client.create, FakeRuntime.ensure_disk = late, slow
+"""
+
+
+def bench(tmp_path, *argv, **env_too):
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOSTBOX_")}
-    env["HOME"] = str(tmp_path)
+    env |= {"HOME": str(tmp_path)} | env_too
     return subprocess.run(
         [sys.executable, "-m", "hostbox", "bench", *argv], env=env, text=True,
         capture_output=True, timeout=120,
@@ -34,8 +54,13 @@ def lines(path):
 
 
 def test_fake_writes_one_line_a_run_with_every_field_the_spec_lists(tmp_path):
+    """Each create's disk is slow and its answer reaches the bench late, as on a
+    busy host, so its steps begin inside `accept`."""
+    (tmp_path / "late").mkdir()
+    (tmp_path / "late/sitecustomize.py").write_text(LATE_ANSWER)
     out = tmp_path / "runs.jsonl"
-    done = bench(tmp_path, "fake", *QUICK, "--out", str(out))
+    late = {"PYTHONPATH": str(tmp_path / "late")}
+    done = bench(tmp_path, "fake", *QUICK, "--out", str(out), **late)
     assert done.returncode == 0, done.stderr
     first, second = lines(out)
     assert len(first["samples"]) == first["sample_count"] == 3
@@ -53,8 +78,9 @@ def test_fake_writes_one_line_a_run_with_every_field_the_spec_lists(tmp_path):
     assert "percentiles p50 over 2 runs" in done.stdout
     for sample in first["samples"]:
         assert set(sample["steps"]) == {"disk", "launch", "rest"}
-        converge = sample["phases"]["converge"]
-        assert sum(sample["steps"].values()) == pytest.approx(converge, abs=0.01)
+        assert sample["steps"]["disk"] >= 50
+        spans = sample["phases"]["accept"] + sample["phases"]["converge"]
+        assert sum(sample["steps"].values()) == pytest.approx(spans, abs=0.01)
     assert set(first["steps"]) == {"disk", "launch", "rest"}
 
 

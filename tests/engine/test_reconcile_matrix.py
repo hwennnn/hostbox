@@ -572,6 +572,21 @@ async def test_every_tick_renews_each_running_guests_lease_as_init(rig):
 
 
 @bounded
+async def test_a_running_guest_listed_starting_keeps_its_lease_and_says_nothing(
+    rig, caplog
+):
+    """As a Docker guest whose proxy image did not build: kept running, not ready."""
+    await rig.play(T.CREATE)
+    await rig.play(T.CREATE, "m_2", want=Want.STOPPED)
+    id = rig.machine().instance_id
+    instance = rig.runtime._host.instances[id]
+    instance.status = replace(instance.status, phase="starting")
+    await rig.tick()
+    assert [args["instance_id"] for args in calls(rig, "exec")] == [id]
+    assert rig.machine().state is S.RUNNING and lease_warnings(caplog) == []
+
+
+@bounded
 async def test_a_failed_touch_stops_no_repair(rig):
     await rig.play(T.CREATE)
     await rig.play(T.CREATE, "m_2")

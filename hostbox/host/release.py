@@ -3,12 +3,14 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
 import tarfile
 import time
 import zipfile
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from os.path import lexists
@@ -38,6 +40,14 @@ from hostbox.host.own import (
 )
 from hostbox.host.plan import Refused
 
+SUDO_LINK = "/usr/bin/hostbox"
+CONTAINERD = "io.containerd.snapshotter.v1"
+STORE = ("docker", "info", "--format", "{{json .DriverStatus}}")
+NO_INDEX = (
+    "has no index.json, by which the containerd image store loads it: use a release "
+    "built on Docker 25 or newer"
+)
+
 
 @dataclass(frozen=True)
 class Release:
@@ -51,6 +61,99 @@ class Release:
         manifest = json.loads((folder / "manifest.json").read_text())
         found = manifest["version"], manifest["templates"], manifest.get("vm", {})
         return cls(folder, *found)
+
+    def ids(self, template_id: str, whole: bool = False) -> tuple[str, str | None]:
+        entry = self.templates[template_id]
+        return held_ids(self.folder / entry["file"], entry["version"], whole)
+
+    def engine_version(self, template_id: str, run: Callable[[Sequence[str]], str]):
+        """The template's version as the engine `run` reaches names its image, by
+        that engine's image store. The manifest names it as the build's engine did."""
+        classic, containerd = self.ids(template_id)
+        if CONTAINERD not in run(STORE):
+            return classic[:12]
+        if containerd is None:
+            path = self.folder / self.templates[template_id]["file"]
+            raise Refused(f"{path} {NO_INDEX}")
+        return containerd[:12]
+
+
+def held_ids(path: Path, version: str, whole: bool = False) -> tuple[str, str | None]:
+    """The two ids of the image `path` holds, one of which must be `version`, and with
+    `whole` both."""
+    found = saved_ids(path)
+    if version not in (each[:12] for each in found if each):
+        said = "which the release manifest names: use one scripts/release.sh built"
+        raise Refused(f"{path} holds no image {version}, {said}")
+    if whole and found[1] is None:
+        raise Refused(f"{path} {NO_INDEX}")
+    return found
+
+
+def saved_ids(path: Path) -> tuple[str, str | None]:
+    """The ids of the one image a `docker save` archive holds: its config's digest,
+    from `manifest.json`, by which the classic image store names it, and the digest
+    `index.json` gives, by which the containerd store does, or None where an engine
+    older than 25 wrote no `index.json`. Each must hash to what the archive holds under
+    it, and name one image with the same config and layers, each layer at its size."""
+    try:
+        with tarfile.open(path) as archive:
+            sizes = {}
+            for each in archive.getmembers():  # each file by the name a loader reads
+                name = each.name.removesuffix("/")
+                if name != posixpath.normpath(name) or name.startswith(("/", "..")):
+                    raise ValueError(f"it names {each.name!r} by an unclean path")
+                if name in sizes or not (each.isfile() or each.isdir()):
+                    raise ValueError(f"its member {each.name!r} is twice or not a file")
+                sizes[name] = each.size
+
+            def member(name: str) -> bytes:
+                if name not in sizes or (file := archive.extractfile(name)) is None:
+                    raise ValueError(f"it holds no {name}")
+                return file.read()
+
+            def blob(name: str, digest: str) -> bytes:
+                data = member(name)
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError(f"{name} is not the bytes its digest names")
+                return data
+
+            def images(digest: str) -> list[dict]:
+                said = json.loads(blob(f"blobs/sha256/{digest}", digest))
+                if "manifests" not in said:
+                    return [said]
+                found = (images(each["digest"][7:]) for each in said["manifests"])
+                return [image for each in found for image in each]
+
+            entries = json.loads(member("manifest.json"))
+            if len(entries) != 1:
+                raise ValueError(f"manifest.json lists {len(entries)} images, not one")
+            config = PurePosixPath(entries[0]["Config"]).name.removesuffix(".json")
+            blob(entries[0]["Config"], config)
+            if "index.json" not in sizes:
+                return config, None
+            if json.loads(member("oci-layout")).get("imageLayoutVersion") != "1.0.0":
+                raise ValueError("its oci-layout is not version 1.0.0")
+            [top] = json.loads(member("index.json"))["manifests"]
+            manifest = top["digest"].removeprefix("sha256:")
+            if len(found := images(manifest)) != 1:
+                raise ValueError(f"index.json names {len(found)} images, not one")
+            if found[0]["config"]["digest"] != f"sha256:{config}":
+                raise ValueError("index.json names a manifest of another config")
+            layers = {f"blobs/sha256/{each['digest'][7:]}": each["size"]
+                      for each in found[0]["layers"]}  # fmt: skip
+            if list(layers) != entries[0]["Layers"]:
+                raise ValueError("index.json names other layers than manifest.json")
+            if wrong := [n for n, size in layers.items() if sizes.get(n) != size]:
+                raise ValueError(f"it holds no {wrong[0]} at its manifest's size")
+            return config, manifest
+    except (OSError, tarfile.TarError, LookupError, ValueError, TypeError,
+            AttributeError) as why:  # fmt: skip
+        raise Refused(
+            f"{path} is not one whole image whose ids match its bytes ({why}), so no "
+            "engine can be told which image is the release's: use a release that "
+            "scripts/release.sh built"
+        ) from why
 
 
 def sha256(path: Path) -> str:
@@ -109,7 +212,10 @@ def same_build(home: Path, release: Release) -> bool:
 
 
 def check_unpacked(box: Box, release: Release) -> None:
-    """A version names one build, and a folder that is not unpacked is mended."""
+    """A version names one build, and a folder that is not unpacked is mended. Each
+    template's archive names its image on either image store."""
+    for template_id in release.templates:
+        release.ids(template_id, whole=True)
     home = box.at(OPT) / release.version
     if unpacked(home) and not same_build(home, release):
         raise Refused(
@@ -180,6 +286,27 @@ def point_link(box: Box, version: str) -> None:
     fresh.symlink_to(target)
     fresh.replace(link)
     durable.sync(link.parent)
+
+
+def link_for_sudo(box: Box) -> None:
+    """Where sudo's secure_path leaves out /usr/local/bin, as on the RHEL family,
+    `sudo hostbox` finds the link in /usr/bin. One there already stays as it is."""
+    try:
+        path = box.run(("sudo", "-n", "printenv", "PATH")).strip().split(":")
+    except Failed:
+        return
+    link = box.at(SUDO_LINK)
+    if path == [""] or LINK.rpartition("/")[0] in path or lexists(link):
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(LINK)
+    durable.sync(link.parent)
+
+
+def unlink_for_sudo(box: Box) -> None:
+    link = box.at(SUDO_LINK)
+    if link.is_symlink() and str(link.readlink()) == LINK:
+        link.unlink()
 
 
 def unhold(box: Box) -> None:
@@ -275,13 +402,11 @@ def add_template(
     source = home / "release" / entry["file"]
     if sha256(source) != entry["sha256"]:
         raise Refused(f"{source} does not match the release manifest")
+    version = release.engine_version(template_id, box.run)
     unhold(box)
-    marker = f"{TEMPLATES}/{template_id}/{entry['version']}"
-    if box.at(marker).exists() and box.asks(
-        "docker", "image", "inspect", entry["version"]
-    ):
+    marker = f"{TEMPLATES}/{template_id}/{version}"
+    if box.at(marker).exists() and box.asks("docker", "image", "inspect", version):
         # The tag an installed `template build` builds on, put back if it moved.
-        version = entry["version"]
         tag = f"hostbox-template-{template_id}:{version}"
         try:
             ids = box.run(("docker", "image", "inspect", "-f", "{{.Id}}", version, tag))
@@ -295,13 +420,13 @@ def add_template(
     # and on the containerd image store is gone, while a machine or snapshot names it.
     repo = f"hostbox-template-{template_id}"
     note_engine(box)
-    note_found(box, template_id, entry["version"])
+    note_found(box, template_id, version)
     keep_tags(box, template_id)
     if named:
         load_as(source, named)
     else:
         box.run(("docker", "load", "-i", str(source)))
-    box.run(("docker", "tag", entry["version"], f"{repo}:{entry['version']}"))
+    box.run(("docker", "tag", version, f"{repo}:{version}"))
     write(box, marker, f"{entry['sha256']}\n")
 
 

@@ -46,6 +46,12 @@ def test_metrics_are_the_ones_the_spec_lists(store):
     )
 
 
+def test_entries_the_audit_trail_dropped_unwritten_are_counted(store):
+    store.lost = 3
+    with serving(store) as client:
+        assert read(client, "hostbox_audit_lost_total") == 3
+
+
 def test_gauges_say_what_the_pool_says(store):
     with serving(store, slots=1) as client:
         done(client, post(client, "a"))

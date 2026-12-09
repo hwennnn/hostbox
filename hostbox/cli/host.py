@@ -17,6 +17,7 @@ from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
 from hostbox.client.client import Client, HostboxError
+from hostbox.daemon import CannotStart, store_at
 from hostbox.dirs import dirs
 from hostbox.host import debian, dirty
 from hostbox.host import install as host
@@ -34,7 +35,6 @@ from hostbox.host.units import REFUSED
 from hostbox.host.working import left as work_left
 from hostbox.host.working import sweep, working
 from hostbox.store.evidence import SELF_TEST_PREFIX
-from hostbox.store.store import Store
 
 URL = f"http://127.0.0.1:{PORT}"
 READY_SECONDS = 30
@@ -424,7 +424,12 @@ def made_by(_: None, args) -> int:
     if not database.is_file():
         print(f"hostbox: there is no database at {database}", file=sys.stderr)
         return 1
-    with closing(Store(database)) as store:
+    try:
+        opened = store_at(database)
+    except CannotStart as why:
+        print(f"hostbox: {why}", file=sys.stderr)
+        return why.code
+    with closing(opened) as store:
         if store.meta.runtime not in (None, args.runtime):
             said = f"the database already records that {store.meta.runtime} made"
             print(f"hostbox: {said} its machines", file=sys.stderr)

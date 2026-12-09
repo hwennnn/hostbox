@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import sqlite3
+import sys
+from collections import deque
 from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, suppress
@@ -43,9 +45,16 @@ EVENTS_BATCH = 1000
 OPERATIONS_KEPT = 100
 OPERATIONS_BATCH = 1000
 TOKENS_BATCH = 100
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 STEPS_KEPT = 10  # runtime calls an operation keeps at each end of its steps
 EXECS_KEPT = 200
+AUDIT_FOR = timedelta(days=30)
+AUDIT_KEPT = 100_000
+AUDIT_BATCH = 1000  # entries a commit writes at once, and old rows it removes
+HELD = "the audit trail is held unwritten: %d entries"
+AFTER_COMMIT = "a batch of the audit trail committed, and what followed failed"
+AUDIT_HELD = 10_000  # entries held unwritten at most
+AUDIT_HELD_BYTES = 32 * 2**20  # and of their text: two batches at their largest
 CHECKPOINT_WRITES = 256
 WAL_FRAMES = 16384  # 64 MiB of 4 KiB pages
 # The last commit a request made on the durable connection, which its answer awaits.
@@ -107,6 +116,8 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         """UPDATE operations SET maker = (
             SELECT token_id FROM machines WHERE machines.id = operations.machine_id)""",
     ),
+    8: (),  # The schema makes the empty audit table, which no step reads.
+    9: (),  # the schema adds batches and runs
 }
 MAKER = "(SELECT token_id FROM machines WHERE id = :machine_id)"
 
@@ -193,7 +204,8 @@ def _row(record: Any) -> dict[str, object]:
 @dataclass(frozen=True, slots=True)
 class Transaction:
     _conn: sqlite3.Connection
-    moved: set[str] = field(default_factory=set)  # operations this one wrote
+    moved: set[str] = field(default_factory=set)  # operations, batches it wrote
+    committed: list[bool] = field(default_factory=list)  # [True] once COMMIT returned
 
     def _one[T](self, record: type[T], sql: str, args: Any) -> T | None:
         row = self._conn.execute(sql, args).fetchone()
@@ -621,6 +633,37 @@ class Transaction:
         sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC"
         return [_load(t.Exec, r) for r in self._conn.execute(sql, (machine_id,))]
 
+    def keep_audit(self, rows: list[t.Audit], now: datetime) -> int:
+        """Writes entries of the trail, and removes the oldest rows past its bounds,
+        looking only at the oldest AUDIT_BATCH, as trim_events does."""
+        for row in rows:
+            self._insert("audit", row)
+        sql = """DELETE FROM audit WHERE seq IN (
+                     SELECT seq FROM (SELECT seq, at FROM audit ORDER BY seq LIMIT ?3)
+                     WHERE at < ?1 OR seq <= (SELECT max(seq) FROM audit) - ?2)"""
+        cut = (_encode(now - AUDIT_FOR), AUDIT_KEPT, AUDIT_BATCH)
+        return self._conn.execute(sql, cut).rowcount
+
+    def audit_seq(self) -> int:
+        """The last seq the trail gave, which AUTOINCREMENT keeps after its row goes."""
+        sql = "SELECT seq FROM sqlite_sequence WHERE name = 'audit'"
+        return (self._conn.execute(sql).fetchone() or (0,))[0]
+
+    def audit_page(
+        self, token: str | None, since: datetime | None, until: datetime | None,
+        before: int | None, limit: int, agents_only: bool,
+    ) -> list[t.Audit]:  # fmt: skip
+        args = {"token": token, "since": since and _encode(since),
+                "until": until and _encode(until), "before": before}  # fmt: skip
+        found = {"token": "(token_id = :token OR token_name = :token)",
+                 "since": "at >= :since", "until": "at < :until",
+                 "before": "seq < :before"}  # fmt: skip
+        where = [found[k] for k, v in args.items() if v is not None]
+        where += ["scope <> 'owner'"] if agents_only else []
+        sql = f"SELECT * FROM audit WHERE {' AND '.join(where) or '1'} ORDER BY seq"
+        rows = self._conn.execute(f"{sql} DESC LIMIT :limit", args | {"limit": limit})
+        return [_load(t.Audit, r) for r in rows]
+
     def append_event(
         self,
         at: datetime,
@@ -704,6 +747,32 @@ class Transaction:
         return self._conn.execute(sql, (kind, _encode(since))).fetchone()[0]
 
 
+def _weight(entry: t.Audit) -> int:
+    """What an entry's text takes in memory. A string holds every character at the
+    width of its widest, so a 4096-byte command with one emoji takes 16 KiB."""
+    texts = entry.token_name, entry.call, entry.machine_id, entry.code, entry.command
+    return sum(sys.getsizeof(text) for text in texts if text)
+
+
+@dataclass(slots=True)
+class _Batch:
+    """Entries of the trail one commit writes. Whether it committed is read from its
+    transaction, set as soon as COMMIT returns, so a failure after it never has the
+    entries written twice."""
+
+    rows: list[t.Audit]
+    tx: Transaction | None = None
+    gone: int = 0
+
+    def __call__(self, tx: Transaction) -> int:
+        self.tx, self.gone = tx, tx.keep_audit(self.rows, datetime.now(UTC))
+        return self.gone
+
+    @property
+    def committed(self) -> bool:
+        return self.tx is not None and bool(self.tx.committed)
+
+
 class Store:
     def __init__(self, path: Path):
         self._lock = RLock()
@@ -751,6 +820,83 @@ class Store:
         self._syncer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-sync")
         self._writer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-write")
         self._watched: dict[str, set[asyncio.Future[None]]] = {}
+        self._noted: deque[t.Audit] = deque()
+        self._writing = _Batch([])  # the batch in flight, held until it commits
+        self._keeping: asyncio.Task[int] | None = None
+        self._stalled = False
+        self.lost = self._unsaid = 0  # entries dropped unwritten, and since last said
+        self._count = self._asked = 0  # entries noted, and noted when all were asked
+        self._bytes = 0  # the text of the entries held, noted and writing
+        sql = "SELECT seq FROM sqlite_sequence WHERE name = 'audit'"
+        self._seq = (self._conn.execute(sql).fetchone() or (0,))[0]  # the last given
+
+    def note(self, entry: t.Audit) -> None:
+        """An entry of the trail, held until a batch writes it: no request makes a
+        commit for it. Past AUDIT_HELD entries or AUDIT_HELD_BYTES of their text, the
+        oldest is dropped, and counted, leaving a gap in seq. Each entry has its seq
+        from here, so one shown while held keeps it when written. On the event loop."""
+        self._seq += 1
+        entry = replace(entry, seq=self._seq)
+        self._noted.append(entry)
+        self._bytes += _weight(entry)
+        self._count += 1
+        self._bound()
+        if len(self._noted) >= AUDIT_BATCH and not self._stalled:
+            self._keep()
+
+    def _bound(self) -> None:
+        while self._noted and (
+            len(self._noted) + len(self._writing.rows) > AUDIT_HELD
+            or self._bytes > AUDIT_HELD_BYTES
+        ):
+            self._bytes -= _weight(self._noted.popleft())
+            self.lost, self._unsaid = self.lost + 1, self._unsaid + 1
+
+    def _keep(self) -> asyncio.Task[int]:
+        if self._keeping is None or self._keeping.done():
+            self._keeping = asyncio.get_running_loop().create_task(self._kept())
+        return self._keeping
+
+    async def keep_noted(self) -> int:
+        """Writes every entry held, and trims the trail: the rows it removed."""
+        self._asked = self._count
+        return await asyncio.shield(self._keep())
+
+    def held(self, tx: Transaction) -> Iterator[t.Audit]:
+        """The entries held unwritten, newest first, each with the seq it was given
+        when noted. A batch whose commit tx sees is held no longer. On the loop."""
+        last, writing = tx.audit_seq(), self._writing
+        rows = [row for row in [*writing.rows, *self._noted] if (row.seq or 0) > last]
+        yield from reversed(rows)
+
+    async def _kept(self) -> int:
+        """A batch a commit, and the next asked for only once one lands, so a write
+        waits behind one batch at most, and only while a whole batch or an entry
+        keep_noted was asked for is held. A batch is held until it commits: one that
+        fails goes back in front, for the next tick."""
+        gone = 0
+        while True:
+            take = min(AUDIT_BATCH, len(self._noted))
+            batch = self._writing = _Batch([self._noted.popleft() for _ in range(take)])
+            try:
+                await asyncio.wrap_future(self.submit(batch, records=True))
+            except Exception:
+                if not batch.committed:
+                    self._noted.extendleft(reversed(batch.rows))
+                    self._writing, self._stalled = _Batch([]), True
+                    self._bound()
+                    logging.exception(HELD, len(self._noted))
+                    return gone
+                logging.exception(AFTER_COMMIT)
+            gone += batch.gone
+            self._writing, self._stalled = _Batch([]), False
+            self._bytes -= sum(map(_weight, batch.rows))
+            if self._unsaid:
+                lost, self._unsaid = self._unsaid, 0
+                logging.warning("%d entries of the audit trail were lost", lost)
+            owed = len(self._noted) - (self._count - self._asked)
+            if owed <= 0 and len(self._noted) < AUDIT_BATCH:
+                return gone
 
     @contextmanager
     def _atomically(self, conn: sqlite3.Connection) -> Iterator[Transaction]:
@@ -758,8 +904,9 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 wrote = conn.total_changes
-                yield Transaction(conn)
+                yield (tx := Transaction(conn))
                 conn.commit()
+                tx.committed.append(True)
             except BaseException:
                 conn.rollback()
                 raise
@@ -893,16 +1040,22 @@ class Store:
     async def moves(self, operation_id: str, seconds: float) -> bool:
         """Whether a write on the writer thread committed a change to the operation
         within seconds. It returns as soon as one does."""
-        waiter = asyncio.get_running_loop().create_future()
-        self._watched.setdefault(operation_id, set()).add(waiter)
-        try:
+        with self.watching(operation_id) as waiter:
             await asyncio.wait([waiter], timeout=seconds)
             return waiter.done()
+
+    @contextmanager
+    def watching(self, id: str) -> Iterator[asyncio.Future[None]]:
+        """A future done once a write commits a change to the operation or batch."""
+        waiter = asyncio.get_running_loop().create_future()
+        self._watched.setdefault(id, set()).add(waiter)
+        try:
+            yield waiter
         finally:
-            if (left := self._watched.get(operation_id)) is not None:
+            if (left := self._watched.get(id)) is not None:
                 left.discard(waiter)
                 if not left:
-                    del self._watched[operation_id]
+                    del self._watched[id]
 
     @contextmanager
     def read(self) -> Iterator[Transaction]:
@@ -919,6 +1072,17 @@ class Store:
 
     def close(self) -> None:
         self._writer.shutdown()
+        writing = self._writing  # it may have committed with the loop not run to say so
+        rows = [*([] if writing.committed else writing.rows), *self._noted]
+        for start in range(0, len(rows), AUDIT_BATCH):
+            batch = _Batch(rows[start : start + AUDIT_BATCH])
+            try:
+                with self.records() as tx:
+                    batch(tx)
+            except Exception:
+                if not batch.committed:
+                    raise
+                logging.exception(AFTER_COMMIT)
         self._syncer.submit(self._sync, self._written).result()
         self._syncer.shutdown()
         self._checkpointer.close()

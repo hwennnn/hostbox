@@ -8,7 +8,7 @@ import logging
 from collections import deque
 from time import monotonic
 
-from hostbox.api.auth import HOLDER, OWNER_BEARER, SESSION_KEY
+from hostbox.api.auth import HOLDER, OWNER_BEARER, SESSION_KEY, linked
 
 LOG = logging.getLogger("hostbox.api.requests")
 LINES_PER_MINUTE = 60
@@ -86,6 +86,8 @@ def by(scope) -> str:
     """Who asked: a token's id, never its value."""
     if holder := scope.get(HOLDER):
         return f" by token {holder}"
+    if linked(scope.get(SESSION_KEY)):
+        return " by a watch link"
     if scope.get(OWNER_BEARER) or scope.get(SESSION_KEY):
         return " by the owner"
     return ""

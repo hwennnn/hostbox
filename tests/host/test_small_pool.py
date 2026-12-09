@@ -27,7 +27,7 @@ from hostbox.store.store import Store
 
 FACTS = replace(BUSY, swap_used_mib=0)
 PREFIX = (
-    "up to 23 machines at once, 11776 MiB of memory, "
+    "up to 22 machines at once, 11776 MiB of memory, "
     "a cap of 56 vCPUs on 7 CPUs shared with the host, "
 )
 
@@ -108,7 +108,7 @@ def test_saved_cap_survives_rerun_and_upgrade_until_resize(
 ):
     host.install(box, release, FACTS, Options(pool_gib=10))
     path = box.at(host.CONFIG)
-    path.write_text(path.read_text().replace("max_instances = 23", "max_instances = 1"))
+    path.write_text(path.read_text().replace("max_instances = 22", "max_instances = 1"))
     saved = tomllib.loads(path.read_text())["pool"]
     assert saved["max_instances"] == 1
     mounted = replace(FACTS, quota_mount=True, data_mounted=True, data_empty=False)
@@ -120,7 +120,7 @@ def test_saved_cap_survives_rerun_and_upgrade_until_resize(
     monkeypatch.setattr(doctor, "probe", lambda: mounted)
     monkeypatch.setattr(cli, "version", lambda _: "0.2.0")
     monkeypatch.setattr(cli, "tested", lambda *args: None)
-    hint = "sudo hostbox host resize would give up to 23 machines at once"
+    hint = "sudo hostbox host resize would give up to 22 machines at once"
     for action in (
         lambda: main(["host", "status"]),
         lambda: main(["doctor"]),
@@ -137,7 +137,7 @@ def test_saved_cap_survives_rerun_and_upgrade_until_resize(
     assert lines[0].startswith("Now: up to 1 machine at once,")
     assert lines[2].startswith(f"New: {PREFIX}7 GiB")
     assert "2 default machines need a pool of at least 13 GiB" in lines[3]
-    assert tomllib.loads(path.read_text())["pool"]["max_instances"] == 23
+    assert tomllib.loads(path.read_text())["pool"]["max_instances"] == 22
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tarfile
+from contextlib import suppress
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -281,7 +282,7 @@ def test_an_instance_from_before_the_uid_label_runs_its_users_by_name():
 def test_a_graceful_destroy_reaches_an_instance_from_before_the_uid_label():
     engine, sent = exec_engine(labels={"hostbox.instance": "i-a"})
     asyncio.run(DockerRuntime("ours", engine).destroy_instance("i-a", 1))
-    assert [body["User"] for body in sent] == ["agent", "desktop"]
+    assert [body["User"] for body in sent] == ["desktop", "agent", "desktop"]
 
 
 def test_the_lease_is_renewed_by_an_exact_argv_with_no_guest_env():
@@ -306,10 +307,64 @@ def test_killing_an_init_exec_reads_nothing_of_the_guest():
 def test_the_grace_signal_reads_nothing_of_the_guest():
     engine, sent = exec_engine()
     asyncio.run(DockerRuntime("ours", engine).destroy_instance("i-a", 5))
-    assert [body["User"] for body in sent] == ["201000:201000", "201002:201002"]
+    desktop, agent = "201002:201002", "201000:201000"
+    assert [body["User"] for body in sent] == [desktop, agent, desktop]
+    kills = ["kill -TERM -1"] * 2
+    assert [body["Cmd"][-1] for body in sent] == [base.STOP_SCREEN, *kills]
     for body in sent:
-        assert body["Cmd"] == [*SHELL, "kill -TERM -1"]
+        assert body["Cmd"][:-1] == SHELL
         assert body["Env"] == []
+
+
+def test_a_screen_stop_that_hangs_holds_the_container_stop_its_budget(monkeypatch):
+    screen = ("desktop", base.STOP_SCREEN, 0.3)
+    monkeypatch.setattr(base, "GRACE", (screen, *base.GRACE[1:]))
+    engine, sent = exec_engine()
+    answer, stopped = engine.request.side_effect, []
+
+    async def request(method, path, body=None, attach=False, timeout=None):
+        if attach and sent[-1]["Cmd"][-1] == base.STOP_SCREEN:
+            return asyncio.StreamReader(), Mock()  # it never ends
+        if "/stop?" in path:
+            stopped.append(asyncio.get_running_loop().time())
+        return await answer(method, path, body, attach, timeout)
+
+    async def destroy():
+        began = asyncio.get_running_loop().time()
+        runtime = DockerRuntime("ours", engine).destroy_instance("i-a", 5)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(runtime, 3)
+        assert stopped, "the container stop waited past the screen stop's budget"
+        assert 0.3 <= stopped[0] - began < 1
+
+    engine.request.side_effect = request
+    asyncio.run(destroy())
+    assert [body["Cmd"][-1] for body in sent][1:] == ["kill -TERM -1"] * 2
+
+
+def test_a_slow_exec_start_counts_against_each_grace_steps_budget(monkeypatch):
+    steps = tuple((user, command, 0.2) for user, command, _ in base.GRACE)
+    monkeypatch.setattr(base, "GRACE", steps)
+    engine, _ = exec_engine()
+    answer, times = engine.request.side_effect, []
+
+    async def request(method, path, body=None, attach=False, timeout=None):
+        if path.endswith("/start"):
+            await asyncio.sleep(5)  # an engine slow to start the exec
+        if "/stop?" in path:
+            times.append(asyncio.get_running_loop().time())
+        return await answer(method, path, body, attach, timeout)
+
+    async def destroy():
+        began = asyncio.get_running_loop().time()
+        runtime = DockerRuntime("ours", engine).destroy_instance("i-a", 5)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(runtime, 3)
+        assert times, "the container stop waited on the exec starts"
+        assert times[0] - began < 0.2 * len(steps) + 0.5
+
+    engine.request.side_effect = request
+    asyncio.run(destroy())
 
 
 def exec_ending(*states, code):
@@ -385,15 +440,15 @@ def test_destroy_passes_the_grace_period():
         (200, [{"Id": "c", "Labels": {"hostbox.uid": "201000"}}]),
         (409, None),
         (409, None),
+        (409, None),
         (204, None),
         (204, None),
         (404, None),
         (200, []),
     ]
     asyncio.run(DockerRuntime("ours", engine).destroy_instance("i-a", 5))
-    assert [call.args[:2] for call in engine.request.call_args_list[1:6]] == [
-        ("POST", "/containers/c/exec"),
-        ("POST", "/containers/c/exec"),
+    assert [call.args[:2] for call in engine.request.call_args_list[1:7]] == [
+        *[("POST", "/containers/c/exec")] * 3,
         ("POST", "/containers/c/stop?signal=SIGTERM&t=5"),
         ("DELETE", "/containers/c?v=1&force=1"),
         ("GET", "/containers/c/json"),

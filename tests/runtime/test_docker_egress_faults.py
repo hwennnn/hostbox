@@ -5,8 +5,10 @@ from unittest.mock import Mock
 import pytest
 
 from hostbox.egress import docker as egress
+from hostbox.egress.proxy import Proxy
 from hostbox.runtime import base, docker
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, UID, DockerRuntime
+from tests.runtime.proxy_stdin import attached
 
 PROXY = f"{egress.NAME}-ours"
 SPEC = base.InstanceSpec(
@@ -233,13 +235,11 @@ def test_the_reconciler_and_a_launch_run_one_helper_for_a_guest_between_them():
 def sending(engine):
     found, sent = runtime(engine), []
 
-    async def start(container, argv, user, stdin=False):
-        reader = asyncio.StreamReader()
-        reader.feed_eof()
+    async def attach(container):
         sent.append(container)
-        return "e", reader, Mock()
+        return attached(Proxy())
 
-    found._start = start
+    found._attach = attach
     return found, sent
 
 

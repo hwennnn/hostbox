@@ -120,3 +120,24 @@ def test_the_probe_reads_why_on_an_installed_host(tmp_path):
     write(tmp_path, "etc/hostbox/install_id", "0b9c\n")
     assert facts(tmp_path, closed, probing(REFUSAL)).hostboxd.endswith(REASON)
     assert facts(tmp_path, closed, probing(RUNNING)).hostboxd == ""
+
+
+ENGINE = (
+    "Docker refuses hostbox's Engine API 1.44 (client version 1.44 is too new. "
+    "Maximum supported API version is 1.41): run a Docker Engine that serves API "
+    "1.44, as Docker Engine 25 and newer do"
+)
+RETRYING = ("activating", "auto-restart", "exit-code", 1, 1)
+
+
+def test_an_engine_refusal_is_the_line_status_and_doctor_say(tmp_path):
+    journal = f"hostbox: {ENGINE}\n"
+    said = why_down(systemd(REFUSAL, journal=journal), root=True)
+    assert said == f"hostboxd refused to start, and stays down until started: {ENGINE}"
+    write(tmp_path, "etc/hostbox/install_id", "0b9c\n")
+    probed = systemd(REFUSAL, journal, lambda argv: LINUX.get(" ".join(argv), ""))
+    with socket.create_server(("127.0.0.1", 0)) as held:
+        closed = held.getsockname()[1]
+    assert facts(tmp_path, closed, probed).hostboxd == said
+    out_of_reach = why_down(systemd(RETRYING, "hostbox: cannot reach Docker"), True)
+    assert out_of_reach == "hostboxd exited with status 1, and systemd starts it again"

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import tarfile
@@ -344,3 +345,24 @@ def test_the_templates_that_list_hosts_are_the_ones_whose_label_does():
     labelled = {p.parent.name for p in BASE.parent.glob("*/Dockerfile")
                 if "hostbox.egress_hosts" in p.read_text()}  # fmt: skip
     assert labelled == set(template.LISTS_HOSTS)
+
+
+def test_a_failed_build_says_the_last_lines_the_build_printed(tmp_path, monkeypatch):
+    """The legacy builder prints a RUN's output on stdout, and its exit on stderr."""
+    verify = "Unexpected trixie-security index: rebuild with the pinned snapshot."
+    stand_in = tmp_path / "docker"
+    stand_in.write_text(
+        "#!/bin/sh\nseq 1 30\n"
+        f"echo '{verify}'\necho 'E: Problem executing scripts'\n"
+        "echo \"The command 'apt-get update' returned a non-zero code: 100\" >&2\n"
+        "exit 1\n"
+    )
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    seen = []
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        template.docker("build", ".", step=seen.append)
+    said = failed.value.stderr
+    assert len(seen) == 32
+    assert said.index(verify) < said.index("returned a non-zero code: 100")
+    assert "\n1\n" not in said

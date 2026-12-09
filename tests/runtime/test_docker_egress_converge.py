@@ -8,11 +8,22 @@ from unittest.mock import Mock
 import pytest
 
 from hostbox.egress import docker as egress
+from hostbox.egress.proxy import Proxy
 from hostbox.runtime import base, uid_claims
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, DockerRuntime
+from tests.runtime.proxy_stdin import attached
 
 PROXY, OUT = f"{egress.NAME}-ours", egress.out_body("ours")["Name"]
 FIRST = "200003:200003"
+T = "2026-01-01T00:00:00Z"
+
+
+def guest(name: str) -> dict:
+    labels = {INSTALL: "ours", INSTANCE: f"i-{name}", MACHINE: f"m-{name}"}
+    return {"Id": f"g-{name}", "Config": {"Labels": labels},
+            "HostConfig": {"NetworkMode": f"hostbox-m-{name}"},
+            "State": {"Status": "running", "StartedAt": T, "OOMKilled": False,
+                      "ExitCode": 0}}  # fmt: skip
 
 
 def machine(name: str, index: int) -> dict:
@@ -24,15 +35,20 @@ def machine(name: str, index: int) -> dict:
 
 class World:
     """An engine that keeps state: networks and who joined them, one proxy, the
-    proxy's image, and the policy its process holds. Each request named in `fail`
-    fails once."""
+    proxy's image, and the policy its process holds, and a running guest on each
+    machine network, whose resolver is gone. Each request named in `fail` fails
+    once."""
 
     def __init__(self, proxy: str | None, fail: str = ""):
         self.networks = {n["Name"]: n for n in (machine("a", 0), machine("b", 1))}
         self.networks["stray"] = {"Id": "stray", "Name": "stray", "Labels": {}}
         self.joined: dict[str, dict[str, str]] = {name: {} for name in self.networks}
         self.images, self.fail, self.failed, self.starts = set(), fail, False, 0
-        self.proxy, self.held, self.calls, self.guests = None, None, [], []
+        self.proxy, self.held, self.calls = None, None, []
+        self.inspected = {g["Id"]: g for g in (guest("a"), guest("b"))}
+        self.guests = [{"Id": g["Id"], "State": "running",
+                        "Labels": g["Config"]["Labels"]}
+                       for g in self.inspected.values()]  # fmt: skip
         if proxy:
             self.images.add(proxy)
             running = {"Running": proxy != egress.tag(), "StartedAt": "0"}
@@ -53,6 +69,8 @@ class World:
         bare = path.split("?")[0]
         if bare == "/containers/json":
             return 200, self.guests
+        if bare.removesuffix("/json").removeprefix("/containers/") in self.inspected:
+            return 200, self.inspected[bare.split("/")[2]]
         if bare == f"/containers/{PROXY}/json":
             return (200, self.inspect()) if self.proxy else (404, {})
         if method == "DELETE" and bare == f"/containers/{PROXY}":
@@ -107,22 +125,25 @@ class World:
 
     def runtime(self) -> DockerRuntime:
         found = DockerRuntime("ours", Mock(request=self.request))
+        found.isolated = dict.fromkeys(self.inspected, T)
+        found.walled = {g.replace("g-", "i-"): g for g in self.inspected}
         world = self
 
-        async def start(container, argv, user, stdin=False):
-            if not world.failed and world.fail == "exec":
+        async def attach(container):
+            if not world.failed and world.fail == "attach":
                 world.failed = True
-                raise base.RuntimeUnavailable("injected: exec")
-            reader, sent = asyncio.StreamReader(), []
-            reader.feed_eof()
-            started = world.proxy["State"]["StartedAt"]
+                raise base.RuntimeUnavailable("injected: attach")
+            reader, writer = attached(Proxy(), taken := [])
+            started, write = world.proxy["State"]["StartedAt"], writer.write
 
-            def eof():
-                world.held = (started, json.loads(b"".join(sent)))
+            def held(data):
+                write(data)
+                world.held = (started, taken[-1])
 
-            return "e", reader, Mock(write=sent.append, write_eof=eof)
+            writer.write = held
+            return reader, writer
 
-        found._start = start
+        found._attach = attach
         return found
 
     def assert_converged(self, user=FIRST):
@@ -134,13 +155,21 @@ class World:
         assert self.held == (self.proxy["State"]["StartedAt"], egress.policy(machines))
 
 
+async def listed_behind(found: DockerRuntime) -> list[base.InstanceStatus]:
+    """A listing, then the proxy image's build it started behind it."""
+    listed = await found.list_instances()
+    if found.rebuild:
+        await found.rebuild
+    return listed
+
+
 STEPS = {
-    "stale": ["DELETE /containers/hostbox-egress-ours", "/build",
+    "stale": ["/build", "DELETE /containers/hostbox-egress-ours",
               "POST /networks/create", "/containers/create", "hostbox-m-a/connect",
-              "hostbox-m-b/connect", f"{PROXY}/start", "exec"],
+              "hostbox-m-b/connect", f"{PROXY}/start", "attach"],
     "current": ["stray/disconnect", "hostbox-m-a/disconnect", "hostbox-m-a/connect",
                 "hostbox-m-b/connect", f"/networks/{OUT}/connect",
-                f"{PROXY}/start", "exec"],
+                f"{PROXY}/start", "attach"],
 }  # fmt: skip
 
 
@@ -155,7 +184,12 @@ def test_the_next_pass_converges_after_any_one_step_fails(proxy, step):
         world.networks[OUT] = {"Id": OUT, "Name": OUT, "Labels": {}}
         world.joined[OUT] = {}
     found = world.runtime()
-    asyncio.run(found.list_instances())
+    if proxy == "stale":  # a listing builds the new image behind it
+        asyncio.run(listed_behind(found))
+        found.unbuilt = (0.0, "")  # as 10 seconds on, after a failed build
+        asyncio.run(listed_behind(found))
+    else:
+        asyncio.run(found.list_instances())
     assert world.failed
     asyncio.run(found.list_instances())
     world.assert_converged()
@@ -163,6 +197,7 @@ def test_the_next_pass_converges_after_any_one_step_fails(proxy, step):
 
 def test_a_converged_egress_is_left_alone():
     world = World(None)
+    world.images.add(egress.tag())
     found = world.runtime()
     asyncio.run(found.list_instances())
     world.assert_converged()
@@ -174,6 +209,7 @@ def test_a_converged_egress_is_left_alone():
 @pytest.mark.parametrize("held", ["both", "one"])
 def test_the_last_machine_leaving_empties_the_policy(held):
     world = World(None)
+    world.images.add(egress.tag())
     found = world.runtime()
     asyncio.run(found.list_instances())
     world.assert_converged()
@@ -207,8 +243,8 @@ def test_the_next_pass_sends_the_hosts_a_machine_has_now():
 @pytest.mark.parametrize("state", ["gone", "exited", "created", "running"])
 def test_an_egress_update_mends_the_proxy_and_never_makes_or_starts_a_guest(state):
     world = World(None)
-    if state != "gone":
-        world.guests = [{"Id": "g", "State": state, "Labels": {INSTANCE: "i-a"}}]
+    world.guests = [{"Id": "g", "State": state, "Labels": {INSTANCE: "i-a"}}]
+    world.guests *= state != "gone"
     found = world.runtime()
     found.allowed = lambda: {"m-a": ["new.example"]}
     update = found.update_egress("i-a", base.ProxyOnly(("new.example",), ()))

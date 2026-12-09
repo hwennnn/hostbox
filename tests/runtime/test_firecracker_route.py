@@ -107,3 +107,26 @@ def test_a_table_changed_or_gone_during_a_repair_is_not_adopted(
     monkeypatch.setattr(net, "run", load)
     mend(runtime)
     assert host.nat == NAT and runtime.nat_wanted == NAT
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_graceful_stop_ends_the_screen_first_and_syncs_whatever_it_does(
+    tmp_path, monkeypatch, fails
+):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    ran = []
+
+    async def inside(vm, argv, user, seconds):
+        ran.append((argv[-1], user, seconds))
+        if fails and argv[-1] == base.STOP_SCREEN:
+            raise base.RuntimeUnavailable("the vsock dropped")
+
+    monkeypatch.setattr(runtime, "_inside", inside)
+    asyncio.run(runtime._flush(None, 10))
+    kill = "kill -TERM -1"
+    assert ran == [(base.STOP_SCREEN, "desktop", base.SCREEN_SECONDS),
+                   (kill, "agent", 1), (kill, "desktop", 1), (fc.SETTLE, "init", 10),
+                   ("sync", "init", fc.FLUSH_SECONDS)]  # fmt: skip
+    ran.clear()
+    asyncio.run(runtime._flush(None, 0))
+    assert ran == [("sync", "init", fc.FLUSH_SECONDS)]

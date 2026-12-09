@@ -2,9 +2,10 @@
 # Starts the screen as the desktop user: Xvnc on a Unix socket only, the window
 # manager, and Chromium. hostboxd runs it as desktop; nothing starts it at boot.
 # `status` prints the size of a running screen, `screenshot` writes a PNG, and
-# `stop` ends every process of desktop's.
+# `stop` ends every process of desktop's; `browser` asks Chromium's broker.
 set -eu
 run=/run/hostbox-desktop home=/data/desktop x11=/tmp/.X11-unix
+broker=/usr/local/lib/hostbox/browser.py
 say() { echo "hostbox-desktop: $*" >&2; }
 [ "$(id -un)" = desktop ] || { say "run it as the desktop user"; exit 2; }
 export HOME=$home DISPLAY=:0 XAUTHORITY=$home/Xauthority
@@ -13,16 +14,30 @@ signal_desktop() {
         [ "$pid" = "$$" ] || kill -"$1" "$pid" 2>/dev/null || :
     done
 }
+# Chromium writes a new cookie to its profile up to 30 s after it gets it, and
+# SIGTERM ends it unwritten. Its windows closed through the window manager, it
+# writes and exits. One deadline of 5 s covers the search, every close, and the
+# wait, then the stop goes on: a page that holds its window open, or a slow X
+# server, holds no stop.
+quit_browser() {
+    pgrep -U "$(id -u)" -x chromium >/dev/null || return 0
+    timeout 5 bash -c 'for window in $(xdotool search --class chromium); do
+            wmctrl -i -c "$window" || :
+        done
+        while pgrep -U "$(id -u)" -x chromium >/dev/null; do sleep 0.1; done' || :
+}
 case ${1:-} in
 status)
     pgrep -U "$(id -u)" -x Xvnc >/dev/null || exit 1
     xdotool getdisplaygeometry || exit 2; exit 0 ;;
 screenshot) exec scrot - ;;
+browser) shift; exec python3 -I "$broker" ask "$@" ;;
 stop)
+    quit_browser
     signal_desktop TERM
     for _ in $(seq 30); do pgrep -U "$(id -u)" -x Xvnc >/dev/null || break; sleep 0.1; done
     signal_desktop KILL
-    exec rm -f /tmp/.X0-lock "$x11/X0" "$run/vnc.sock" "$run/size" ;;
+    exec rm -f /tmp/.X0-lock "$x11/X0" "$run/vnc.sock" "$run/browser.sock" "$run/size" ;;
 esac
 width=${1:-1280} height=${2:-800} page=${3:-about:blank}
 umask 077
@@ -49,8 +64,12 @@ xdotool getdisplaygeometry >/dev/null || { say "Xvnc did not start: $(tail -3 "$
 chmod 0600 "$x11/X0"
 chmod 0700 "$x11"
 setsid openbox </dev/null >"$home/openbox.log" 2>&1 &
+# Chromium's profile lock names the hostname, which each start of a machine on
+# Docker changes, so a lock its stop left would keep the browser shut for good.
+pgrep -U "$(id -u)" -x chromium >/dev/null || rm -f "$home/chromium/SingletonLock"
 # --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
-# helper, and a machine allows neither (docs/spec/desktop.md).
-setsid chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
+# helper, and a machine allows neither (docs/spec/desktop.md). The broker gives
+# Chromium its debugging channel on two pipes only it holds, not a port.
+setsid python3 -I "$broker" serve chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
     --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
     --start-maximized -- "$page" </dev/null >"$home/chromium.log" 2>&1 &

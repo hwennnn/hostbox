@@ -226,7 +226,7 @@ def test_an_upgrade_after_a_recovery_applies_what_the_slice_holds_or_asks(
 def test_a_recovery_keeps_the_caps_the_backup_saved(box, machine, release, tmp_path):
     host.install(box, release, FACTS)
     config = machine.root / CONFIG
-    text = config.read_text().replace("max_instances = 23", "max_instances = 2")
+    text = config.read_text().replace("max_instances = 22", "max_instances = 2")
     config.write_text(text.replace("mem_mib = 8192", "mem_mib = 1024"))
     newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb", b"new image")
     host.upgrade(box, newer, FACTS, SCHEMA_VERSION)
@@ -273,7 +273,7 @@ def test_a_recovery_short_of_memory_keeps_the_held_budget_and_doctor_warns(
     host.install(box, release, FACTS)
     short = replace(FACTS, mem_available_mib=2000)
     asked, _ = recovered(box, machine, release, capsys, short)
-    assert not asked and limits(machine) == (11776, 23, 8192, 56)
+    assert not asked and limits(machine) == (11776, 22, 8192, 56)
     now = host.pool_memory(box, short, lambda: None)
     [memory] = [row for row in report(short, now=now).findings if row.check == "Memory"]
     assert memory.verdict is Verdict.WARN and "sudo hostbox host resize" in memory.said

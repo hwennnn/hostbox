@@ -1,5 +1,7 @@
 import asyncio
 import random
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -99,6 +101,41 @@ def test_a_takeover_kills_the_agent_call_in_flight_first(screen, monkeypatch, ca
         assert killed and taken["controller"] == "human"
         assert typing.result()["code"] == "control_held"
     assert screen.server.app.state.controls[screen.machine["id"]].may_act("owner", T0)
+
+
+@pytest.mark.parametrize("call", ["screenshot", "action"])
+def test_a_takeover_while_the_agent_waits_refuses_its_call(screen, monkeypatch, call):
+    """Admitted after an early hand back, the call waits for the first takeover to end
+    the agent's input; a second takeover lands meanwhile, so the call must not run."""
+    real, ran = screen.runtime.exec, []
+    ending, release = threading.Event(), threading.Event()
+
+    async def pauses(instance, spec):
+        if spec.argv[-1] == INPUT and not ending.is_set():
+            ending.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        elif spec.argv[0] == "xdotool" or spec.argv[1:] == ["screenshot"]:
+            ran.append(spec.argv)
+        return await real(instance, spec)
+
+    monkeypatch.setattr(screen.runtime, "exec", pauses)
+    owner, agent = screen.client, screen.agent
+    did = (lambda: agent.screenshot("t")) if call == "screenshot" else (
+        lambda: act(agent))
+    control = screen.server.app.state.controls[screen.machine["id"]]
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(owner.desktop, "t", {"action": "takeover"})
+        assert ending.wait(5)
+        owner.desktop("t", {"action": "handback"})
+        waiting = pool.submit(code, did)
+        while not control.ended._waiters and not waiting.done():
+            time.sleep(0.01)
+        assert owner.desktop("t", {"action": "takeover"})["controller"] == "human"
+        release.set()
+        first.result()
+        assert waiting.result()["code"] == "control_held"
+    assert not ran
 
 
 def test_an_agent_asks_for_a_person_and_the_hand_back_answers(screen):
@@ -245,8 +282,9 @@ def test_a_call_that_returns_is_not_input_that_ended(monkeypatch, tmp_path, way)
         controls, store = Controls(), Store(tmp_path / "db")
         control, machine = controls.of("m", "i"), SimpleNamespace(instance_id="i")
         state = SimpleNamespace(store=store, controls=controls, runtime=Runtime())
+        admitted = control, control.epoch
         typing = asyncio.create_task(script(state, machine, "xdotool", "type", "--",
-                                            "hi", control=control))  # fmt: skip
+                                            "hi", admitted=admitted))  # fmt: skip
         while way == "kill fails" and not control.acting:
             await asyncio.sleep(0)
         if way != "kill fails":
@@ -297,7 +335,7 @@ def test_a_takeover_handed_back_early_ends_no_input_admitted_after(tmp_path):
         await ending.wait()
         await changed(state, control, Desktop(action="handback"), "owner", machine)
         free = unheld(state, machine)
-        act = script(state, machine, "xdotool", "type", "x", control=free)
+        act = script(state, machine, "xdotool", "type", "x", admitted=free)
         typing = asyncio.create_task(act)
         await asyncio.sleep(0.05)
         release.set()

@@ -4,7 +4,6 @@ MCP, and `hostbox doctor` say which machines run one older than the newest."""
 import asyncio
 import json
 from argparse import Namespace
-from time import monotonic
 
 import pytest
 from fastapi.testclient import TestClient
@@ -109,15 +108,17 @@ def test_reads_of_machines_never_wait_on_the_engine(served):
     runtime.templates.append(version("dev", "d3"))
     assert client.get("/v1/templates").status_code == 200  # as a build's reclaim does
 
+    asked = []
+
     async def hung():
-        await asyncio.sleep(3)
+        asked.append("a listing")  # on entry: a read that waits with a timeout shows
+        await asyncio.sleep(30)
         raise RuntimeUnavailable("the engine does not answer")
 
     runtime.list_templates = hung
     for path in ("/v1/machines", "/v1/machines/old"):
-        began = monotonic()
         answer = client.get(path).json()
-        assert monotonic() - began < 1, path
+        assert asked == [], f"{path} asked the engine for its templates"
         one = answer["machines"][0] if "machines" in answer else answer
         assert one["template"]["newerVersion"] == "d3"
 

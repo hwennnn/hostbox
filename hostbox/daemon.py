@@ -35,10 +35,11 @@ from hostbox.mcp.server import remote
 from hostbox.runtime.base import ProxyOnly, Runtime, RuntimeUnavailable
 from hostbox.runtime.disk_pool import DiskPool
 from hostbox.runtime.docker import DockerRuntime
+from hostbox.runtime.docker_socket import API
 from hostbox.runtime.fake import FakeRuntime
 from hostbox.runtime.firecracker import FirecrackerRuntime, disks_of
 from hostbox.runtime.uid_claims import configured
-from hostbox.store.store import Store
+from hostbox.store.store import SCHEMA_VERSION, NewerSchema, Store
 
 ADDRESS = "127.0.0.1"
 GRACE_SECONDS = 5
@@ -202,11 +203,24 @@ def machines(count: int) -> str:
     return f"{count} machine{'s' * (count != 1)}"
 
 
+def store_at(path: Path) -> Store:
+    """The database, or a refusal for one an upgrade left under an older release."""
+    try:
+        return Store(path)
+    except NewerSchema as why:
+        raise CannotStart(
+            f"{why}, newer than this release's {SCHEMA_VERSION}: install the newer "
+            "release again, then sudo hostbox host upgrade --rollback if this one is "
+            "wanted, which puts back the database from before the upgrade"
+        ) from why
+
+
 def made_by(kind: str, data: Path, how: str) -> None:
     """Refuses a runtime that cannot have made the stored machines, before its
     reconciler reads every disk as gone: the database's record, then Firecracker's
     disk folder, which a database made before the record also has."""
-    with closing(Store(data / "hostbox.sqlite3")) as store, store.transaction() as tx:
+    opened = store_at(data / "hostbox.sqlite3")
+    with closing(opened) as store, store.transaction() as tx:
         rows = tx.machines_at_work()
         live = {m.id for m in rows if m.state is not t.MachineState.DELETED}
         disks, made = disks_of(data, store.meta.install_id), store.meta.runtime
@@ -339,6 +353,12 @@ def started_runtime(
     try:
         version = asyncio.run(runtime.version())
     except RuntimeUnavailable as why:
+        if why.status == 400:  # it answered GET /version, which takes no parameter
+            said = " ".join(str(why.reason).split())  # one line, as status shows one
+            raise CannotStart(
+                f"Docker refuses hostbox's Engine API {API} ({said}): run a "
+                f"Docker Engine that serves API {API}, as Docker Engine 25 and newer do"
+            ) from why
         raise NotYet(f"cannot reach Docker: {why.reason}") from why
     wall = isolation(HOSTBOX_UP_WALL, False, runtime.capabilities().disk_limit)
     return runtime, {"runtime_version": version, **wall}

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
@@ -28,7 +29,7 @@ from hostbox.host.box import Box
 from hostbox.host.install import add_named_template, saved_config
 from hostbox.host.own import DATA
 from hostbox.host.plan import Refused
-from hostbox.host.release import add_rootfs
+from hostbox.host.release import Release, add_rootfs
 from hostbox.runtime.docker import (
     OWN_MOUNTS,
     VOLUMES_MOST,
@@ -73,21 +74,26 @@ RELEASE = Path(sys.prefix) / "release"
 
 def docker(*argv: str, text: bool = True, step=None) -> subprocess.CompletedProcess:
     """With `step`, each line the build prints goes there as it prints it: the legacy
-    builder prints a step's image id once it has made it; BuildKit makes none."""
+    builder prints a step's image id once it has made it; BuildKit makes none. The
+    legacy builder prints a RUN's own output there too, so a failure carries its last
+    lines before the engine's own."""
     env = os.environ | {"BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
     if step is None:
         return subprocess.run(
             ["docker", *argv], check=True, capture_output=True, text=text, env=env
         )
+    last = deque(maxlen=10)
     with TemporaryFile() as said:
         pipe = subprocess.PIPE
         with subprocess.Popen(["docker", *argv], stdout=pipe, stderr=said, env=env,
                               text=True, preexec_fn=dies_with_us) as child:  # fmt: skip
             for line in child.stdout:
                 step(line.rstrip())
+                last.append(line)
         said.seek(0)
         err = said.read().decode(errors="replace")
     if child.returncode:
+        err = "".join(last) + err
         raise subprocess.CalledProcessError(child.returncode, child.args, "", err)
     return subprocess.CompletedProcess(child.args, 0, "", err)
 
@@ -542,7 +548,10 @@ def release_manifest() -> dict:
 
 def base_version(manifest: dict) -> str | None:
     version = manifest.get("templates", {}).get("base", {}).get("version")
-    return version if re.fullmatch(r"[0-9a-f]{12}", str(version)) else None
+    if not re.fullmatch(r"[0-9a-f]{12}", str(version)):
+        return None
+    release = Release(RELEASE, manifest.get("version", ""), manifest["templates"], {})
+    return release.engine_version("base", lambda argv: docker(*argv[1:]).stdout)
 
 
 def owners_base(vm_host: bool) -> str | None:

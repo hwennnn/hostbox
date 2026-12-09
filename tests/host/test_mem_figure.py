@@ -62,7 +62,7 @@ def test_a_chosen_figure_is_recorded_admitted_and_kept(
     assert "4096 MiB of memory, 4505 MiB with what runs them, as --pool-mem-mib" in said
     saved = pool(machine)
     assert (saved["mem_mib"], saved["mem_budget_mib"], saved["max_instances"]) == (
-        4096, 4096, 8
+        4096, 4096, 7
     )
     now = host.pool_memory(box, TIGHT, lambda: None)
     assert (now.room_mib, now.short_mib) == (4352, 0)
@@ -129,9 +129,9 @@ def test_lowering_the_figure_under_what_machines_hold_asks_as_a_resize_does(
     before = (machine.root / "etc/hostbox/config.toml").read_text()
     asked = lowered(box, monkeypatch, capsys, yes=False)
     with pytest.raises(Refused, match="nothing is changed"):
-        host.install(box, release, AFTER, Options(mem_mib=512), resized=asked)
+        host.install(box, release, AFTER, Options(mem_mib=519), resized=asked)
     out = capsys.readouterr()
-    assert "Running machines reserve 3000 MiB, more than the new 512 MiB" in out.out
+    assert "Running machines reserve 3000 MiB, more than the new 519 MiB" in out.out
     assert "the kernel ends processes in them" in out.out
     assert "needs --yes" in out.err
     assert (machine.root / "etc/hostbox/config.toml").read_text() == before
@@ -141,9 +141,9 @@ def test_lowering_the_figure_under_what_machines_hold_asks_as_a_resize_does(
         capsys.readouterr().out
     )
     asked = lowered(box, monkeypatch, capsys, yes=True)
-    host.install(box, release, AFTER, Options(mem_mib=512), resized=asked)
+    host.install(box, release, AFTER, Options(mem_mib=519), resized=asked)
     assert "Running machines reserve 3000 MiB" in capsys.readouterr().out
-    assert pool(machine)["mem_budget_mib"] == 512
+    assert pool(machine)["mem_budget_mib"] == 519
 
 
 def test_the_list_says_what_a_figure_takes_from_other_work(
@@ -168,7 +168,7 @@ def test_the_list_says_what_a_figure_takes_from_other_work(
 def test_a_recovery_keeps_the_budget_the_slice_applies_and_asks_nothing(
     box, machine, release, tmp_path, capsys
 ):
-    heard(box, release, BUSY, Options(mem_mib=512))
+    heard(box, release, BUSY, Options(mem_mib=519))
     newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
     host.upgrade(box, newer, AFTER)
     host.install(box, newer, AFTER, Options(mem_mib=4096), resized=lambda *_: True)
@@ -178,11 +178,11 @@ def test_a_recovery_keeps_the_budget_the_slice_applies_and_asks_nothing(
     assert "4096 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
     assert "whether --pool-mem-mib chose it is not known" in err
     unit = machine.root / "etc/systemd/system/hostbox.slice"
-    unit.write_text(re.sub(r"MemoryMax=\d+M", "MemoryMax=563M", unit.read_text()))
+    unit.write_text(re.sub(r"MemoryMax=\d+M", "MemoryMax=570M", unit.read_text()))
     asked, err = recovered(box, machine, newer, capsys, AFTER)
     saved = pool(machine)
-    assert not asked and saved["mem_budget_mib"] == 512 == saved["mem_mib"]
-    assert "512 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
+    assert not asked and saved["mem_budget_mib"] == 519 == saved["mem_mib"]
+    assert "519 MiB for machines from the MemoryMax of hostbox.slice on disk" in err
     assert "--pool-mem-mib chose it, as the upgrade from 0.1.0 records" in err
 
 
@@ -199,13 +199,13 @@ def test_with_no_backup_the_slice_keeps_the_figure_but_not_that_it_was_chosen(
 def test_an_upgrade_after_a_recovery_keeps_the_figure_only_where_the_slice_holds_it(
     box, machine, release, tmp_path, capsys
 ):
-    heard(box, release, BUSY, Options(mem_mib=512))
+    heard(box, release, BUSY, Options(mem_mib=519))
     newer = release_at(tmp_path / "newer", "0.2.0", "bbbbbbbbbbbb")
     host.upgrade(box, newer, AFTER)
     third = release_at(tmp_path / "third", "0.3.0", "cccccccccccc")
     asked, err = recovered(box, machine, third, capsys, AFTER)
     assert not asked and host.installed_version(box) == "0.3.0"
-    assert pool(machine)["mem_budget_mib"] == 512 == pool(machine)["mem_mib"]
+    assert pool(machine)["mem_budget_mib"] == 519 == pool(machine)["mem_mib"]
     assert "--pool-mem-mib chose it, as the upgrade from 0.1.0 records" in err
     host.install(box, third, AFTER, Options(mem_mib=4096), resized=lambda *_: True)
     fourth = release_at(tmp_path / "fourth", "0.4.0", "dddddddddddd")
@@ -216,7 +216,7 @@ def test_an_upgrade_after_a_recovery_keeps_the_figure_only_where_the_slice_holds
 
 
 def test_a_figure_given_during_a_recovery_is_the_one_written(box, machine, release):
-    heard(box, release, BUSY, Options(mem_mib=512))
+    heard(box, release, BUSY, Options(mem_mib=519))
     stale = tomllib.loads((machine.root / "etc/hostbox/config.toml").read_text())
     chosen = size_pool(16384, 15300, 8, 240, overhead_mib=0, mem_mib=2048)
     assert tomllib.loads(written(stale, chosen))["pool"]["mem_mib"] == 2048

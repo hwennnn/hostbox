@@ -167,6 +167,7 @@ async def get_metrics(request: Request) -> Response:
         egress = await state.runtime.egress_counts()
     except RuntimeUnavailable:
         egress = {}
+    state.metrics.audit_lost.seen = state.store.lost
     text = state.metrics.publish(
         machines, slots, queue, state.host.budget,
         state.reconciler.orphans["disks"], violations, egress,

@@ -6,6 +6,7 @@ from api_page import CODE, PAGE, cells, section
 
 from hostbox.client.client import made_here
 from hostbox.domain.errors import HttpErrorCode
+from hostbox.domain.types import MachineState
 from hostbox.mcp.tools import TOOLS, for_scope, next_step, offered
 
 MOST_DESCRIPTION = 600
@@ -18,6 +19,7 @@ MESSAGES = (
     "said", "snapshot x is missing", "no snapshot x", "no operation x", "no job x",
     "no file x", "no secret x",
     "template t is not on this host; run hostbox template install t",
+    *(f"machine is {state}; said" for state in MachineState),
 )  # fmt: skip
 
 
@@ -42,9 +44,11 @@ def test_the_table_has_every_code_the_api_can_answer():
 def test_every_next_names_what_its_row_names():
     known = {tool.name for tool in TOOLS}
     for code, named in next_table():
+        by_state = code == "machine_not_running"
+        said = MESSAGES[-len(MachineState) :] if by_state else MESSAGES[:1]
         steps = [
-            next_step("suspend_machine", made_here(code, "said", retryable), known)
-            for retryable in (True, False)
+            next_step("suspend_machine", made_here(code, message, retryable), known)
+            for retryable, message in product((True, False), said)
         ]
         assert all(s.endswith(".") and "\n" not in s for s in steps), code
         found = {tool for tool in named & known if tool in " ".join(steps)}

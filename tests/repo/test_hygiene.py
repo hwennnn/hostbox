@@ -62,6 +62,11 @@ ALLOWED_IN |= dict.fromkeys(  # the agent template installs that CLI by its name
     ["docs/spec/runtime.md", "templates/agent/Dockerfile",
      "tests/templates/test_agent.py"], ALLOWED_IN["docs/spec/api.md"],
 )
+ALLOWED_IN |= dict.fromkeys(  # connect adds hostbox to that MCP client by its name
+    ["AGENTS.md", "docs/spec/hosts.md", "hostbox/cli/clients.py",
+     "hostbox/cli/parser.py", "tests/client/test_mcp_clients.py", "SETUP.md"],
+    ALLOWED_IN["docs/spec/api.md"],
+)  # fmt: skip
 OWN_PATH = "hwennnn/hostbox"
 PLACEHOLDER_TAILNETS = {"tail", "tail1234", "evil", "<tailnet>"}
 GONE = [

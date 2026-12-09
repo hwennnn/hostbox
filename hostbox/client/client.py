@@ -198,7 +198,7 @@ class Client:
         if token:
             self.headers["Authorization"] = f"Bearer {token}"
         if (parts := urlsplit(url)).hostname in LOOPBACK_NAMES:
-            self.headers["Host"] = f"127.0.0.1:{parts.port or 80}"
+            self.headers.setdefault("Host", f"127.0.0.1:{parts.port or 80}")
         # An http:// address with no transport of its own is spoken to through
         # http.client: importing httpx, and what it imports, takes 30 ms.
         # The plain path takes only the addresses it is proved equal to httpx on.
@@ -338,11 +338,13 @@ class Client:
     def request(
         self, method: str, path: str, *, body: dict | None = None,
         params: dict | None = None, key: str | None = None, confirm: str | None = None,
-        budget: float = RETRY_BUDGET_SECONDS, timeout=None,
+        budget: float = RETRY_BUDGET_SECONDS, timeout=None, revision: int | None = None,
     ) -> dict:  # fmt: skip
         headers = {"Idempotency-Key": key} if key else {}
         if confirm:
             headers["X-Confirm-Delete"] = confirm
+        if revision is not None:
+            headers["If-Match"] = str(revision)
         safe, attempt = method == "GET" or key is not None, 0
         deadline = monotonic() + budget
         while True:
@@ -409,6 +411,9 @@ class Client:
         asked = {"since": since} if since else None
         return self.request("GET", f"{machine_path(machine)}/metrics", params=asked)
 
+    def machine_egress(self, machine: str) -> dict:
+        return self.request("GET", f"{machine_path(machine)}/egress")
+
     def wait_events(
         self, after: int | None, machine: str | None, seconds: float
     ) -> dict:
@@ -446,12 +451,20 @@ class Client:
         asked = {"machineId": machine, "state": state}
         return self._every("operations", "/v1/operations", asked)
 
+    def audit(self, token=None, since=None, until=None) -> list[dict]:
+        """What tokens did, oldest first."""
+        asked = {"token": token, "since": since, "until": until}
+        return self._every("entries", "/v1/audit", asked)[::-1]
+
     def create(self, body: dict, key: str | None = None) -> dict:
         return self.request("POST", "/v1/machines", body=body, key=key or new_key())
 
-    def update(self, machine: str, body: dict, key: str | None = None) -> dict:
-        path = machine_path(machine)
-        return self.request("PATCH", path, body=body, key=key or new_key())
+    def update(
+        self, machine: str, body: dict, key: str | None = None,
+        revision: int | None = None,
+    ) -> dict:  # fmt: skip
+        path, key = machine_path(machine), key or new_key()
+        return self.request("PATCH", path, body=body, key=key, revision=revision)
 
     def act(
         self, machine: str, action: str, body: dict | None = None,
@@ -527,6 +540,9 @@ class Client:
     def desktop_action(self, machine: str, body: dict) -> dict:
         path = f"{machine_path(machine)}/desktop/actions"
         return self.request("POST", path, body=body)
+
+    def desktop_view(self, machine: str) -> dict:
+        return self.request("POST", f"{machine_path(machine)}/desktop/view")
 
     def screenshot(self, machine: str) -> bytes:
         return self.request("GET", f"{machine_path(machine)}/desktop/screenshot")

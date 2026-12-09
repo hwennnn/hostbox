@@ -24,6 +24,7 @@ PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"), ("POST", "/v1/session"))
 PAGES = re.compile(r"/|/m/[^/]+/screen")
 COOKIE = "hostbox_session"
 SESSION_SECONDS = 30 * 24 * 3600
+LINK, LINK_SECONDS = "hostbox_link", 12 * 3600
 NOT_FROM_A_PAGE = ("none", "same-origin")
 MCP = "/mcp"
 UPLOAD = re.compile(r"/v1/machines/[^/]+/files")
@@ -56,13 +57,14 @@ RULES = {
     ), PAIRED),
     **dict.fromkeys((
         "POST /v1/admin/reap", "POST /v1/admin/drain", "GET /v1/secrets",
-        "DELETE /v1/secrets/{name}",
+        "DELETE /v1/secrets/{name}", "GET /v1/audit",
     ), ALL),
     **dict.fromkeys((
         "GET /v1/host", "GET /v1/pool", "GET /v1/templates", "POST /v1/machines",
         "GET /v1/machines", f"DELETE {ONE}", f"POST {ONE}/fork",
         "GET /v1/snapshots", "DELETE /v1/snapshots/{id}",
-        "GET /v1/events/stream", "GET /v1/operations",
+        "GET /v1/events/stream", "GET /v1/operations", "POST /v1/runs",
+        "GET /v1/runs/{id}", "DELETE /v1/runs/{id}", "GET /v1/runs/{id}/events",
     ), WIDE),
     **dict.fromkeys((
         "GET /v1/operations/{id}", "GET /v1/snapshots/{id}", f"GET {ONE}",
@@ -71,6 +73,7 @@ RULES = {
         f"POST {ONE}/resume", f"PUT {ONE}/activity-leases/{{leaseId}}",
         f"DELETE {ONE}/activity-leases/{{leaseId}}", f"POST {ONE}/exec",
         f"GET {ONE}/files", f"PUT {ONE}/files", f"GET {ONE}/files/content",
+        f"GET {ONE}/egress",
     ), ANY),
 }  # fmt: skip
 
@@ -326,8 +329,64 @@ def session_live(value: str | None, token: str, now: datetime) -> bool:
     return compare_digest(mac.encode(), session_mac(token, rest).encode())
 
 
+def linked(session: str | None) -> bool:
+    """A session a watch link opened, as SESSION_KEY holds it."""
+    return bool(session) and session.startswith("w.")
+
+
+def make_link(token: str, machine: str, minted: str, now: datetime) -> str:
+    until = int(now.timestamp()) + LINK_SECONDS
+    rest = f"w.{until}.{machine}.{minted}.{secrets.token_urlsafe(16)}"
+    return f"{rest}.{session_mac(token, rest)}"
+
+
+def link_live(state, session: str, now: datetime) -> bool:
+    """A watch link's session before its hours end, while its token lives."""
+    _, until, _, minted, _ = (session.split(".") + [""] * 5)[:5]
+    if not until.isdecimal() or int(until) <= now.timestamp():
+        return False
+    owner_token(state)  # a rotation since the link was made ends it
+    if int(until) - LINK_SECONDS < getattr(state, "owner_since", 0):
+        return False
+    with state.store.read() as tx:
+        return minted == "owner" or tx.token_live(minted, now)
+
+
+async def link_ended(state, session: str) -> None:
+    """Returns when a watch link's session ends."""
+    while link_live(state, session, datetime.now(UTC)):
+        await asyncio.sleep(TOKEN_POLL_SECONDS)
+
+
+def by_link(request: Request, token: str) -> None:
+    """One machine's viewer, while the token that made the link lives."""
+    rest, _, mac = request.cookies[LINK].rpartition(".")
+    machine, path = (rest.split(".") + [""] * 3)[2], request.url.path
+    live = linked(rest) and link_live(request.app.state, rest, datetime.now(UTC))
+    live = live and compare_digest(mac.encode(), session_mac(token, rest).encode())
+    mine = f"/v1/machines/{machine}"
+    seen = (f"GET /m/{machine}/screen", f"GET {mine}", f"POST {mine}/access",
+            f"POST {mine}/desktop")  # fmt: skip
+    asked = f"{request.method} {path}"
+    if not live or (asked not in seen and not asked.startswith("GET /web/")):
+        if request.method == "GET" and PAGES.fullmatch(path):
+            return
+        if not live:
+            said = "this watch link has ended; ask for a new one"
+            raise ApiError(Http.INVALID_KEY, said)
+        said = "a watch link opens one machine's screen and nothing else"
+        raise ApiError(Http.PERMISSION_DENIED, said)
+    if request.method != "GET" and not own_origin(request):
+        said = "a change on the dashboard's cookie must come from its own page"
+        raise ApiError(Http.PERMISSION_DENIED, said)
+    request.state.signed_in = True
+    request.scope[SESSION_KEY] = rest
+
+
 def by_cookie(request: Request, token: str) -> None:
     value = request.cookies.get(COOKIE)
+    if LINK in request.cookies and not session_live(value, token, datetime.now(UTC)):
+        return by_link(request, token)
     page = request.method == "GET" and PAGES.fullmatch(request.url.path)
     if value is None and not page:
         raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
@@ -349,7 +408,8 @@ def by_cookie(request: Request, token: str) -> None:
 def owner_token(state) -> str:
     """Read again when its file changes, so rotate-owner takes hold with no
     restart. A file that is not a whole token leaves the last one in place. A
-    new token voids the pairing code, which was made to hand out the old one."""
+    new token voids the pairing code, which was made to hand out the old one,
+    and every unused watch link code, and every watch link made before it."""
     with suppress(OSError):
         found = state.token_file and state.token_file.stat()
         seen = found and (found.st_ino, found.st_mtime_ns)
@@ -358,16 +418,34 @@ def owner_token(state) -> str:
             if OWNER_FORM.fullmatch(text):
                 if text != state.token:
                     state.pairing.void()
+                    state.links.clear()
+                    state.owner_since = datetime.now(UTC).timestamp()
                 state.token, state.token_seen = text, seen
     return state.token
 
 
+def followed(request: Request) -> bool:
+    """A link to the viewer followed from another site's page, such as a chat:
+    a top-level GET of a page that changes nothing and, with no session, holds
+    nothing until its own page spends the code in its fragment."""
+    headers = request.headers
+    return (
+        request.method == "GET" and request.url.path != "/"
+        and PAGES.fullmatch(request.url.path)
+        and headers.get("sec-fetch-site", "none") not in NOT_FROM_A_PAGE
+        and headers.get("sec-fetch-mode") == "navigate"
+        and headers.get("sec-fetch-dest") == "document" and "origin" not in headers
+    )  # fmt: skip
+
+
 def admit(request: Request, token: str, counted: Callable) -> None:
     check_host(request)
-    refuse_a_browser(request)
-    require_json(request)
     CALLER.set(None)
     request.state.signed_in = False
+    if followed(request):
+        return  # The sign-in form, whatever cookie came with it.
+    refuse_a_browser(request)
+    require_json(request)
     if (request.method, request.url.path) in PUBLIC:
         return
     header = request.headers.get("authorization")

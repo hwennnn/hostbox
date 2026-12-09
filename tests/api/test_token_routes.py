@@ -110,7 +110,7 @@ def test_the_owner_token_follows_its_file_and_only_a_whole_token(tmp_path):
     path, first, second = tmp_path / "token", f"hbo_{'a' * 43}", f"hbo_{'b' * 43}"
     pairing = Pairing()
     state = SimpleNamespace(
-        token=first, token_file=path, token_seen=None, pairing=pairing
+        token=first, token_file=path, token_seen=None, pairing=pairing, links={1: 2}
     )
     pairing.make(NOW)
     for text in ("", "hbo_", f"{second}\n", first):
@@ -121,6 +121,6 @@ def test_the_owner_token_follows_its_file_and_only_a_whole_token(tmp_path):
         path.with_name("new").write_text(text)
         path.with_name("new").replace(path)
         assert owner_token(state) == text
-    assert pairing.live is None
+    assert pairing.live is None and state.links == {}
     path.unlink()
     assert owner_token(state) == first

@@ -23,3 +23,14 @@ def test_naming_the_marker_or_the_test_runs_it():
     named = f"{DOCKER}::test_smoke_passes_20_of_20_on_docker"
     for chosen in ((DOCKER, "-m", "docker"), (named,)):
         assert "test_smoke_passes_20_of_20_on_docker" in ran(*chosen)
+
+
+def test_a_folder_named_like_a_marker_runs_its_unmarked_tests_and_not_its_marked():
+    quota = "test_a_guest_filling_its_quota"
+    for folder, unmarked, marked in (
+        ("tests/isolation", "test_the_declared_control_drops", quota),
+        ("tests/load", "test_a_latency_target_is_the_worst_run", None),
+    ):
+        collected = ran(folder)
+        assert unmarked in collected
+        assert marked is None or marked not in collected

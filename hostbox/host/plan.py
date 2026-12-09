@@ -1,7 +1,10 @@
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
+from hostbox.domain.capabilities import DOCKER
+
 DEFAULT_MACHINE_MEM_MIB = 512
+SLOT_MIB = DEFAULT_MACHINE_MEM_MIB + DOCKER.overhead_mib
 CPU_SHARE = 8
 DISK_LEFT_FREE_GIB = 10
 POOL_RESERVE_GIB = 2
@@ -162,7 +165,7 @@ def budget_of(slice_mib: int) -> int:
 def held_pool(pool: Pool, budget: int, saved: bool) -> Pool:
     """The budget a slice holds, with a fresh pool's other limits sized to it."""
     held = replace(pool, mem_budget_mib=budget, slice_memory_max_mib=_slice_mib(budget))
-    most = min(budget // DEFAULT_MACHINE_MEM_MIB, pool.vcpu_budget, 64)
+    most = min(budget // SLOT_MIB, pool.vcpu_budget, 64)
     return held if saved else replace(
         held, max_instances=most, max_machine_mem_mib=min(budget, 8192)
     )
@@ -266,7 +269,7 @@ def pool_description(pool: Pool, limited: bool, fresh: Pool | None = None) -> st
             advice += f"{disks + 1} default machines need a pool of at least {room} GiB"
         else:
             limits = {
-                "memory": pool.mem_budget_mib // DEFAULT_MACHINE_MEM_MIB,
+                "memory": pool.mem_budget_mib // SLOT_MIB,
                 "vCPUs": pool.vcpu_budget,
                 "cap of 64": 64,
             }

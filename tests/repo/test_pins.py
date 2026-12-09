@@ -115,6 +115,7 @@ def test_a_download_that_is_not_the_pinned_uv_stops_the_release(tmp_path):
     (tmp_path / "pyproject.toml").write_text('version = "0.0.0"\n')
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     env["HOSTBOX_RELEASE_TREE"] = "1"  # a folder that is not a checkout
+    env["HOSTBOX_OLD_SNAPSHOT"] = "1"  # the pin's age is test_snapshot_pin's
     done = subprocess.run(
         ["sh", str(RELEASE)], cwd=tmp_path, env=env, capture_output=True, text=True
     )

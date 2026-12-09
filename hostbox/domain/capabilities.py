@@ -11,4 +11,4 @@ class Capabilities:
     copy_on_write: bool = False
 
 
-DOCKER = Capabilities(False, False, False, False, 0)
+DOCKER = Capabilities(False, False, False, False, 7)

@@ -1,6 +1,7 @@
 import os
 import shutil
 import stat
+import tarfile
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -10,6 +11,7 @@ from docker_rig import docker_runtimes
 from firecracker_rig import firecracker_runtimes, firecracker_template, proxy_python
 
 from hostbox import durable
+from hostbox.host.release import Release
 from hostbox.runtime import docker_socket, uid_claims
 
 __all__ = [
@@ -19,9 +21,30 @@ BEYOND_PYTHON = ("docker", "isolation", "kvm", "install", "load")
 NO = "#!/bin/sh\necho 'a test ran {}: give it a fake of its own' >&2\nexit 127\n"
 
 
+def marked(item, *names: str) -> bool:
+    """Its markers alone: its keywords also hold its folders' names, so every test
+    under tests/isolation/ would look marked `isolation`."""
+    return any(mark.name in names for mark in item.iter_markers())
+
+
+@pytest.fixture(autouse=True)
+def stand_in_images(monkeypatch):
+    """A release's stand-in archive, which is not one, holds the version its manifest
+    names on either image store."""
+    ids = Release.ids
+
+    def stand_in(self, template_id, whole=False):
+        path = self.folder / self.templates[template_id]["file"]
+        if path.is_file() and tarfile.is_tarfile(path):
+            return ids(self, template_id, whole)
+        return (self.templates[template_id]["version"],) * 2
+
+    monkeypatch.setattr(Release, "ids", stand_in)
+
+
 @pytest.fixture(autouse=True)
 def no_host_claims(request, tmp_path, monkeypatch):
-    if "kvm" not in request.keywords:
+    if not marked(request.node, "kvm"):
         monkeypatch.setattr(uid_claims, "CLAIMS", tmp_path / "no-run-folder" / "uids")
 
 
@@ -59,7 +82,7 @@ def reached_the_engine():
 @pytest.fixture(autouse=True)
 def no_engine_unless_marked(request, monkeypatch):
     """The gate runs with no Docker socket, so an unmarked test must not need one."""
-    if not any(mark in request.keywords for mark in BEYOND_PYTHON):
+    if not marked(request.node, *BEYOND_PYTHON):
         monkeypatch.setattr(docker_socket, "find_docker_socket", reached_the_engine)
 
 
@@ -68,7 +91,7 @@ def pytest_collection_modifyitems(config, items):
     Python, so a bare run on a shared computer builds nothing on its engine."""
     if config.option.markexpr or any("::" in arg for arg in config.args):
         return
-    beyond = [item for item in items if any(m in item.keywords for m in BEYOND_PYTHON)]
+    beyond = [item for item in items if marked(item, *BEYOND_PYTHON)]
     if beyond:
         config.hook.pytest_deselected(items=beyond)
         items[:] = [item for item in items if item not in beyond]

@@ -4,7 +4,7 @@ set -u
 
 usage() {
     cat <<'EOF'
-usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--owner] [--keep NAME | --check NAME] SSH-TARGET
+usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--owner] [--desktop | --browser | --keep NAME | --check NAME] SSH-TARGET
 Drives the host as its owner does, over SSH, in a client home of its own: one line
 a step, ok or FAILED, with its time; it stops at the first failure, after cleaning up.
   connect     hostbox connect ssh://SSH-TARGET
@@ -19,6 +19,11 @@ a step, ok or FAILED, with its time; it stops at the first failure, after cleani
               host's port N (default 80) do not, and the secret is not in the guest
   mcp         hostbox mcp lists its tools, creates a machine, execs, deletes it
   delete      deletes every machine, snapshot, secret, and token it made
+--desktop runs connect, token, and delete, and between them, in place of the rest, the
+agent's desktop journey on hostbox mcp alone: tests/journey/desktop_journey.py, whose
+steps print their own lines and the time from create to the first click landing.
+--browser does so with tests/journey/browser_journey.py, the browser by reference; it
+opens desktop_view's loopback link only when SSH-TARGET is this computer.
 It removes only what it made, by the name it recorded, and its last line says what it
 made and removed. Its paired token is the one live token, unused just after connect,
 that its first call with that token marks used.
@@ -34,10 +39,12 @@ Its home has no keychain of its own, so on a Mac the credential is kept in the
 EOF
 }
 
-config="" port=80 keep="" check="" owner=""
+config="" port=80 keep="" check="" owner="" desktop="" name=""
 while [ $# -gt 1 ]; do
     case "$1" in
     --owner) owner=--owner && shift && continue ;;
+    --desktop) desktop=desktop name=jr-desk && shift && continue ;;
+    --browser) desktop=browser name=jr-web && shift && continue ;;
     --ssh-config) config=$2 ;;
     --port) port=$2 ;;
     --keep) keep=$2 ;;
@@ -102,6 +109,10 @@ remove() {
 drop() { remove "$1" || return 1; gone "$1"; }
 cleanup() {
     [ -z "$server" ] || kill "$server" 2>/dev/null
+    # The desktop journey writes each record as it happens, so a signal loses none.
+    [ ! -f "$home/desktop" ] || while read -r what each; do
+        if [ "$what" = made ]; then track "$each"; else gone "$each"; fi
+    done <"$home/desktop"
     # Tokens go last, as the others are removed with them.
     for each in $(echo "$made" | tr ' ' '\n' | grep -v '^token:') $(echo "$made" | tr ' ' '\n' | grep '^token:'); do
         [ "$each" != "machine:$keep" ] || { kept="; kept $each" && continue; }
@@ -143,6 +154,13 @@ check_kept() {
     echo "note             $check was ${state:-not found}" >&4
     [ "$state" = running ] || as_all start "$check" >/dev/null || return 1
     want "$(in_guest "$check" 'cat /data/home/kept')" "kept by the journey"
+}
+
+desktop() {
+    said=$(hb token create "journey-two-$n" --json) && track "token:journey-two-$n" || return 1
+    case "${target#*@}" in localhost | 127.0.0.1 | ::1) JOURNEY_LOCAL=1 && export JOURNEY_LOCAL ;; esac
+    JOURNEY_OWN=$own JOURNEY_ALL=$all JOURNEY_TWO=$(echo "$said" | token_of) HOSTBOX_HOST=journey \
+        JOURNEY_RECORD="$home/desktop" python3 "$(dirname "$0")/../tests/journey/${desktop}_journey.py" "$name-$n"
 }
 
 if [ -n "$check" ]; then
@@ -250,6 +268,14 @@ delete() {
 keep_it() {
     hb start "$first" >/dev/null && hb exec "$first" -- 'echo kept by the journey > /data/home/kept'
 }
+
+if [ -n "$desktop" ]; then
+    step connect connect
+    step token tokens
+    desktop || { status=1 && exit 1; }
+    step delete delete
+    exit 0
+fi
 
 step connect connect
 step token tokens

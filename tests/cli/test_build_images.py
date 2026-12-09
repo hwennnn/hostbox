@@ -213,6 +213,8 @@ class Engine:
         if image not in self.images:
             raise Failed(f"docker {' '.join(argv)} failed: No such image: {image}")
         parent, tags, containers = self.images[image]
+        if argv[:2] == ("image", "inspect") and argv[-2] == builds.JSON:
+            return json.dumps([f"shop:{n}" for n in range(tags)]) + "\n"
         if argv[:2] == ("image", "inspect"):
             return f"{tags}\n"
         assert argv[:2] == ("rmi", "--no-prune"), argv

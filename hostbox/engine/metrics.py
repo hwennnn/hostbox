@@ -47,7 +47,9 @@ class Metrics:
         self.instance_cpu = gauge("hostbox_instance_cpu_seconds", "machine")
         self.disk_used = gauge("hostbox_disk_used_bytes", "machine")
         self.egress = EgressCounts()
+        self.audit_lost = Lost()
         self.registry.register(self.egress)
+        self.registry.register(self.audit_lost)
 
     def _add(self, kind, name: str, *labels: str, **more: object):
         said = name.removeprefix("hostbox_").replace("_", " ")
@@ -101,3 +103,14 @@ class EgressCounts:
         for key, count in sorted(self.seen.items()):
             family.add_metric(key, count)
         yield family
+
+
+class Lost:
+    """Entries of the audit trail dropped unwritten, as the store last counted."""
+
+    def __init__(self) -> None:
+        self.seen = 0
+
+    def collect(self):
+        said = "audit entries lost"
+        yield CounterMetricFamily("hostbox_audit_lost", said, value=self.seen)

@@ -2,11 +2,14 @@
 # The Debian snapshot pin in templates/base/snapshot.sh.
 # day: prints its day as YYYY-MM-DD, which a release records in its manifest.json.
 # check: prints its age in days, or exits 1 once it is older than max_days.
-# bump [YYYYMMDD]: moves it to that day's snapshot, today's by default, with the
-# Date of each suite's signed index there, which every apt update compares.
+# bump [YYYYMMDD]: moves it to that day's snapshot, by default the newest one that can no
+# longer change, with the Date of each suite's signed index there, which every apt update
+# compares. The archive imports some runs hours late, under the times they were made, so
+# a snapshot from less than settle_hours ago can still change its indices.
 set -eu
 
 max_days=14
+settle_hours=48
 pin=$(dirname "$0")/../templates/base/snapshot.sh
 
 usage() {
@@ -23,6 +26,10 @@ day)
 check)
     day=$(pinned)
     [ -n "$day" ] || { echo "$pin names no snapshot=YYYYMMDDT000000Z" >&2; exit 2; }
+    if [ "$day" -gt "$(date -u +%Y%m%d)" ]; then
+        echo "the Debian snapshot pin, $day, is after today, so no such snapshot exists" >&2
+        exit 1
+    fi
     days=$(( ($(date -u +%s) - $(epoch "$day")) / 86400 ))
     if [ "$days" -gt "$max_days" ]; then
         echo "the Debian snapshot pin, $day, is $days days old, past $max_days, so base would" \
@@ -32,10 +39,20 @@ check)
     echo "$days"
     ;;
 bump)
-    day=${2:-$(date -u +%Y%m%d)}
+    now=$(date -u +%s)
+    settled=$((now - settle_hours * 3600))
+    day=${2:-$(date -u -d "@$settled" +%Y%m%d 2>/dev/null || date -u -r "$settled" +%Y%m%d)}
     case "$day" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) usage ;; esac
-    if [ "$day" -lt "$(pinned)" ] || [ "$day" -gt "$(date -u +%Y%m%d)" ]; then
-        echo "$day is before the pin, $(pinned), or after today" >&2
+    at=$(epoch "$day") || usage
+    if [ "$at" -gt "$settled" ]; then
+        echo "$day's snapshot began less than $settle_hours hours ago, so the archive can" \
+            "still import runs from before it that change its indices: name an older day" >&2
+        exit 2
+    elif [ $(( (now - at) / 86400 )) -gt "$max_days" ]; then
+        echo "$day is more than $max_days days old, which scripts/release.sh refuses" >&2
+        exit 2
+    elif [ "$day" -lt "$(pinned)" ] && [ "$(epoch "$(pinned)")" -le "$settled" ]; then
+        echo "$day is before the pin, $(pinned), whose snapshot can no longer change" >&2
         exit 2
     fi
     script=$(sed "s/^snapshot=.*/snapshot=${day}T000000Z/" "$pin")

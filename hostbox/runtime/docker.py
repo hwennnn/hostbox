@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import contextvars
 import io
 import json
 import logging
@@ -120,6 +121,14 @@ KILL_SECONDS = 5
 KILL_LOOK_SECONDS = 0.05
 PROC = Path("/proc")  # the engine's host's, where hostboxd runs on it
 POLICY_SECONDS = 10  # a send holds the lock every sender waits for
+# A stalled helper holds its lane until its engine call times out, 30 s, and the rest
+# go on, while hundreds of guests after an upgrade put 4 helpers on the engine at once.
+HELPERS = 4
+REBUILD_AFTER = 10  # seconds a failed proxy build answers for, under one 15 s pass
+# A listing renews the guests' leases, so it waits on no build of the proxy image.
+LISTING = contextvars.ContextVar("listing", default=False)
+UNBUILT = "{}: the allowlist machines keep running with no egress until a later pass \
+builds it"
 PROXY = ""  # an exec in the proxy runs as the proxy's own user
 SENT = "sent the proxy %s its policy, %d machine network(s), %s after it started at \
 %s, on try %d"
@@ -381,6 +390,19 @@ async def helper_said(reader: asyncio.StreamReader) -> bytes:
     return kept
 
 
+async def proxy_said(reader: asyncio.StreamReader, tag: str) -> dict:
+    """The proxy's answer to the line sent with `tag`. A line before it answers
+    another sender, or what a send cut short left on the proxy's stdin."""
+    kept = b""
+    async for _, data in frames(reader):
+        *lines, kept = (kept + data).split(b"\n")
+        for line in lines:
+            with suppress(ValueError, AttributeError):
+                if (said := json.loads(line)).get("id") == tag:
+                    return said
+    return {}
+
+
 def _links_to(link: Path, owner: str) -> bool:
     try:
         return os.readlink(link) == owner
@@ -391,6 +413,10 @@ def _links_to(link: Path, owner: str) -> bool:
 def _started(inspected: dict[str, Any] | None) -> str | None:
     """A process's start time names it: a restart is a new one."""
     return ((inspected or {}).get("State") or {}).get("StartedAt")
+
+
+def _made(proxy: dict[str, Any]) -> tuple[str, str]:
+    return proxy["Config"]["Image"], proxy["Config"].get("User")
 
 
 def _since(started: str | None) -> str:
@@ -410,6 +436,10 @@ def _status(inspected: dict[str, Any]) -> base.InstanceStatus:
     reason = ended if phase == "exited" else None
     begun = datetime.fromisoformat(state["StartedAt"])
     return base.InstanceStatus(labels[INSTANCE], labels[MACHINE], phase, reason, begun)
+
+
+class _Unbuilt(base.RuntimeUnavailable):
+    """No proxy image, so no helper ran: the guest is not proven to keep anything."""
 
 
 class _Turn(asyncio.Lock):
@@ -596,6 +626,7 @@ class DockerRuntime:
         `proxy_built` records the proxy image this hostboxd builds, for the purge."""
         self.install_id, self.holding, self.made = install_id, holding, made
         self.proxy_built, self.proxy_noted = proxy_built, False
+        self.unbuilt = (0.0, "")  # until when a failed build answers, and its words
         self.execs = execs
         self.before, self.named = before, named
         self.uids = uids or configured({})
@@ -612,6 +643,7 @@ class DockerRuntime:
         self._declared: dict[str, tuple[str, ...]] = {}
         self.picking_network, self.sending = asyncio.Lock(), asyncio.Lock()
         self.building, self.keeping = asyncio.Lock(), asyncio.Lock()
+        self.rebuild: asyncio.Task[None] | None = None  # a listing's build, behind it
         self.newest: str | None = None
         self.put_back, self._held_last = 0, {"templates": set(), "volumes": set()}
         self._unheld = ""  # why the pass last could not make the volumes' holder
@@ -621,6 +653,7 @@ class DockerRuntime:
         self.egress_owner, self.proxy_uid = f"{install_id}/egress", None
         self.sent: tuple[str | None, bytes] = (None, b"")
         self.isolated: dict[str, str] = {}
+        self.walled: dict[str, str] = {}  # the guest each instance's helper ran in
         self.trusted: dict[str, str | None] = {}
         self.isolating: dict[str, _Turn] = {}
         self._pumps: set[asyncio.Task] = set()
@@ -1563,8 +1596,12 @@ class DockerRuntime:
                 await self._ensure_image()
             tree = disk_tree(int(labels[UID]))
             await self.engine.request("PUT", f"{path}/archive?path=/data", tree)
+            if built:
+                await self._unjoin(inspected)
             await self.engine.request("POST", f"{path}/start")
             _, inspected = await self.engine.request("GET", f"{path}/json")
+        elif built := inspected["HostConfig"]["NetworkMode"] != "none":
+            await self._ensure_image()  # before the guest's turn, which listings take
         await self._isolate(inspected, built)
         if isinstance(spec.network, base.ProxyOnly):
             await self._egress()
@@ -1578,27 +1615,70 @@ class DockerRuntime:
         summary = await self._summary(instance_id)
         if summary is None or summary["State"] != "running":
             raise base.RuntimeUnavailable(f"{instance_id} is not running")
-        await self._egress()
+        try:
+            await self._egress()
+        except base.RuntimeUnavailable:
+            request = self.engine.request
+            async with self.sending:  # so no swap lands between the look and the delete
+                found, proxy = await request("GET", f"/containers/{self.proxy}/json")
+                if found == 200 and proxy["Config"]["Image"] != egress.tag():
+                    # An older proxy takes no policy from this release, so it cannot
+                    # take this change: no proxy refuses everything until one runs.
+                    await request("DELETE", f"/containers/{proxy['Id']}?force=1")
+                    self.sent = (None, b"")
+            raise
 
-    async def _isolate(self, inspected: dict[str, Any], built=False) -> None:
+    async def _isolate(self, inspected: dict[str, Any], built=False) -> bool:
         """A guest on a network is ready only once its network namespace has lost
         the engine's resolver: after a failed helper, a crash, or a restart too.
         A guest that keeps it is removed. `built`: the launch that started it has
-        just checked the proxy image, which the helper runs."""
+        just checked the proxy image, which the helper runs. A guest kept with no
+        image raises _Unbuilt. True once it ran."""
         state, guest = inspected["State"], inspected["Id"]
         on_network = inspected["HostConfig"]["NetworkMode"] != "none"
         if not on_network or state["Status"] != "running":
-            return
+            return False
+        instance = inspected["Config"]["Labels"].get(INSTANCE, "")
         async with self._turn(guest):
             if self.isolated.get(guest) == state["StartedAt"]:
-                return
+                return False
+            if guest in self.isolated or self.walled.get(instance, guest) != guest:
+                await self._unjoin(inspected)  # started again, or replaced, in this run
+            if not built:
+                await self._image_or_rebuild(egress.tag())
             try:
-                await self._deny_dns(inspected["Name"].lstrip("/"), built)
+                await self._deny_dns(inspected["Name"].lstrip("/"))
             except BaseException:
                 self.isolated.pop(guest, None)
+                self.walled.pop(instance, None)
                 await self.engine.request("DELETE", f"/containers/{guest}?v=1&force=1")
                 raise
             self.isolated[guest] = state["StartedAt"]
+            self.walled[instance] = guest
+            return True
+
+    async def _unjoin(self, inspected: dict[str, Any]) -> None:
+        """Each start of a guest gets a new network namespace, with the resolver
+        again: the engine deletes a container's sandbox when it stops. So before a
+        new container, or one started again, runs there, the proxy leaves its
+        network until that start's helper has run."""
+        name, request = inspected["HostConfig"]["NetworkMode"], self.engine.request
+        async with self.sending:
+            self.walled.pop(inspected["Config"]["Labels"].get(INSTANCE, ""), None)
+            found, proxy = await request("GET", f"/containers/{self.proxy}/json")
+            if found == 200 and name in (proxy["NetworkSettings"]["Networks"] or {}):
+                body = {"Container": proxy["Id"], "Force": True}
+                await request("POST", f"/networks/{name}/disconnect", body)
+
+    async def _current(self, instance: str) -> bool:
+        """Whether the guest whose helper ran for this instance still runs in the
+        start it ran in, so no other container or start stands on a stale record."""
+        if (guest := self.walled.get(instance)) is None:
+            return False
+        found, inspected = await self.engine.request("GET", f"/containers/{guest}/json")
+        state = inspected.get("State") or {} if found == 200 else {}
+        started = state.get("Status") == "running" and state.get("StartedAt")
+        return bool(started) and self.isolated.get(guest) == started
 
     @asynccontextmanager
     async def _turn(self, guest: str) -> AsyncIterator[None]:
@@ -1617,6 +1697,7 @@ class DockerRuntime:
     async def _forget(self, guest: str) -> None:
         async with self._turn(guest):
             self.isolated.pop(guest, None)
+            self.walled = {i: g for i, g in self.walled.items() if g != guest}
             self.trusted.pop(guest, None)
 
     async def _ensure_network(self, spec: base.InstanceSpec) -> tuple:
@@ -1646,15 +1727,23 @@ class DockerRuntime:
     async def _egress(self) -> None:
         """Each call compares the whole egress with what the engine holds and mends
         every difference, whatever happened before: the proxy runs this package's
-        image, joins its route out and every machine network at its own address and
-        no other network, and its process holds the policy for those networks."""
+        image, joins its route out and each machine network at its own address and
+        no other network, and its process holds the policy for every machine network.
+        It joins a machine network only once that guest's resolver is gone, and
+        keeps a join in place: while the guest has the resolver, the resolver
+        answers the proxy's address, asked backwards, with the install's id."""
         request = self.engine.request
+        if self.sent[0] is None:
+            await self._before_swap()
         async with self.sending:
             networks = await self._list("networks", egress.HOSTS)
             if not networks:
                 found, proxy = await request("GET", f"/containers/{self.proxy}/json")
                 running = found == 200 and proxy["State"]["Running"]
-                if running and self.sent != (_started(proxy), self._policy([])):
+                if running and proxy["Config"]["Image"] != egress.tag():
+                    await request("DELETE", f"/containers/{self.proxy}?force=1")
+                    self.sent = (None, b"")
+                elif running and self.sent != (_started(proxy), self._policy([])):
                     await self._send_policy()
                 return
             out = egress.out_body(self.install_id)
@@ -1671,8 +1760,10 @@ class DockerRuntime:
             if out["Name"] not in joined:
                 body = {"Container": proxy["Id"]}
                 await request("POST", f"/networks/{out['Name']}/connect", body)
-            for name, address in wanted.items():
-                if joined.get(name) != address:
+            for net in networks:
+                name, address = net["Name"], wanted[net["Name"]]
+                instance = net["Labels"][INSTANCE]
+                if joined.get(name) != address and await self._current(instance):
                     config = {"IPAMConfig": {"IPv4Address": address}}
                     body = {"Container": proxy["Id"], "EndpointConfig": config}
                     await request("POST", f"/networks/{name}/connect", body)
@@ -1680,6 +1771,33 @@ class DockerRuntime:
                 await self._authority()
             if self.sent != (_started(proxy), self._policy(networks)):
                 await self._send_policy()
+
+    async def _before_swap(self) -> None:
+        """A proxy of another image or user is replaced. Its image is built, and the
+        helper of each running guest runs, while it still serves: a helper acts in
+        its guest's network namespace alone. So the new proxy joins every machine
+        network and takes the policy in one pass, and egress stops for the swap.
+        With no proxy, its image is built here too, outside the senders' lock."""
+        request = self.engine.request
+        found, proxy = await request("GET", f"/containers/{self.proxy}/json")
+        if found == 200 and _made(proxy) == (egress.tag(), self._proxy_user()):
+            return
+        if not await self._list("networks", egress.HOSTS):
+            return  # removed, with no machine for a new one to serve
+        await self._ensure_image()  # before the lock each sender and listing waits for
+        if found != 200:
+            return
+        lanes = asyncio.Semaphore(HELPERS)
+
+        async def isolate(summary: dict[str, Any]) -> None:
+            path = f"/containers/{summary['Id']}/json"
+            async with lanes:
+                listed, reply = await request("GET", path)
+                with suppress(base.RuntimeUnavailable):
+                    _ = listed == 200 and await self._isolate(reply, built=True)
+
+        guests = await self._list("containers/json", INSTANCE)
+        await asyncio.gather(*map(isolate, guests))
 
     def _policy(self, networks: list[dict[str, Any]]) -> bytes:
         entries = egress.policy(networks, self.grant, self.allowed and self.allowed())
@@ -1748,52 +1866,84 @@ class DockerRuntime:
     async def _ensure_image(self) -> None:
         """The proxy and the resolver helper run this package's proxy image, built
         here if the engine lacks it. What its build made is recorded once a run, so a
-        run killed before it recorded is made up for by the next."""
+        run killed before it recorded is made up for by the next. Its caller holds
+        no lock a listing waits for; under one, `_image_or_rebuild`."""
         request, image = self.engine.request, egress.tag()
+        if LISTING.get():
+            return await self._image_or_rebuild(image)
         async with self.building:
             if (await request("GET", f"/images/{image}/json"))[0] == 404:
+                if time.monotonic() < self.unbuilt[0]:
+                    raise _Unbuilt(self.unbuilt[1])
                 if self.proxy_built:  # what the engine held is kept before the build
                     listed = (await request("GET", "/images/json?all=1"))[1]
                     ids = [x["Id"] for x in listed]
                     await asyncio.to_thread(self.proxy_built, image, ids, [])
                 built = f"/build?t={quote(image)}&labels={quote(egress.IMAGE_LABELS)}"
-                with suppress(ValueError):  # the build answers in many documents
+                with suppress(ValueError, base.RuntimeUnavailable):  # in documents
                     await request("POST", built, egress.context(), timeout=600)
                 if (await request("GET", f"/images/{image}/json"))[0] == 404:
                     if self.proxy_built:  # no build, so no listing to claim by
                         await asyncio.to_thread(self.proxy_built, image, None, [])
                     said = f"the proxy image {image} did not build"
-                    raise base.RuntimeUnavailable(said)
-                self.proxy_noted = False
+                    if not self.unbuilt[1]:
+                        logging.warning(UNBUILT.format(said))
+                    self.unbuilt = (time.monotonic() + REBUILD_AFTER, said)
+                    raise _Unbuilt(said)
+                if self.unbuilt[1]:
+                    logging.info("the proxy image %s built", image)
+                self.proxy_noted, self.unbuilt = False, (0.0, "")
             if self.proxy_built and not self.proxy_noted:
-                await asyncio.to_thread(
-                    self.proxy_built, image, None, await self._chain(image)
-                )
+                chain, rooted = await self._chain(image)
+                await asyncio.to_thread(self.proxy_built, image, None, chain, rooted)
                 self.proxy_noted = True
 
-    async def _chain(self, image: str) -> list[str]:
-        """The image's id, then each parent's, as the engine links them."""
+    async def _image_or_rebuild(self, image: str) -> None:
+        """For a listing, and under any lock a listing waits for: builds nothing and
+        waits for no build. An image the engine lacks, or one it cannot be asked
+        about, raises _Unbuilt at once, and one build runs behind, as does the
+        record of an image this run has not noted."""
+        found = 0
+        with suppress(base.RuntimeUnavailable):
+            found = (await self.engine.request("GET", f"/images/{image}/json"))[0]
+        if found == 200 and (self.proxy_noted or not self.proxy_built):
+            return
+        if self.rebuild is None or self.rebuild.done():
+            self.rebuild = asyncio.create_task(self._behind())
+        if found != 200:
+            said = self.unbuilt[1] or f"the proxy image {image} is being built"
+            raise _Unbuilt(said)
+
+    async def _behind(self) -> None:
+        LISTING.set(False)  # in this task's own context
+        with suppress(base.RuntimeUnavailable, OSError, ValueError):  # said once
+            await self._ensure_image()
+
+    async def _chain(self, image: str) -> tuple[list[str], bool]:
+        """The image's id, then each parent's, as the engine links them, and whether
+        the walk reached the one with no parent."""
         chain: list[str] = []
         while image and len(chain) < 128:
             found, said = await self.engine.request("GET", f"/images/{image}/json")
             if found != 200:
-                break
+                return chain, False
             chain.append(said["Id"])
             image = said.get("Parent") or ""
-        return chain
+        return chain, not image
 
     async def _ensure_proxy(self, out: str) -> dict[str, Any]:
         """The proxy runs this package's proxy image."""
         request, image = self.engine.request, egress.tag()
         path = f"/containers/{self.proxy}"
         found, proxy = await request("GET", f"{path}/json")
-        uid = self._proxy_uid()
-        user = f"{uid}:{uid}"
-        made = found == 200 and (proxy["Config"]["Image"], proxy["Config"]["User"])
+        user = self._proxy_user()
+        made = found == 200 and _made(proxy)
+        if made != (image, user):
+            await self._image_or_rebuild(image)  # an older proxy serves meanwhile
         if made and made != (image, user):
             found, _ = await request("DELETE", f"{path}?force=1")
+            self.sent = (None, b"")
         if found != 200:
-            await self._ensure_image()
             body = egress.create_body(self.install_id, image, out, user)
             await request("POST", f"/containers/create?name={self.proxy}", body)
             found, proxy = await request("GET", f"{path}/json")
@@ -1803,6 +1953,10 @@ class DockerRuntime:
             await request("POST", f"{path}/start")
             _, proxy = await request("GET", f"{path}/json")
         return proxy
+
+    def _proxy_user(self) -> str:
+        uid = self._proxy_uid()
+        return f"{uid}:{uid}"
 
     def _proxy_uid(self) -> int:
         """A uid from the microVMs' part of the guests' range, claimed by a link to
@@ -1818,10 +1972,8 @@ class DockerRuntime:
             raise base.RuntimeUnavailable("no uid is free for the proxy")
         return self.proxy_uid
 
-    async def _deny_dns(self, guest: str, built: bool) -> None:
+    async def _deny_dns(self, guest: str) -> None:
         request, name = self.engine.request, f"{guest}-dns"
-        if not built:
-            await self._ensure_image()
         body = egress.deny_dns_body(egress.tag(), guest, self.install_id)
         await request("DELETE", f"/containers/{name}?force=1")
         try:
@@ -1839,25 +1991,22 @@ class DockerRuntime:
         request = self.engine.request
         for tried in range(1, 51):
             _, before = await request("GET", f"/containers/{self.proxy}/json")
+            if not ((before or {}).get("State") or {}).get("Running"):
+                raise base.RuntimeUnavailable(f"{self.proxy} is not running")
             networks = await self._list("networks", egress.HOSTS)
-            ran, reader, writer = await self._start(
-                self.proxy, egress.POLICY, PROXY, stdin=True
-            )
-            sent = self._policy(networks)
+            reader, writer = await self._attach(self.proxy)
+            sent, tag = self._policy(networks), token_hex(8)
             try:
-                writer.write(sent)
-                writer.write_eof()
+                writer.write(egress.asked(sent, tag))
                 async with asyncio.timeout(POLICY_SECONDS):
-                    said = await helper_said(reader)
+                    said = await proxy_said(reader, tag)
             except TimeoutError:
                 # Given up, so the lock goes to the next sender, which reads anew.
                 raise base.RuntimeUnavailable("the proxy took no policy") from None
             finally:
                 writer.close()
-            ended = (await request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]
-            if ended:
-                SAID.debug("the proxy took no policy on try %d: exit %d, %r",
-                           tried, ended, said[-200:])  # fmt: skip
+            if not said.get("ok"):
+                SAID.debug("the proxy took no policy on try %d: %r", tried, said)
                 await asyncio.sleep(0.1)
                 continue
             _, after = await request("GET", f"/containers/{self.proxy}/json")
@@ -1868,7 +2017,12 @@ class DockerRuntime:
                           tried)  # fmt: skip
             self.sent = (started, sent)
             return
-        raise base.RuntimeUnavailable(f"the proxy took no policy: {said[-200:]!r}")
+        raise base.RuntimeUnavailable(f"the proxy took no policy: {said!r}")
+
+    async def _attach(self, container: str):
+        """The running proxy's own stdin and stdout, through the engine's attach."""
+        path = f"/containers/{container}/attach?stream=1&stdin=1&stdout=1"
+        return await self.engine.request("POST", path, attach=True)
 
     async def keep_policy(self, again: float = 1) -> None:
         """The proxy holds its policy in memory alone, and the engine starts it again
@@ -1888,7 +2042,8 @@ class DockerRuntime:
                 finally:
                     writer.close()
             except (base.RuntimeUnavailable, OSError, ValueError) as why:
-                logging.warning("the proxy's policy waits for the engine: %s", why)
+                if not isinstance(why, _Unbuilt):  # which the build says once
+                    logging.warning("the proxy's policy waits for the engine: %s", why)
             await asyncio.sleep(again)
 
     async def _summary(self, instance_id: str) -> dict[str, Any] | None:
@@ -1917,10 +2072,10 @@ class DockerRuntime:
                 await self._egress()
 
     async def _remove(self, container: str, labels: dict, grace_seconds: int) -> None:
-        for user in ("agent", "desktop") if grace_seconds > 0 else ():
+        for user, command, seconds in base.GRACE if grace_seconds > 0 else ():
             with suppress(base.RuntimeUnavailable):
-                argv = [*base.SHELL, "kill -TERM -1"]
-                await self.capture(container, argv, exec_as(labels, user))
+                argv = [*base.SHELL, command]
+                await self.capture(container, argv, exec_as(labels, user), seconds)
         path = f"/containers/{container}"
         stop = f"{path}/stop?signal=SIGTERM&t={grace_seconds}"  # not the image's
         await self.engine.request("POST", stop, timeout=grace_seconds + 30)
@@ -1932,21 +2087,46 @@ class DockerRuntime:
         raise base.RuntimeUnavailable(f"{container} is still there after removal")
 
     async def list_instances(self) -> list[base.InstanceStatus]:
+        token = LISTING.set(True)  # in this call's context, and each task it makes
+        try:
+            return await self._listed()
+        finally:
+            LISTING.reset(token)
+
+    async def _listed(self) -> list[base.InstanceStatus]:
         # Read before the listing, so a guest made since is kept.
         recorded = set(self.isolated | self.trusted)
         found = await self._list("containers/json", INSTANCE)
         for gone in recorded - {summary["Id"] for summary in found}:
             await self._forget(gone)
-        paths = [f"/containers/{summary['Id']}/json" for summary in found]
+        lanes, waiting = asyncio.Semaphore(HELPERS), set()
+
+        async def look(summary: dict[str, Any]) -> dict[str, Any] | None:
+            async with lanes:
+                path = f"/containers/{summary['Id']}/json"
+                listed, reply = await self.engine.request("GET", path)
+                try:
+                    ran = listed == 200 and await self._isolate(reply)
+                except _Unbuilt:  # kept, and not ready, so the reconciler leaves it
+                    waiting.add(summary["Id"])
+                    ran = False
+                except base.RuntimeUnavailable:
+                    return None
+            if ran:  # joined as its own helper ends, not after every other's
+                with suppress(base.RuntimeUnavailable):
+                    await self._egress()
+            return reply if listed == 200 else None
+
+        replies = [x for x in await asyncio.gather(*map(look, found)) if x]
         with suppress(base.RuntimeUnavailable):
             await self._egress()
         found = []
-        for path in paths:
-            listed, reply = await self.engine.request("GET", path)
+        for reply in replies:
+            if reply["Id"] in waiting:
+                found.append(replace(_status(reply), phase="starting"))
+                continue
             with suppress(base.RuntimeUnavailable):
-                if listed == 200:
-                    await self._isolate(reply)
-                    found.append(await self._trusted_status(reply))
+                found.append(await self._trusted_status(reply))
         seen = {status.instance_id for status in found}
         return found + [
             base.InstanceStatus(
@@ -1995,16 +2175,20 @@ class DockerRuntime:
         start = f"/exec/{reply['Id']}/start"
         return reply["Id"], *await self.engine.request("POST", start, {}, attach=True)
 
-    async def capture(self, container: str, argv: list[str], user: str) -> None:
-        _, reader, writer = await self._start(container, argv, user)
+    async def capture(
+        self, container: str, argv: list[str], user: str, seconds: float = 30
+    ) -> None:
+        writer = None
         try:
-            async with asyncio.timeout(30):
+            async with asyncio.timeout(seconds):  # the exec's start counts as well
+                _, reader, writer = await self._start(container, argv, user)
                 async for _ in frames(reader):
                     pass
         except TimeoutError as error:
             raise base.RuntimeUnavailable(f"{argv[0]} did not end") from error
         finally:
-            writer.close()
+            if writer is not None:
+                writer.close()
 
     async def exec(self, instance_id: str, spec: base.ExecSpec) -> _Exec:
         with base.unsent():
@@ -2101,21 +2285,25 @@ class DockerRuntime:
 
     async def egress_counts(self) -> dict[tuple[str, str], int]:
         """What the proxy counted, read over its control channel."""
-        _, reader, writer = await self._start(self.proxy, egress.COUNTS, PROXY)
+        if (rows := await self._ask_proxy(egress.COUNTS, "counts")) is None:
+            raise base.RuntimeUnavailable("the proxy said no counts")
+        return {(row["machine"], row["result"]): row["count"] for row in rows}
+
+    async def egress_log(self, machine_id: str) -> dict | None:
+        """None from a proxy that answers `log` with its counts, as an older does."""
+        return await self._ask_proxy([*egress.CONTROL, "log", machine_id], "log")
+
+    async def _ask_proxy(self, argv: list[str], key: str):
+        _, reader, writer = await self._start(self.proxy, argv, PROXY)
         try:
             async with asyncio.timeout(30):
                 said = [data async for kind, data in frames(reader) if kind == "stdout"]
-        except TimeoutError as error:
-            raise base.RuntimeUnavailable(
-                "the proxy did not answer its counts"
-            ) from error
+            return json.loads(b"".join(said)).get(key)
+        except (TimeoutError, ValueError, AttributeError) as error:
+            why = f"the proxy gave no {key}: {error!r}"
+            raise base.RuntimeUnavailable(why) from error
         finally:
             writer.close()
-        try:
-            rows = json.loads(b"".join(said))["counts"]
-        except (ValueError, KeyError) as error:
-            raise base.RuntimeUnavailable(f"the proxy said {said!r}") from error
-        return {(row["machine"], row["result"]): row["count"] for row in rows}
 
     async def list_foreign(self) -> list[base.ForeignInfo]:
         containers = await self._labelled("containers/json", INSTALL, INSTANCE)

@@ -3,6 +3,7 @@ import sys
 from contextlib import closing
 from dataclasses import asdict, replace
 
+from hostbox.cli import clients
 from hostbox.cli.commands import counted, older, show, table
 from hostbox.cli.host import held, owner, target
 from hostbox.cli.template import size, unlisted
@@ -408,5 +409,9 @@ def run(_: None, args) -> int:
     more += older_holders(box) + old_agents(box) + huge_pages(box) + unlisted_hosts(box)
     found = replace(found, findings=found.findings + more)
     mac = vm_disk_line() if sys.platform == "darwin" else None
-    show(args, asdict(found), text(found, mac, saved_pool_line(box, facts)))
-    return 0 if found.ready else 1
+    said, found = text(found, mac, saved_pool_line(box, facts)), asdict(found)
+    if not (os.geteuid() == 0 and os.environ.get("SUDO_USER")):  # Root's are not.
+        found["clients"] = clients.looked()
+        said += f"\n\nClients:\n{clients.text(found['clients'])}"
+    show(args, found, said)
+    return 0 if found["ready"] else 1

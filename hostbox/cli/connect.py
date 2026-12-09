@@ -11,6 +11,7 @@ from getpass import getpass
 from itertools import chain, count
 from urllib.parse import urlsplit
 
+from hostbox.cli import clients as mcp_clients
 from hostbox.cli.acting import ends_soon
 from hostbox.cli.commands import piped_text, show, table
 from hostbox.cli.tokens import answered, still_made
@@ -282,7 +283,23 @@ def reaches(address: str, answer: dict) -> None:
     raise HostboxError(made_here("host_unavailable", said, False))
 
 
-def connect(_: None, args) -> None:
+def connect(_: None, args) -> int | None:
+    adds = args.add_to is not None or args.remove_from
+    if args.check and (args.target or adds or args.dry_run):
+        said = "--check changes nothing and takes no target: run it alone"
+        raise HostboxError(made_here("bad_request", said, False), 400)
+    if args.check:
+        return mcp_clients.check(args)
+    said = "--dry-run takes no target: connect first" if args.target else "no target"
+    if args.dry_run if args.target else not adds:
+        raise HostboxError(made_here("bad_request", f"{said}; {TARGETS}", False), 400)
+    if args.target:
+        joined(args)
+    if adds:
+        mcp_clients.change(args, quiet=bool(args.target))
+
+
+def joined(args) -> None:
     found = the_mac(args.name) if args.target == "local" else {}
     if args.owner and not args.target.startswith("ssh://") and not found:
         said = "--owner needs an ssh:// target, whose sudo makes the credential, "

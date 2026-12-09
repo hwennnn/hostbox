@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import json
 import pickle
 import posixpath
 import re
@@ -66,6 +67,20 @@ HEARD = "/run/hostbox-desktop/heard"
 # The key, pointer, clipboard, and resize messages of every connection, without the
 # handshakes.
 PRESSED = "/run/hostbox-desktop/pressed"
+PAGE = "/run/hostbox-desktop/page"
+TYPED = PAGE + "."  # and a ref: what was typed into it
+TAB = PAGE + ".tab"  # the one open tab's id
+# The stand-in broker's pages: url, title, snapshot, and where each ref leads.
+PAGES = {
+    b"signin": ("https://example.test/signin", "Sign in", (
+        '- heading "Sign in"\n- textbox "Email" [e1]\n'
+        '- textbox [e2] (password)\n- button "Next" [e3]\n'
+    ), {"e1": b"signin", "e2": b"signin", "e3": b"home"}),
+    b"home": ("https://example.test/", "Home", (
+        '- heading "Welcome"\n- link "Sign out" [e4]\n'
+    ), {"e4": b"signin"}),
+    b"blank": ("about:blank", "", "", {}),
+}  # fmt: skip
 PIXEL = bytes((32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0))
 PAINTED = bytes((44, 62, 80, 0))
 
@@ -509,6 +524,9 @@ class FakeRuntime:
         self._send_policy()
         return {(c["machine"], c["result"]): c["count"] for c in self.proxy.counts()}
 
+    async def egress_log(self, machine_id: str) -> dict | None:
+        return self.proxy.log(machine_id)
+
     async def list_instances(self) -> list[base.InstanceStatus]:
         return [i.status for i in self._mine(self._host.instances).values()]
 
@@ -672,6 +690,8 @@ class FakeRuntime:
                 return self._file_helper(instance, spec, op, args)
             case ["hostbox-job", *job_words]:
                 return self._job_helper(instance, spec, job_words)
+            case ["hostbox-desktop", "browser", *args] if spec.user == "desktop":
+                return self._browser(instance.memory, args, spec.stdin)
             case ["hostbox-desktop", *args]:
                 return self._desktop(instance.memory, spec, args)
             case ["xdotool", *_]:
@@ -747,13 +767,49 @@ class FakeRuntime:
             case ["screenshot"], True:
                 return _finished(0, _png(tmp[SCREEN]))
             case ["stop"], _:
-                tmp.pop(SCREEN, None)
+                tmp.pop(SCREEN, None), tmp.pop(PAGE, None)
                 [viewer.close() for viewer in memory.viewers]
                 return _finished(0)
             case [width, height], False:
                 tmp[SCREEN] = f"{width} {height}\n".encode()
                 return _finished(0)
         return _finished(3 if SCREEN in tmp else 1, stderr=b"hostbox-desktop: no\n")
+
+    def _browser(self, memory: _Memory, args: list[str], stdin) -> _Process:
+        if SCREEN not in memory.tmp:
+            return _finished(1, stderr=b"hostbox-desktop: no screen\n")
+        url, title, snapshot, leads = PAGES[memory.tmp.get(PAGE, b"signin")]
+        tab = {"id": memory.tmp.get(TAB, b"t1").decode(), "url": url, "title": title,
+               "current": True}  # fmt: skip
+        match args:
+            case ["snapshot"]:
+                for ref in leads:
+                    if typed := memory.tmp.get(TYPED + ref):
+                        shown = f"[{ref}]: {json.dumps(typed.decode())}\n"
+                        snapshot = snapshot.replace(f"[{ref}]\n", shown)
+                said = {"url": url, "title": title, "snapshot": snapshot, "tabs": [tab]}
+                return _finished(0, json.dumps(said).encode())
+            case ["navigate"]:
+                went = next((k for k, v in PAGES.items() if v[0].encode() == stdin), 0)
+                memory.tmp[PAGE] = went or memory.tmp.get(PAGE, b"signin")
+                title = PAGES[went][1] if went else ""
+                said = {"url": stdin.decode(), "title": title, "loading": not went}
+                return _finished(0, json.dumps(said).encode())
+            case ["click", ref] if ref in leads:
+                memory.tmp[PAGE] = leads[ref]
+                return _finished(0)
+            case ["type", ref] if ref in leads and stdin:
+                memory.tmp[TYPED + ref] = stdin
+                return _finished(0)
+            case ["press", _]:
+                return _finished(0)
+            case ["tab", "select" | "close" as action, id] if id == tab["id"]:
+                if action == "close":  # the last tab: a blank one opens
+                    tab["id"] = f"t{int(id[1:]) + 1}"
+                    tab |= {"url": "about:blank", "title": ""}
+                    memory.tmp[TAB], memory.tmp[PAGE] = tab["id"].encode(), b"blank"
+                return _finished(0, json.dumps({"tabs": [tab]}).encode())
+        return _finished(4, stderr=b"hostbox-desktop: no such ref\n")
 
     def _links(self, instance: _Instance) -> dict[str, str]:
         return self._host.disks[instance.spec.machine_id].links

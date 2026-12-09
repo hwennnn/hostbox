@@ -94,7 +94,8 @@ def test_the_migration_to_schema_8_records_each_operations_maker(tmp_path):
     path = tmp_path / "hostbox.sqlite3"
     seventh_schema(path, made_and_asked)
     with closing(Store(path)) as store, store.transaction() as tx:
-        assert store.meta.schema_version == SCHEMA_VERSION == 8
+        assert store.meta.schema_version == SCHEMA_VERSION == 10
+        assert tx._conn.execute("SELECT count(*) FROM batches, runs").fetchone()[0] == 0
         made = "SELECT id, maker FROM operations ORDER BY rowid"
         assert [tuple(r) for r in tx._conn.execute(made)] == [
             ("op_a", "tok_a"), ("op_by_owner", "tok_a"), ("op_owner", None),

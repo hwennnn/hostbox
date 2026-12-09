@@ -35,6 +35,7 @@ export interface ExecOptions { cwd?: string; envs?: Record<string, string>; stdi
 export interface ExecResult {
   id: string; stdout: string; stderr: string; exitCode: number; signal: number | null
   timedOut: boolean; truncated: boolean; oomKilled: boolean; durationMs: number
+  egressRefused?: string[]
 }
 
 export type Output = { type: "stdout" | "stderr"; data: string }

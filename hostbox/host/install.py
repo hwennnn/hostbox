@@ -15,9 +15,19 @@ from pathlib import Path, PurePosixPath
 
 from hostbox import durable
 from hostbox.host import boot, builds, checks, debian, dirty, self_test, undo, volumes
+from hostbox.host.apt import apt_get
 from hostbox.host.box import Box, Failed, fits, read, temporary
 from hostbox.host.changes import listed, others, taken_from_others
-from hostbox.host.checks import WAVED_WHEN_INSTALLED, Report, Verdict, pool_made, report
+from hostbox.host.checks import (
+    WAVED_WHEN_INSTALLED,
+    Report,
+    Verdict,
+    engine_refusal,
+    pool_made,
+    report,
+    unjudged,
+    version_refusal,
+)
 from hostbox.host.disk import (
     FRESH,
     MOUNTS,
@@ -93,7 +103,13 @@ from hostbox.host.plan import (
     pool_image_gib,
     saved_pool,
 )
-from hostbox.host.probe import PORT, HostFacts, chosen_mem, held_writes
+from hostbox.host.probe import (
+    ENGINE_VERSION,
+    PORT,
+    HostFacts,
+    chosen_mem,
+    held_writes,
+)
 from hostbox.host.recall import Recalled, drifted, recalled, whole, written
 from hostbox.host.release import (
     Release,
@@ -105,11 +121,13 @@ from hostbox.host.release import (
     kept_before,
     kernel_place,
     labelled_before,
+    link_for_sudo,
     make_newest,
     numbers,
     point_link,
     repo_tags,
     unhold,
+    unlink_for_sudo,
     unpack,
     unpacked,
 )
@@ -250,12 +268,22 @@ def add_base(box: Box, home: Path, release: Release, wall: Wall) -> None:
             add_template(box, home, release, "base")
 
 
-def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
-    wanted, amazon = [], facts.distribution.startswith("amzn")
+def engine_here(facts: HostFacts, wall: Wall) -> bool:
     vm = isinstance(wall, VirtualMachine)
-    engine = vm or bool(facts.docker_version) or box.asks("docker", "--version")
-    if not engine:
-        wanted.append("docker" if amazon else "docker.io")
+    return vm or bool(facts.docker_version) or facts.docker_engine
+
+
+def manager(box: Box, facts: HostFacts) -> str | None:
+    known = checks.MANAGERS.get(checks.family(facts))
+    return known or ("apt-get" if box.asks("apt-get", "--version") else None)
+
+
+def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
+    wanted = []
+    if not engine_here(facts, wall):
+        apt = manager(box, facts) == "apt-get"
+        engine = "docker.io" if apt else "Docker Engine"
+        wanted.append(checks.ENGINE_PACKAGES.get(checks.family(facts), engine))
     if not box.asks("nft", "--version"):
         wanted.append("nftables")
     if not box.asks("xfs_quota", "-V"):
@@ -263,22 +291,49 @@ def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
     return wanted
 
 
+def unpackaged(box: Box, facts: HostFacts, wall: Wall) -> str | None:
+    """Why the installer cannot install what this host lacks, asked before it changes
+    anything."""
+    wanted = needed(box, facts, wall)
+    if not wanted or manager(box, facts):
+        return None
+    one = len(wanted) == 1
+    return (
+        f"{', '.join(wanted)} {'is' if one else 'are'} not installed, and the "
+        "installer installs packages only with apt-get or dnf: install "
+        f"{'it' if one else 'them'}, then run this again"
+    )
+
+
 def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
-    wanted, amazon = needed(box, facts, wall), facts.distribution.startswith("amzn")
+    wanted = needed(box, facts, wall)
+    dnf = manager(box, facts) == "dnf"
     vm = isinstance(wall, VirtualMachine)
     if wanted:
         box.steps.say(f"not installed: {', '.join(wanted)}")
-    if wanted and amazon:
+    if wanted and dnf:
         with box.steps(f"installing {', '.join(wanted)}"):
             box.run(("dnf", "install", "-y", *wanted))
     elif wanted:
         with box.steps("fetching the package lists"):
-            box.run(("apt-get", "update"))
+            apt_get(box, ("update",))
         with box.steps(f"installing {', '.join(wanted)}"):
-            box.run(("apt-get", "install", "-y", *wanted))
+            apt_get(box, ("install", "-y", "--no-remove", *wanted))
     if not facts.docker_version and not vm:
         with box.steps("starting Docker"):
             box.run(("systemctl", "enable", "--now", "docker"))
+        if refused := engine_judged(box):
+            raise Refused(refused)
+
+
+def engine_judged(box: Box, version: str = "") -> str | None:
+    """Why the engine that should answer now cannot carry the Docker runtime, from
+    the version the probe read, or else from what `docker version` says now."""
+    try:
+        version = version or box.run(ENGINE_VERSION).strip()
+    except Failed as why:
+        return unjudged(str(why))
+    return version_refusal(version)
 
 
 def add_user(box: Box) -> None:
@@ -596,9 +651,14 @@ def install(
     sized = (options.resize or bool(options.mem_mib)) and not upgrading
     now, pool = decided(config, pool_room(box, facts), recovery, sized, facts.dedicated)
     wall = None if upgrading else rerun_wall(box, facts, options, release, config)
+    if wall and not isinstance(wall, VirtualMachine):
+        if refused := engine_refusal(facts, facts.docker_engine):
+            raise Refused(refused)
     if options.pool_gib and not upgrading:
         limited = facts.quota_mount or bool(pool_made(facts))
         print(f"Pool: {pool_description(pool, limited, found.pool)}.", flush=True)
+    if wall and (why := unpackaged(box, facts, wall)):
+        raise Refused(why)
     if confirm and not (existing or facts.dedicated) and others(facts):
         vm, block = isinstance(wall, VirtualMachine), guests(facts)
         room = pool_room(box, facts)  # what an unfinished pool gives back is free
@@ -614,15 +674,16 @@ def install(
     text = written(config, pool) if recovery else ""
     if upgrading:
         return upgrade(box, release, facts, options=options, recovered=text)
+    packages(box, facts, wall)  # first: a Docker that starts too old is refused
     first_id(box)
     if text:
         write(box, CONFIG, text)
-    packages(box, facts, wall)
     home = unpack(box, release)  # so a hostbox is here to remove the pool
     facts = make_pool(box, facts, pool, isinstance(wall, VirtualMachine))
     facts = dirty_choice(box, facts, options, config)  # on the pool, once confirmed
     add_user(box)
     point_link(box, release.version)
+    link_for_sudo(box)
     install_id = identity(box, options.adopt)
     owner_token(box)
     reserve(box, guests(facts))
@@ -734,7 +795,15 @@ def check_upgrade(
                 f"hostbox host install --from the {old} release, then upgrade"
             )
     preflight(report(kept_rule(box, facts, options, config)), True, True)
-    return old, kept_wall(box, facts, release, options, config)
+    wall = kept_wall(box, facts, release, options, config)
+    shared = not isinstance(wall, VirtualMachine)
+    # Firecracker needs no engine: a hung one must not hold its upgrade.
+    if shared and (
+        refused := engine_refusal(facts, True)
+        or engine_judged(box, facts.docker_version)
+    ):
+        raise Refused(refused)
+    return old, wall
 
 
 def named_templates(database: Path) -> set[tuple[str, str]]:
@@ -780,7 +849,9 @@ def prune_templates(box: Box, *releases: Release) -> list[tuple[str, int | None]
     """The release before is kept for a rollback, and so are its templates."""
     keep, removed = named_templates(box.at(DATABASE)), []
     for release in releases:
-        keep |= {(name, entry["version"]) for name, entry in release.templates.items()}
+        for name in release.templates:
+            if version := loaded(box, release, name):
+                keep.add((name, version))
     for marker in box.at(TEMPLATES).glob("*/[!.]*"):
         # Untagged, an image the engine held before may have no tag left, and go.
         before = marker.name in kept_before(box, marker.parent.name)[1]
@@ -813,7 +884,9 @@ def say_kept(
         line += f" What uses it: docker ps -a --filter ancestor={version}."
     if tags:
         line += f" It carries the tag{'s' * (len(tags) > 1)} {' '.join(tags)}."
-    mine = builds.ours(tags) if tags else [version]  # never an owner's own tag
+    elif tags is None:
+        line += f" hostbox {builds.UNREAD}, and names no command for it."
+    mine = builds.ours(tags or []) if tags != [] else [version]  # never an owner's
     rmi = f" Once nothing needs it: docker rmi {' '.join(mine)}." if mine else ""
     if purge and built_on:
         rmi = (" An image built on it, which no record says this install made, stays, "
@@ -924,6 +997,8 @@ def upgrade(
         if backup.exists():
             remove(box, f"{BACKUPS}/{backup.name}")
             durable.sync(backup.parent)
+        if saved_config(box).get("runtime") == "docker":
+            builds.upgrading(box.at(DATA), old, release.version)
         write(box, UPGRADING, json.dumps({"from": old, "to": release.version}))
     try:
         add_base(box, home, release, wall)
@@ -957,6 +1032,7 @@ def upgrade(
         raise Failed(f"the upgrade stopped, and {old} still runs: {why}") from why
     identity(box, options.adopt)
     point_link(box, release.version)
+    link_for_sudo(box)
     config = saved_config(box)
     pool = replace(
         saved_pool(config["pool"], config["limits"]), dedicated=facts.dedicated
@@ -1019,7 +1095,9 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
             box.run(("systemctl", "start", "hostboxd"))
         kept = "runs again" if running else "stays stopped"
         raise Refused(f"nothing is changed, and hostboxd {kept} as it was")
+    made: set[str] | str = set()
     if saved_config(box).get("runtime") == "docker":
+        made = builds.since(box.at(DATA), previous, current)
         unhold(box)  # a release that knows no holders cannot remove a held version
         if not proves_execs(box.at(OPT) / previous):  # nor prove the kept exec ids
             remove_tree(box, EXECS)
@@ -1045,7 +1123,8 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
     for line in undo.left(found):
         print(line)
     if config.get("runtime") == "docker":
-        for line in builds.kept_since(box.at(DATA), engine(box), current, previous):
+        for line in builds.kept_since(box.at(DATA), engine(box), current, previous,
+                                      made, box.at(OPT) / previous):  # fmt: skip
             print(line)
     return previous
 
@@ -1066,24 +1145,31 @@ def take_latest(box: Box, release: Release) -> None:
     """A rollback gave `latest` back to the release before, and an upgrade to a release
     still held loads nothing. Each version there keeps a tag of its own first, since
     one with no tag is not listed, and on the containerd image store is gone."""
-    for name, entry in release.templates.items():
+    for name in release.templates:
         # A release may carry a template this host never loaded.
-        if box.at(f"{TEMPLATES}/{name}/{entry['version']}").exists():
+        if version := loaded(box, release, name):
             keep_tags(box, name)
-            latest = f"hostbox-template-{name}:latest"
-            box.run(("docker", "tag", entry["version"], latest))
+            box.run(("docker", "tag", version, f"hostbox-template-{name}:latest"))
 
 
 def tag_latest(box: Box, release: Release) -> None:
     """On Docker an old version lists only images tagged `latest` as templates, and
     removes one by its id, which the engine refuses while it has a second tag. On
     Firecracker it boots the newest kernel and root, by mtime."""
-    for name, entry in release.templates.items():
-        if box.at(f"{TEMPLATES}/{name}/{entry['version']}").exists():
+    for name in release.templates:
+        if version := loaded(box, release, name):
             repo = f"hostbox-template-{name}"
-            box.run(("docker", "tag", entry["version"], f"{repo}:latest"))
-            box.asks("docker", "rmi", f"{repo}:{entry['version']}")
+            box.run(("docker", "tag", version, f"{repo}:latest"))
+            box.asks("docker", "rmi", f"{repo}:{version}")
     make_newest(box, release)
+
+
+def loaded(box: Box, release: Release, name: str) -> str | None:
+    """The version of a release's template this host loaded, as its engine names it."""
+    if not any(box.at(f"{TEMPLATES}/{name}").glob("[!.]*")):
+        return None
+    version = release.engine_version(name, box.run)
+    return version if box.at(f"{TEMPLATES}/{name}/{version}").exists() else None
 
 
 def uninstall(
@@ -1139,6 +1225,7 @@ def uninstall(
             print("No Tailscale entry reaches hostboxd, so none is turned off.")
     for path in (*UNITS, FIREWALL_PATH, SYSCTL, UPGRADING, APPLYING, LINK, NEW_LINK):
         remove(box, path)
+    unlink_for_sudo(box)
     unpin(box)
     remove_temporaries(box)
     box.asks("systemctl", "daemon-reload")
@@ -1295,7 +1382,7 @@ def purge_data(box: Box, label: str, docker: bool, vm: bool = False) -> None:
               f"another install on this engine may need them: {', '.join(older)}. "
               "They keep only their images; if no other install needs them: "
               f"docker rm {' '.join(older)}")  # fmt: skip
-    for line in builds.staying(engine(box), made):  # none without the engine
+    for line in builds.staying(engine(box), made, box.at(DATA)):  # none without engine
         print(line)
     remove_pool(box)
     for place in (DATA, CONFIG_DIR, RUN):

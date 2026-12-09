@@ -135,10 +135,10 @@ def test_worked_examples_match_hosts_md():
     for row in rows:
         total, available = number(row["MemTotal"]), number(row["MemAvailable"])
         cpus, disk_free = number(row["CPUs"]), number(row["Free disk"])
-        pool = size_pool(total, available, cpus, disk_free, overhead_mib=0)
+        pool = size_pool(total, available, cpus, disk_free, overhead_mib=7)
         assert pool.headroom_mib == number(row["Headroom"])
         assert pool.mem_budget_mib == number(row["mem_budget_mib"])
-        assert pool.mem_budget_mib // 512 == number(row["Memory alone holds"])
+        assert pool.mem_budget_mib // 519 == number(row["Memory alone holds"])
         assert pool.vcpu_budget == number(row["vcpu_budget"])
         assert pool.disk_budget_gib // 5 == number(row["Disk alone holds"])
         assert pool.max_instances == number(row["max_instances"])

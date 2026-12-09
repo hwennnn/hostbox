@@ -1393,12 +1393,13 @@ class FirecrackerRuntime:
         await (await self._exec(vm, spec)).wait()
 
     async def _flush(self, vm: _Vm, grace_seconds: int = 0) -> None:
+        for user, command, seconds in base.GRACE if grace_seconds else ():
+            with suppress(base.RuntimeUnavailable, TimeoutError):
+                async with asyncio.timeout(seconds + FLUSH_SECONDS):
+                    await self._inside(vm, [*base.SHELL, command], user, seconds)
         with suppress(base.RuntimeUnavailable, TimeoutError):
             async with asyncio.timeout(grace_seconds + FLUSH_SECONDS):
                 if grace_seconds:
-                    for user in ("agent", "desktop"):
-                        kill = [*base.SHELL, "kill -TERM -1"]
-                        await self._inside(vm, kill, user, 1)
                     wait = [*base.SHELL, SETTLE]
                     await self._inside(vm, wait, "init", grace_seconds)
                 await self._inside(vm, ["sync"], "init", FLUSH_SECONDS)
@@ -1609,6 +1610,12 @@ class FirecrackerRuntime:
             return {}
         said = await asyncio.to_thread(net.ask, self.control, {"counts": 1})
         return {(row["machine"], row["result"]): row["count"] for row in said["counts"]}
+
+    async def egress_log(self, machine_id: str) -> dict | None:
+        if self.proxy is None or self.proxy.poll() is not None:
+            return {"since": None, "connections": []}
+        said = await asyncio.to_thread(net.ask, self.control, {"log": machine_id})
+        return said.get("log")
 
     async def mend_route(self) -> None:
         await asyncio.to_thread(self._mend_route)

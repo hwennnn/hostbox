@@ -12,7 +12,7 @@ import pytest
 import weaken
 from cli_rig import Rig
 from tally import *  # noqa: F403 - the suite's last line
-from tidy import docker, forget_template, forget_volumes
+from tidy import docker, forget_netns, forget_template, forget_volumes, netns_found
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
@@ -137,6 +137,7 @@ ip -n hostbox-imds route add 10.201.0.0/16 via 169.254.169.1
 @pytest.fixture(scope="session")
 def metadata_service():
     """A stand-in for a cloud's metadata service, routed from the host as one is."""
+    found = netns_found()
     subprocess.run(["sh", "-ec", METADATA], check=True)
     argv = ["ip", "netns", "exec", "hostbox-imds", sys.executable, "-m", "http.server"]
     server = subprocess.Popen(
@@ -147,6 +148,7 @@ def metadata_service():
     server.kill()
     server.wait()
     subprocess.run(["ip", "netns", "del", "hostbox-imds"], check=True)
+    forget_netns(found)
 
 
 @pytest.fixture(scope="session")

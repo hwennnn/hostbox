@@ -1,5 +1,6 @@
 import secrets
 from collections.abc import Collection
+from contextvars import ContextVar
 from time import time_ns
 
 from hostbox.api.auth import sees
@@ -7,6 +8,10 @@ from hostbox.api.errors import ApiError
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
 
+# The machine a request found or made, for its entry in the trail.
+FOUND: ContextVar[dict | None] = ContextVar("FOUND", default=None)
+# The batch and index of the run whose drive sends this call, never a client's.
+RUN: ContextVar[tuple[str, int] | None] = ContextVar("RUN", default=None)
 CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
@@ -18,6 +23,8 @@ def ulid() -> str:
 def find(tx, ref: str) -> t.Machine:
     machine = tx.machine_by_ref(ref)
     if machine and sees(machine):
+        if (found := FOUND.get()) is not None:
+            found["machine"] = machine.id
         return machine
     raise ApiError(Http.NOT_FOUND, f"no machine {ref}")
 

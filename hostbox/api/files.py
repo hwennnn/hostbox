@@ -45,6 +45,11 @@ UNSURE = (
 TOO_BIG = "a file upload is at most 1 GiB"
 FULL = (b"No space left", b"Disk quota exceeded")
 POURING = set()
+S = t.MachineState
+WAKE_HINTS = {
+    S.STOPPED: "start it", S.SUSPENDED: "resume it",
+    S.DELETING: "nothing is left", S.DELETED: "nothing is left",
+}  # fmt: skip
 
 
 def running(state, id: str) -> t.Machine:
@@ -52,7 +57,7 @@ def running(state, id: str) -> t.Machine:
         machine = find(tx, id)
     if machine.state is t.MachineState.RUNNING:
         return machine
-    hint = "resume it" if machine.state is t.MachineState.SUSPENDED else "start it"
+    hint = WAKE_HINTS.get(machine.state, "it is not running")
     said = f"machine is {machine.state}; {hint}"
     raise ApiError(Http.MACHINE_NOT_RUNNING, said)
 
@@ -249,7 +254,9 @@ async def read_content(request: Request, id: str) -> Response:
         await stack.enter_async_context(seated(state, machine))
         handle = await start(state, machine, ("read", path), READ_SECONDS)
         opened = opening(handle, path)
-        shown, stream, first = await before_the_token_ends(state, opened, handle)
+        shown, stream, first = await before_the_token_ends(
+            state, opened, handle, request
+        )  # fmt: skip
         seat = stack.pop_all()
     chunks, size = asyncio.Queue(), shown["size"]
     source = stdout_of(first, stream)

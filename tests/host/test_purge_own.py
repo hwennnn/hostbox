@@ -65,7 +65,7 @@ class Engine(Machine):
         elif argv[2] == "inspect":
             return self.find(argv[-1])
         elif argv[2] == "ls":
-            found = (tag.split(":") + [image] for tag, image in self.tags.items())
+            found = (tag.split(":", 1) + [image] for tag, image in self.tags.items())
             return "".join(f"{t} {i}\n" for r, t, i in found if r == argv[-1])
         return ""
 
@@ -318,3 +318,175 @@ def test_purge_removes_the_proxy_image_hostboxd_built_and_nothing_else(
     assert engine.ids == set(theirs.values()) | left
     assert engine.tags == theirs | ({EGRESS: "pppppppppppp"} if held else {})
     assert ("docker", "rmi", "--no-prune", EGRESS) in engine.calls
+
+
+DEBIAN = "sha256:a72b4433de1c" + "f" * 52
+PULL = f"debian:trixie-slim@{DEBIAN}"  # the reference a pull by digest gives
+
+
+class Pulling(Engine):
+    """An engine whose containers are found by the image they descend from."""
+
+    def __init__(self, root, tags, using=()):
+        super().__init__(root, tags)
+        self.using, self.parents = dict(using), {}
+
+    def untag(self, ref):
+        if ref in self.parents.values():
+            raise Failed(f"conflict: unable to delete {ref}: image has dependent child")
+        super().untag(ref)
+
+    def __call__(self, argv):
+        argv = tuple(map(str, argv))
+        if argv[-2] == builds.PARENT:
+            return self.parents.get(argv[-1], "<no value>")
+        if argv[:4] == ("docker", "ps", "-a", "--filter"):
+            self.used = set(self.using.values())
+            ancestor = argv[4].removeprefix("ancestor=")
+            mine = "hostbox-" * ("label=hostbox.install" in argv)  # the install's names
+            return "".join(f"{n}\n" for n, i in self.using.items() if n.startswith(mine)
+                           and ancestor in (i, self.parents.get(i)))  # fmt: skip
+        return super().__call__(argv)
+
+
+def build_proxy_pulling(machine, release, theirs, using=()):
+    """hostboxd builds the proxy image, whose build pulls its base when the engine
+    lacks it, and the chain ends at that base."""
+    engine = Pulling(machine.root, theirs, using)
+    box = Box(root=engine.root, run=engine, ready=lambda: None, gid=engine.gid)
+    host.install(box, release, FACTS)
+    data = machine.root / "var/lib/hostbox"
+    builds.proxy_image(data, EGRESS, sorted(engine.ids))
+    engine.ids |= {DEBIAN, "s1s1s1s1s1s1", "pppppppppppp"}
+    engine.tags |= {PULL: DEBIAN, EGRESS: "pppppppppppp"}
+    chain = ["pppppppppppp", "s1s1s1s1s1s1", DEBIAN]
+    builds.proxy_image(data, EGRESS, None, chain, rooted=True)
+    engine.used = set(engine.using.values())
+    return engine, box
+
+
+def test_purge_removes_the_base_the_proxy_build_pulled(machine, release, capsys):
+    engine, box = build_proxy_pulling(machine, release, {})
+    purge(box)
+    assert engine.ids == set() and engine.tags == {}
+    assert ("docker", "rmi", "--no-prune", DEBIAN) in engine.calls
+    assert "stay on the engine" not in capsys.readouterr().out
+
+
+def test_purge_keeps_a_base_the_engine_held_before(machine, release, capsys):
+    engine, box = build_proxy_pulling(machine, release, {PULL: DEBIAN})
+    purge(box)
+    assert engine.ids == {DEBIAN} and engine.tags == {PULL: DEBIAN}
+    assert not [argv for argv in engine.calls if argv[-1] == DEBIAN]
+    assert "a72b4433de1c" not in capsys.readouterr().out
+
+
+def test_purge_keeps_a_pulled_base_a_container_uses_and_says_so(
+    machine, release, capsys
+):
+    engine, box = build_proxy_pulling(machine, release, {}, {"owner-web": DEBIAN})
+    purge(box)
+    assert engine.ids == {DEBIAN} and engine.tags == {PULL: DEBIAN}
+    out = capsys.readouterr().out
+    assert "Images this install's builds made or pulled stay on the engine:" in out
+    said = "pulled by this install's build, and the container owner-web uses it."
+    assert f"  a72b4433de1c {PULL}: {said}" in out
+    assert f"this image goes: docker rmi --no-prune {DEBIAN}\n" in out
+
+
+def test_purge_keeps_a_pulled_base_the_owner_has_tagged_since(machine, release, capsys):
+    engine, box = build_proxy_pulling(machine, release, {})
+    engine.tags["debian:trixie-slim"] = DEBIAN
+    purge(box)
+    assert engine.ids == {DEBIAN}
+    out = capsys.readouterr().out
+    assert "Images this install's builds made or pulled stay on the engine:" in out
+    said = "pulled by this install's build, and it carries the tags debian:trixie-slim"
+    assert f"  a72b4433de1c debian:trixie-slim {PULL}: {said} {PULL}, not" in out
+
+
+def test_purge_says_a_pulled_base_with_no_tags_was_pulled(machine, release, capsys):
+    """On the classic image store a pull by digest leaves `RepoTags` empty."""
+    engine, box = build_proxy_pulling(machine, release, {}, {"owner-web": DEBIAN})
+    del engine.tags[PULL]
+    purge(box)
+    assert engine.ids == {DEBIAN}
+    out = capsys.readouterr().out
+    assert "Images this install's builds made or pulled stay on the engine:" in out
+    said = "pulled by this install's build, and the container owner-web uses it."
+    assert f"  a72b4433de1c untagged: {said}" in out
+
+
+def test_an_older_record_claims_neither_made_nor_pulled(machine, release, capsys):
+    """A record written before the pulled base was recorded says only that builds
+    made or pulled each image, and its images stay as they did."""
+    engine, box = build_proxy_pulling(machine, release, {}, {"owner-web": DEBIAN})
+    images = machine.root / "var/lib/hostbox/images.json"
+    images.write_text(json.dumps({"images": json.loads(images.read_text())["images"]}))
+    assert "made" not in images.read_text()
+    purge(box)
+    assert engine.ids == {DEBIAN}
+    out = capsys.readouterr().out
+    assert "Images this install's builds made or pulled stay on the engine:" in out
+    assert "pulled by this install's build" not in out
+
+
+def test_a_chain_of_the_built_image_alone_records_no_pull(tmp_path):
+    builds.proxy_image(tmp_path, EGRESS, [])
+    builds.proxy_image(tmp_path, EGRESS, None, ["pppppppppppp"], rooted=True)
+    images = json.loads((tmp_path / "images.json").read_text())
+    assert images["made"] == ["pppppppppppp"] and not images.get("pulled")
+
+
+def unreadable(failing):
+    """An engine where one lookup of a pulled base fails, as a busy engine's may."""
+    calls = []
+
+    def docker(*argv):
+        calls.append(argv)
+        if argv[0] == failing or argv[-2] == failing:
+            raise Failed(f"docker {argv[0]} failed: transient engine error")
+        if argv[0] in ("ps", "rmi"):
+            return ""  # no container uses it, and an image with one tag goes by id
+        return {builds.COUNT: "1", builds.JSON: f'["{PULL}"]'}.get(argv[-2], DEBIAN)
+
+    return calls, docker
+
+
+@pytest.mark.parametrize("failing", [builds.JSON, "ps"])
+def test_a_pulled_base_stays_while_a_lookup_fails(tmp_path, failing):
+    """A failed lookup is unknown, never an answer: the base stays, and so does its
+    record, and the closing command names no id whose tags are unread."""
+    record = {"images": [DEBIAN], "pulled": [DEBIAN], "made": []}
+    (tmp_path / "images.json").write_text(json.dumps(record))
+    calls, docker = unreadable(failing)
+    said = builds.unmade(tmp_path, docker)
+    assert not [argv for argv in calls if argv[0] == "rmi"]
+    assert json.loads((tmp_path / "images.json").read_text()) == record
+    unknown = "could not read its tags"
+    if failing == "ps":
+        unknown = "could not tell whether a container uses it"
+    assert said[DEBIAN].startswith(f"{builds.PULLED}, and hostbox {unknown}")
+    lines = builds.staying(docker, said, tmp_path)
+    assert unknown in "\n".join(lines)
+    if failing == builds.JSON:
+        assert not [line for line in lines if "docker rmi" in line and DEBIAN in line]
+
+
+def test_an_older_writers_base_is_claimed_neither_made_nor_pulled(tmp_path):
+    """After a rollback an older release appends the base it pulls and records no
+    more: only what `made` and `pulled` say is claimed."""
+    builds.made(tmp_path, "pppppppppppp")
+    images = tmp_path / "images.json"
+    record = json.loads(images.read_text())
+    record["images"].append(DEBIAN)  # as an earlier release's proxy_image does
+    images.write_text(json.dumps(record))
+    tags = {DEBIAN: [PULL], "pppppppppppp": [EGRESS]}
+
+    def docker(*argv):
+        return json.dumps(tags[argv[-1]]) if argv[-2] == builds.JSON else argv[-1]
+
+    said = {DEBIAN: "it carries a tag.", "pppppppppppp": "it carries a tag."}
+    lines = builds.staying(docker, said, tmp_path)
+    assert lines[0] == "Images this install's builds made or pulled stay on the engine:"
+    assert "pulled by" not in "\n".join(lines)

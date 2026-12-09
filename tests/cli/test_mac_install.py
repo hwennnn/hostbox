@@ -302,10 +302,21 @@ def test_doctor_on_a_mac_adds_the_macs_own_disk_line(tmp_path, monkeypatch, caps
     monkeypatch.setattr(mac.subprocess, "run", lambda x, **_: done)
     monkeypatch.setattr(mac, "vm_disk_line", lambda: "the Mac's disk line")
     assert mac.inside(("doctor",), None)(None, build().parse_args(["doctor"])) == 0
-    assert capsys.readouterr().out.startswith("the Mac's disk line\nLogin item: ")
-    json = build().parse_args(["doctor", "--json"])
-    assert mac.inside(("doctor",), None)(None, json) == 0
-    assert capsys.readouterr().out == ""
+    said = capsys.readouterr().out
+    assert said.startswith("the Mac's disk line\nLogin item: ")
+    assert "\n\nClients:\n" in said and "\ncursor: not installed\n" in said
+    ran = []
+    done = Namespace(returncode=1, stdout='{"ready": false}\n')
+    monkeypatch.setattr(mac.subprocess, "run", lambda x, **kw: ran.append(kw) or done)
+    asked = build().parse_args(["doctor", "--json"])
+    assert mac.inside(("doctor",), None)(None, asked) == 1
+    found = json.loads(capsys.readouterr().out)
+    assert found["ready"] is False and ran[0]["stdout"] == mac.subprocess.PIPE
+    assert {"client": "cursor", "said": "not installed"}.items() <= next(
+        x for x in found["clients"] if x["client"] == "cursor").items()  # fmt: skip
+    done.stdout = "hostbox: not JSON\n"
+    assert mac.inside(("doctor",), None)(None, asked) == 1
+    assert capsys.readouterr().out == "hostbox: not JSON\n"
 
 
 VERBS = [["up"], ["down"], ["doctor"], ["host", "status"], ["host", "uninstall"]]
