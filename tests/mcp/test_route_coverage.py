@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from api_page import PAGE, admin_tools, excluded_routes, page_routes, tool_rows
 from cli_rig import Rig
@@ -16,7 +18,8 @@ SCREENSHOT = "POST /v1/machines/{id}/desktop/actions"
 @pytest.fixture(scope="module")
 def served():
     host = host_from({})
-    app = create_app(None, None, host, "hbo_t")
+    store = SimpleNamespace(meta=SimpleNamespace(install_id="i"))  # names the cookies
+    app = create_app(store, None, host, "hbo_t")
     return {f"{m} {r.path}" for r in app.routes for m in getattr(r, "methods", {"GET"})}
 
 

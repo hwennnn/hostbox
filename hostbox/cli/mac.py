@@ -16,6 +16,7 @@ from time import monotonic
 from hostbox.cli import clients, connect, keep, service
 from hostbox.cli.commands import show
 from hostbox.cli.host import STOPPED, URL, applying, asked, wait_for_hostboxd
+from hostbox.cli.terminal import inert
 from hostbox.client import keychain
 from hostbox.client.client import HostboxError
 from hostbox.client.hosts import choosing, client_at, default, load, mark, saved
@@ -155,7 +156,7 @@ def install(
             keep.add(run)
             keep.load(run)
     except (*STOPPED, ValueError, KeyError) as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     print(status["isolation"])
     if status["runtime"] == "docker":
@@ -190,11 +191,11 @@ def up(_: None, args, *, run=keep.bounded, ready=None, healthy=keep.healthy) -> 
     try:
         if args.at_login or keep.plist().exists():  # It names this client's Python.
             keep.add(run)
-        keep.mend(run, healthy, partial(print, "hostbox:", file=sys.stderr))
+        keep.mend(run, healthy, tell)
         (ready or partial(wait_for_hostboxd, URL, LOOK))()
         keep.load(run)
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     show(args, {"url": URL}, f"hostboxd running on {URL}, in {lima}.")
     if args.at_login and not args.json:
@@ -209,14 +210,14 @@ def down(_: None, args, *, run=strict) -> int:
         if lima and keep.plist().exists():
             (keep.remove if args.at_login else keep.unload)(run)
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     if not lima or holder(dirs().run / "hostboxd.pid") is not None:
         return service.down(None, args)
     try:
         mac.step("stopping the virtual machine", run, ("limactl", "stop", lima), "")
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     later = " It starts again at your next login." if keep.plist().exists() else ""
     show(args, {"stopped": True}, f"{lima} and every machine in it stopped.{later}")
@@ -245,7 +246,7 @@ def inside(verb: tuple[str, ...], here, look=strict):
                 print(f"\nClients:\n{clients.text(clients.looked())}")
             return done.returncode
         except OSError as why:
-            print(f"hostbox: {why}; this runs in {lima}, through Lima", file=sys.stderr)
+            tell(f"{why}; this runs in {lima}, through Lima")
             return 1
 
     return run
@@ -260,6 +261,11 @@ def with_clients(said: str) -> str:
     if not isinstance(found, dict):
         return said.removesuffix("\n")
     return json.dumps(found | {"clients": clients.looked()}, indent=2)
+
+
+def tell(why: object) -> None:
+    """A refusal, on its one line, with no control character it quotes."""
+    print(inert(f"hostbox: {why}"), file=sys.stderr)
 
 
 def uninstall(_: None, args, *, run=strict) -> int:
@@ -285,7 +291,7 @@ def uninstall(_: None, args, *, run=strict) -> int:
         if there is not None:
             run(("limactl", "delete", "--force", mac.NAME))
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     forget()
     vm = f"the virtual machine {mac.NAME} and its machines, and " if there else ""

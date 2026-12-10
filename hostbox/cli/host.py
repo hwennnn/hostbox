@@ -16,10 +16,11 @@ from uuid import uuid4
 from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
+from hostbox.cli.terminal import inert
 from hostbox.client.client import Client, HostboxError
 from hostbox.daemon import CannotStart, store_at
 from hostbox.dirs import dirs
-from hostbox.host import debian, dirty
+from hostbox.host import debian, dirty, docker_ce
 from hostbox.host import install as host
 from hostbox.host import self_test as proof
 from hostbox.host.box import Box, Failed, read, strict
@@ -66,7 +67,7 @@ def exposed(config: Path) -> None:
     try:
         expose.expose(config)
     except (expose.CannotExpose, OSError) as why:
-        print(f"hostbox: {why}; the connect line uses SSH", file=sys.stderr)
+        print(inert(f"hostbox: {why}; the connect line uses SSH"), file=sys.stderr)
 
 
 def target() -> Box:
@@ -212,7 +213,7 @@ def agreed(yes: bool, terminal: Callable[[], TextIO | None] = tty):
         if yes or (answers := terminal()) is None:
             if not yes:
                 said = "no terminal to ask on: run it again with --yes to go on"
-                print(f"hostbox: {said}", file=sys.stderr)
+                print(inert(f"hostbox: {said}"), file=sys.stderr)
             return yes
         with closing(answers):
             print("Continue? [y/N] ", end="", file=answers, flush=True)
@@ -247,7 +248,7 @@ def install(_: None, args) -> int:
         ):
             tested(box, release.version, existing)
     except (*STOPPED, KeyboardInterrupt) as why:
-        print(f"hostbox: {str(why) or 'interrupted'}", file=sys.stderr)
+        print(inert(f"hostbox: {str(why) or 'interrupted'}"), file=sys.stderr)
         stopped = first and not done
         for line in host.part_way(box, socket.gethostname()) if stopped else ():
             print(line, file=sys.stderr)
@@ -292,7 +293,7 @@ def upgrade(_: None, args) -> int:
             done = host.upgrade(box, release, facts)
         tested(box, release.version, existing)
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     print(
         f"Upgraded to {release.version}.\n"
@@ -327,9 +328,11 @@ def uninstall(_: None, args) -> int:
         sweep(box)
         kept = host.uninstall(box, stop_machines, name, args.purge, confirm)
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     print("hostbox is removed. Docker, Tailscale, and nftables stay.")
+    if line := docker_ce.left(box):
+        print(line)
     for path in kept:
         print(f"Kept {path}: {size_of(Path(path))} MiB.")
     if kept:
@@ -374,7 +377,7 @@ def applying(yes: bool = False) -> bool:
     if yes:
         return True
     if not sys.stdin.isatty():
-        print(f"hostbox: {NEEDS_YES}", file=sys.stderr)
+        print(inert(f"hostbox: {NEEDS_YES}"), file=sys.stderr)
         return False
     return asked("Apply? [y/N] ").lower() == "y"
 
@@ -386,7 +389,7 @@ def resize(_: None, args) -> int:
         confirmed = resize_confirmed(box, facts, args.yes)
         return 0 if host.resize(box, facts, confirmed) else 1
     except STOPPED as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
 
 
@@ -422,17 +425,17 @@ def made_by(_: None, args) -> int:
     finds a disk of: which one made its machines."""
     database = dirs().data / "hostbox.sqlite3"
     if not database.is_file():
-        print(f"hostbox: there is no database at {database}", file=sys.stderr)
+        print(inert(f"hostbox: there is no database at {database}"), file=sys.stderr)
         return 1
     try:
         opened = store_at(database)
     except CannotStart as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return why.code
     with closing(opened) as store:
         if store.meta.runtime not in (None, args.runtime):
             said = f"the database already records that {store.meta.runtime} made"
-            print(f"hostbox: {said} its machines", file=sys.stderr)
+            print(inert(f"hostbox: {said} its machines"), file=sys.stderr)
             return REFUSED
         store.record_runtime(args.runtime)
     print(

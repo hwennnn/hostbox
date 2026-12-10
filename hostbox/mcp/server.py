@@ -5,9 +5,11 @@ import sys
 from base64 import b64decode, b64encode
 from collections.abc import Iterable
 from contextlib import suppress
+from functools import cache
 from importlib.metadata import version
+from pathlib import Path
 from socket import SHUT_RDWR
-from threading import Lock, Thread, current_thread
+from threading import Lock, Thread
 from threading import enumerate as running
 from time import monotonic
 from typing import BinaryIO
@@ -23,7 +25,7 @@ LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 PROTOCOLS = MODERN + LEGACY
 PARSE_ERROR, INVALID_REQUEST = -32700, -32600
 NO_METHOD, INVALID_PARAMS = -32601, -32602
-HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
+HEADER_MISMATCH, UNSUPPORTED_VERSION, NO_RESOURCE = -32020, -32022, -32002
 VERSION, CAPABILITIES, SERVER_INFO = (
     f"io.modelcontextprotocol/{key}"
     for key in ("protocolVersion", "clientCapabilities", "serverInfo")
@@ -32,6 +34,25 @@ PNG = "image/png"
 UNICODE = {"ensure_ascii": False}
 NAMED = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
 DRAIN_SECONDS = 10
+CALL = "hostbox-mcp-call"
+UI, PAGE = "io.modelcontextprotocol/ui", "text/html;profile=mcp-app"
+VIEW = {"uri": "ui://hostbox/screen", "name": "screen", "mimeType": PAGE}
+VIEWED = ("desktop_start", "desktop_view")
+
+
+def asks_for_the_view(capabilities: object) -> bool:
+    """The client speaks MCP Apps, as its capabilities say."""
+    try:
+        return PAGE in capabilities["extensions"][UI]["mimeTypes"]
+    except (KeyError, TypeError):
+        return False
+
+
+@cache
+def page() -> str:
+    here = Path(__file__).parent
+    script = (here / "screen.js").read_text()
+    return (here / "screen.html").read_text().replace("/*SCRIPT*/", script)
 
 
 def tool_result(value: dict | bytes | tuple[bytes, dict], failed: bool) -> dict:
@@ -72,6 +93,7 @@ class Server:
     def __init__(self, client: Client, tools, out: BinaryIO | None, mirrored=None):
         self.client, self.tools, self.out = client, tools, out
         self.mirrored, self.status, self.failing = mirrored, 200, 200
+        self.ui = self.asked = False
         self.writing = Lock()
         self.info = {"name": "hostbox", "version": version("hostbox")}
 
@@ -90,20 +112,46 @@ class Server:
 
     def initialize(self, params: dict) -> dict:
         asked = params.get("protocolVersion")
+        if self.mirrored is None:  # Over HTTP no later request is known to be its.
+            self.ui = self.asked = asks_for_the_view(params.get("capabilities"))
         return {
             "protocolVersion": asked if asked in LEGACY else LEGACY[0],
-            "capabilities": {"tools": {}},
+            "capabilities": self.capabilities(),
             "serverInfo": self.info,
         }
+
+    def capabilities(self) -> dict:
+        if not self.ui:
+            return {"tools": {}}
+        return {"tools": {}, "resources": {}, "extensions": {UI: {}}}
+
+    def views(self) -> dict:
+        """The screen as an MCP App, only for a client that asked for it."""
+        if not self.ui:
+            return {}
+        shown = VIEW | {"text": page(), "_meta": {"ui": {"prefersBorder": True}}}
+        listed, read = {"resources": [VIEW]}, {"contents": [shown]}
+        return {"resources/list": lambda _: listed, "resources/read": lambda _: read}
+
+    def no_view(self, id: object, method: str, params: dict) -> dict | None:
+        uri = params.get("uri")
+        if method != "resources/read" or uri == VIEW["uri"]:
+            return None
+        return self.refuse(id, NO_RESOURCE, f"no resource {uri!r}", data={"uri": uri})
 
     def complete(self, result: dict) -> dict:
         return result | {"resultType": "complete", "_meta": {SERVER_INFO: self.info}}
 
     def discover(self, _: dict) -> dict:
-        return {"supportedVersions": list(PROTOCOLS), "capabilities": {"tools": {}}}
+        speaks = list(PROTOCOLS)
+        return {"supportedVersions": speaks, "capabilities": self.capabilities()}
 
     def list_tools(self, _: dict) -> dict:
-        return {"tools": [tool.listing() for tool in self.tools.values()]}
+        linked = {"_meta": {"ui": {"resourceUri": VIEW["uri"]}}} if self.ui else {}
+        return {"tools": [
+            tool.listing() | (linked if tool.name in VIEWED else {})
+            for tool in self.tools.values()
+        ]}  # fmt: skip
 
     def call_tool(self, id: object, params: dict, shape=dict) -> dict | None:
         name, arguments = params.get("name"), params.get("arguments", {})
@@ -118,7 +166,7 @@ class Server:
 
         if self.out is None:
             return work()
-        Thread(target=work, daemon=True).start()
+        Thread(target=work, daemon=True, name=CALL).start()
         return None
 
     def handle(self, message: object) -> dict | None:
@@ -179,24 +227,31 @@ class Server:
             return self.unsupported(id, said)
         if not isinstance(params["_meta"].get(CAPABILITIES), dict):
             return self.missing(id, CAPABILITIES)
+        self.ui = asks_for_the_view(params["_meta"][CAPABILITIES])
         if method == "tools/call":
             return self.call_tool(id, params, self.complete)
         methods = {"server/discover": self.discover, "tools/list": self.list_tools}
+        methods |= self.views()
         if method not in methods:
             return self.refuse(id, NO_METHOD, f"no method {method} in {said}", 404)
+        if missing := self.no_view(id, method, params):
+            return missing
         result = methods[method](params) | {"ttlMs": 0, "cacheScope": "private"}
         return self.send(id, result=self.complete(result))
 
     def legacy(self, id: object, method: str, params: dict) -> dict | None:
         """A request of a revision that begins with initialize, as it says."""
+        self.ui = self.asked
         if method == "tools/call":
             return self.call_tool(id, params)
         methods = {
             "initialize": self.initialize, "tools/list": self.list_tools,
             "ping": lambda _: {},
-        }  # fmt: skip
+        } | self.views()  # fmt: skip
         if method not in methods:
             return self.refuse(id, NO_METHOD, f"no method {method}")
+        if missing := self.no_view(id, method, params):
+            return missing
         return self.send(id, result=methods[method](params))
 
     def serve(self, lines: Iterable[bytes]) -> None:
@@ -211,7 +266,7 @@ class Server:
             self.handle(message)
         deadline = monotonic() + DRAIN_SECONDS
         for thread in running():
-            if thread is not current_thread():
+            if thread.name == CALL:
                 thread.join(max(0, deadline - monotonic()))
 
 

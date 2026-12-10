@@ -214,6 +214,16 @@ def engine_refusal(f: HostFacts, installed: bool) -> str | None:
     )
 
 
+def dockers_repository(f: HostFacts) -> str | None:
+    """Which of Docker's repositories the installer installs the engine from: where
+    none is installed and the distribution packages none new enough."""
+    if f.docker_version or f.docker_engine or f.docker_snap:
+        return None
+    if family(f) in RHEL:
+        return "rhel"
+    return "debian" if f.distribution in OLD_PACKAGES else None
+
+
 def version_refusal(version: str) -> str | None:
     """Why an engine that answered `docker version` with this cannot carry the
     Docker runtime: too old, or no version hostbox can read."""
@@ -240,7 +250,7 @@ def _docker(f: HostFacts) -> tuple[Verdict, str]:
     if not f.docker_version and f.docker_denied:
         said = f"could not check: uid {f.uid} cannot open the socket; try sudo"
         return Verdict.WARN, said
-    if refused := engine_refusal(f, f.docker_engine):
+    if refused := engine_refusal(f, f.docker_engine or bool(dockers_repository(f))):
         return Verdict.WARN, f"the Docker runtime cannot run here: {refused}"
     if not f.docker_version and f.docker_engine:
         return Verdict.WARN, "no engine answers; the installer starts it and judges it"
@@ -505,6 +515,21 @@ def _dirty(f: HostFacts) -> tuple[Verdict, str]:
     return Verdict.OK if holds else Verdict.WARN, said
 
 
+def _restarts(f: HostFacts) -> tuple[Verdict, str]:
+    """OK only where Perl, reading the config as needrestart does, gave mode `l`."""
+    if f.needrestart is None:
+        return Verdict.OK, "no needrestart"
+    if f.needrestart == "l":
+        return Verdict.OK, "needrestart leaves hostboxd to the owner"
+    named = {"": "its default mode", "?": "a mode Perl could not read"}.get(
+        f.needrestart, f"mode {f.needrestart}")
+    return Verdict.NOTE, (
+        f"needrestart, in {named}, can restart hostboxd and the engine unasked "
+        "after an upgrade: $nrconf{restart} = 'l'; in "
+        "/etc/needrestart/conf.d/hostbox.conf leaves the restarts to you"
+    )
+
+
 def supported(distribution: str) -> bool:
     return distribution in SUPPORTED or distribution.split(".")[0] in SUPPORTED
 
@@ -540,6 +565,7 @@ def _rows(f: HostFacts, now: PoolMemory | None) -> dict[str, tuple[Verdict, str]
         "Firewall": _firewall(f),
         "Slice": _slice(f),
         "Dirty limits": _dirty(f),
+        "Service restarts": _restarts(f),
     }  # fmt: skip
 
 

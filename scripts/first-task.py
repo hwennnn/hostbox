@@ -215,8 +215,9 @@ def main() -> int:
             if left := trip.clean_up():
                 line["left"] = left
     sums = {"total": STAGES[:4], "desktopTotal": STAGES[:3] + STAGES[4:]}
-    for total, stages in sums.items() if "failed" not in line else ():
-        line[total] = round(sum(line[s] for s in stages), 2)
+    for total, stages in sums.items():  # a failed desktop leaves the first task done
+        if all(s in line for s in stages):
+            line[total] = round(sum(line[s] for s in stages), 2)
     print(said := json.dumps(line))
     if args.out:
         with open(args.out, "a") as file:

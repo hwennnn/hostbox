@@ -11,12 +11,22 @@ from hostbox.api import wire
 from hostbox.api.auth import CALLER, RULES, SESSION_KEY, WIDE, linked, refuse_to_act
 from hostbox.api.errors import ApiError
 from hostbox.api.files import running, seated
+from hostbox.api.pair import digest
 from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
-from hostbox.runtime.base import END_INPUT, INPUT, SHELL, ExecSpec, RuntimeUnavailable
+from hostbox.engine.reasons import guest_said
+from hostbox.runtime.base import (
+    END_INPUT,
+    INPUT,
+    SCREEN_SECONDS,
+    SHELL,
+    ExecSpec,
+    RuntimeUnavailable,
+)
 
 SECONDS = 30
 OUTPUT_CAP = 64 * 2**20
+STDERR_MOST = 8 * 2**10  # read for the log line, which shows its first 512 characters
 PNG = b"\x89PNG\r\n\x1a\n"
 LOST = "the runtime stopped answering; call again to see the desktop as it is"
 TAKEN = "display :0 or a desktop folder is another user's; stop and start the machine"
@@ -105,11 +115,12 @@ async def script(state, machine, *args: str, admitted=None,
     runtime for that user, so these few commands are the only way to the screen."""
     argv = args if args[0] == "xdotool" else ("hostbox-desktop", *args)
     env = DISPLAY if args[0] == "xdotool" else {}
-    spec = ExecSpec([*argv], "/", env, stdin, "desktop", SECONDS)
+    seconds = SCREEN_SECONDS if args == ("stop",) else SECONDS
+    spec = ExecSpec([*argv], "/", env, stdin, "desktop", seconds)
     control, epoch = admitted or (None, None)
     if control:  # A takeover handed back early still ends input: none starts under it.
         await control.ended.wait()
-    out = bytearray()
+    out, err = bytearray(), bytearray()
     control and control.idle.clear()
     try:
         refuse_to_act(state.store)
@@ -121,10 +132,11 @@ async def script(state, machine, *args: str, admitted=None,
             if control.epoch != epoch:
                 await handle.kill()
         async for stream, data in handle.output():
-            if stream == "stderr":
-                logging.warning("%s %s: %r", *argv[:2], data[:512])
+            err += data[: STDERR_MOST + 1 - len(err)] if stream == "stderr" else b""
             out += data[: OUTPUT_CAP - len(out)] if stream == "stdout" else b""
         status = await handle.wait()
+        if status.timed_out:
+            logging.warning("%s %s ran past its %d s", *argv[:2], seconds)
     except RuntimeUnavailable as error:
         logging.warning("desktop: %s", error.reason)
         raise ApiError(Http.HOST_UNAVAILABLE, LOST, True) from error
@@ -132,9 +144,21 @@ async def script(state, machine, *args: str, admitted=None,
         if control:
             control.acting = None
             control.idle.set()
+        err and logging.warning("%s %s: %s", *argv[:2], _guest(state, bytes(err)))
     if control and control.epoch != epoch:
         raise held(control)
     return status.exit_code, bytes(out)
+
+
+def _guest(state, err: bytes) -> str:
+    live = state.pairing.live
+    with state.store.read() as tx:
+        values = [s.value for s in tx.secrets()]
+
+    def is_code(typed):
+        return live is not None and digest(typed) == live.digest
+
+    return guest_said(err, values, is_code, read=STDERR_MOST)
 
 
 async def screen(state, machine: t.Machine) -> tuple[int | None, ...] | None:
@@ -185,11 +209,11 @@ async def desktop(request: Request, id: str) -> Response:
             return JSONResponse(shown(control, size, person))
     async with seated(state, machine), state.controls.lock(machine.id):
         size = None if body.action == "stop" else await screen(state, machine)
-        if body.action == "start" and size is None:
+        if body.action == "start":  # on a running screen, starts an ended browser
             code, _ = await script(state, machine, str(body.width), str(body.height))
-            if code != 0:
+            if code != 0 and (size is None or code != 3):  # 3: a script before that
                 raise did_not("start", code)
-            if (size := await screen(state, machine)) is None:
+            if size is None and (size := await screen(state, machine)) is None:
                 raise did_not("start", code)
         if body.action == "stop":
             size, (code, _) = None, await script(state, machine, "stop")

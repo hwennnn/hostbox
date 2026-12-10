@@ -5,7 +5,8 @@ import pytest
 from hostbox.desktop.rfb import Inbound, Refused
 
 HELLO = b"RFB 003.008\n" + b"\x01" + b"\x00"
-ENCODINGS = struct.pack(">BxHiii", 2, 3, 0, 1, -223)
+# What the viewer page asks for: ZRLE, CopyRect, raw, and DesktopSize.
+ENCODINGS = struct.pack(">BxHiiii", 2, 4, 16, 1, 0, -223)
 UPDATE = struct.pack(">BBHHHH", 3, 1, 0, 0, 1280, 800)
 KEY = struct.pack(">BBxxI", 4, 1, 0x61)
 POINTER = struct.pack(">BBHH", 5, 1, 10, 20)

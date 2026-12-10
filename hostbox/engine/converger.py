@@ -10,7 +10,7 @@ from typing import NoReturn
 from uuid import uuid4
 
 from hostbox.domain import types as t
-from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool
+from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool, short
 from hostbox.domain.lifecycle import EgressStep as Egress
 from hostbox.domain.lifecycle import (
     Observed,
@@ -522,15 +522,8 @@ class Converger:
         slots = tx.slots()
         room = max(budget.max_instances - len(slots), 0)
         ahead = tx.wanting(overhead, room + 1, joined=False)
-        if operation in admit([*ahead, mine], slots, budget):
-            return None
-        mem = sum(slot.mem_mib for slot in slots)
-        queued = f", with {len(ahead)} waiting ahead of it" * bool(ahead)
-        return (
-            f"no slot is free: {len(slots)} of {budget.max_instances} slots and "
-            f"{mem} of {budget.mem_budget_mib} MiB are held{queued}; start it when a "
-            "slot is free"
-        )
+        why = short(mine, ahead, slots, budget, overhead)
+        return why and f"{why}; start it when there is room"
 
     def _holds_slot(self, machine_id: t.MachineId) -> bool:
         with self._store.read() as tx:

@@ -52,6 +52,21 @@ func mountPlan() []mount {
 		{"/dev/vdb", "/data", "ext4", msNosuid | msNodev, ""}}
 }
 
+// makeDevLinks makes the links to a process's own descriptors that devtmpfs lacks and a
+// container engine makes, so `<(...)`, /dev/stdin, and >/dev/stderr work in a microVM.
+// An entry already there stays.
+func makeDevLinks(dev string) error {
+	var errs []error
+	links := map[string]string{"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0",
+		"stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(dev, name)); err != nil && !errors.Is(err, fs.ErrExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // leaseWatch counts the checks in a row that found the dead-man lease unchanged. It
 // reads no clock, so a guest restored from a memory image keeps the time it had left.
 type leaseWatch struct {

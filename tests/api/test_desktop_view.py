@@ -205,8 +205,9 @@ FOLLOWED = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
 def test_a_link_followed_from_a_chat_on_another_site_opens_the_sign_in(screen):
     page, _, code = view(screen.agent)["url"].partition("#")
     fresh = httpx.Client(base_url=screen.server.url)
-    assert SIGN_IN in fresh.get(page, headers=FOLLOWED).text
-    for method, path in (("GET", "/"), ("GET", "/v1/machines"),
+    for followed in (page, "/"):
+        assert SIGN_IN in fresh.get(followed, headers=FOLLOWED).text
+    for method, path in (("GET", "/v1/machines"),
                          ("POST", "/v1/session"), ("GET", "/web/screen.js")):
         answer = fresh.request(method, path, headers=FOLLOWED, json={"code": code})
         assert said(answer) == (403, "permission_denied"), path

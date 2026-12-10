@@ -1,8 +1,14 @@
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
+
+from hostbox.runtime import base
 
 ROOT = Path(__file__).parents[2]
 FOLDER = ROOT / "templates" / "desktop"
@@ -53,7 +59,7 @@ def test_the_script_runs_as_desktop_and_shows_no_secret():
 
 
 def test_a_start_clears_the_profile_lock_a_stop_left_unless_chromium_runs(tmp_path):
-    lock = re.search(r"^pgrep -U .* -x chromium .*$", SCRIPT, re.M)
+    lock = re.search(r"^ *pgrep -U .* -x chromium .*SingletonLock\"$", SCRIPT, re.M)
     assert lock, "the script does not clear Chromium's profile lock"
     (tmp_path / "chromium").mkdir()
     for running in (0, 1):
@@ -64,6 +70,78 @@ def test_a_start_clears_the_profile_lock_a_stop_left_unless_chromium_runs(tmp_pa
         kept = (tmp_path / "chromium/SingletonLock").is_symlink()
         assert kept == bool(running), running
         (tmp_path / "chromium/SingletonLock").unlink(missing_ok=True)
+
+
+def test_a_start_opens_again_the_tabs_a_stop_left(tmp_path):
+    block = re.search(r"^ *open=.*?^ *fi$", SCRIPT, re.M | re.S)
+    assert block and '--hide-crash-restore-bubble "${open[@]}"' in SCRIPT
+    sessions = tmp_path / "chromium/Default/Sessions"
+
+    def opens(*args: str) -> list[str]:
+        run = f"home={tmp_path} page=${{3:-about:blank}} given=$#\n{block[0]}\n"
+        run += "echo ${open[@]}"
+        said = subprocess.run(["bash", "-c", run, "-", *args], capture_output=True)
+        return said.stdout.decode().split()
+
+    assert opens("1280", "800") == ["--", "about:blank"]  # a first start: no session
+    sessions.mkdir(parents=True)
+    (sessions / "Session_13441324233693513").write_bytes(b"SNSS")
+    assert opens("1280", "800") == ["--restore-last-session"]
+    assert opens("1280", "800", "http://a.test/") == ["--", "http://a.test/"]
+
+
+def test_after_an_unclean_end_a_start_opens_the_tabs_again_but_not_twice_in_a_minute(
+    tmp_path,
+):
+    """Measured on Chromium 156: after a `kill -9` of the browser, the profile says
+    `"exit_type":"Crashed"`, and `--restore-last-session` alone opened one new tab
+    page under a "Restore pages?" bubble; with `--hide-crash-restore-bubble` too,
+    every tab came back. A browser that ends so again within a minute of such a
+    restore gets the page instead, so a page that ends it cannot do so every start."""
+    block = re.search(r'^ *open=\(-- "\$page"\)$.*?^ *rm -f "\$run/restored"\n *fi$',
+                      SCRIPT, re.M | re.S)  # fmt: skip
+    assert block, "a start after an unclean end restores no tab"
+    profile, run = tmp_path / "chromium/Default", tmp_path / "run"
+    (profile / "Sessions").mkdir(parents=True), run.mkdir()
+    (profile / "Sessions/Session_13441367478508827").write_bytes(b"SNSS")
+
+    def opens(exit_type: str, *args: str) -> tuple[list[str], bytes]:
+        prefs = f'{{"profile":{{"exit_type":"{exit_type}"}}}}'
+        (profile / "Preferences").write_text(prefs)
+        line = 'say() { echo "$*" >&2; }; '
+        line += f"home={tmp_path} run={run} page=${{3:-about:blank}} given=$#\n"
+        line += f"{block[0]}\necho ${{open[@]}}"
+        said = subprocess.run(["bash", "-c", line, "-", "1280", "800", *args],
+                              capture_output=True)  # fmt: skip
+        return said.stdout.decode().split(), said.stderr
+
+    restore, marked = ["--restore-last-session"], run / "restored"
+    assert opens("Normal") == (restore, b"") and not marked.exists()
+    assert opens("Crashed") == (restore, b"") and marked.exists()
+    tabs, said = opens("Crashed")  # it ended unclean before its minute, however late
+    assert tabs == ["--", "about:blank"] and b"within a minute" in said, said
+    assert not marked.exists()
+    assert opens("Crashed")[0] == restore and marked.exists()  # after the page
+    marked.unlink()  # as the watch does once the restored browser lived a minute
+    assert opens("Crashed")[0] == restore
+    assert opens("Crashed", "http://a.test/")[0] == ["--", "http://a.test/"]
+    assert not marked.exists()
+    marked.touch()
+    assert opens("Normal")[0] == restore and not marked.exists()  # a clean end
+
+
+def test_a_restored_browser_s_marker_goes_once_it_has_lived_a_minute(tmp_path):
+    watch = re.search(r"setsid sh -c '(sleep 60; [^']*)'", SCRIPT)
+    assert watch, "nothing clears the marker of a restore whose browser lived"
+    marked = tmp_path / "restored"
+    for alive in (True, False):
+        marked.touch()
+        pid = subprocess.Popen(["sleep", "5"] if alive else ["true"])
+        pid.wait() if not alive else None
+        line = watch[1].replace("sleep 60", "sleep 0.2")
+        subprocess.run(["sh", "-c", line, "-", str(pid.pid), str(marked)], timeout=5)
+        assert marked.exists() is not alive, alive
+        pid.kill(), pid.wait()
 
 
 # GNU timeout's own: the command in a process group of its own, all of which the
@@ -81,15 +159,15 @@ except subprocess.TimeoutExpired:
 """
 
 
-def run_stop(tmp_path, quits: bool, windows=(41, 42), close="") -> list[str]:
+def run_stop(tmp_path, quits: bool, windows=(41, 42), close="", cap=60) -> list[str]:
     """`hostbox-desktop stop` on stand-ins: a Chromium that exits when its windows
-    are asked to close, or one that never exits."""
+    are asked to close, or one that exits only once `LOG.gone` is there."""
     bin, log = tmp_path / "bin", tmp_path / "log"
     bin.mkdir()
     stubs = {
         "id": "echo desktop",
         "pgrep": 'echo "pgrep $*" >>"$LOG"; case "$*" in *chromium*) '
-        + ('[ ! -e "$LOG.quit" ] && echo 70 ;; ' if quits else "echo 70 ;; ")
+        + f'[ ! -e "$LOG.{'quit' if quits else 'gone'}" ] && echo 70 ;; '
         + "*Xvnc*) exit 1 ;; *) echo 70 ;; esac",
         "xdotool": 'echo "xdotool $*" >>"$LOG"; printf "%s\\n" '
         + " ".join(map(str, windows)),
@@ -104,7 +182,9 @@ def run_stop(tmp_path, quits: bool, windows=(41, 42), close="") -> list[str]:
     (bin / "timeout").write_text(TIMEOUT)
     (bin / "timeout").chmod(0o755)
     script = tmp_path / "hostbox-desktop"
-    script.write_text(SCRIPT.replace("kill -", 'echo "kill $pid" >>"$LOG"; : -'))
+    script.write_text(SCRIPT.replace("kill -", 'echo "kill $pid" >>"$LOG"; : -')
+                      .replace("/proc/", f"{tmp_path}/proc/")
+                      .replace("began + 60", f"began + {cap}"))
     env = {"PATH": f"{bin}:/usr/bin:/bin", "LOG": str(log)}
     subprocess.run(["bash", str(script), "stop"], env=env, check=True, timeout=30)
     return log.read_text().splitlines()
@@ -121,13 +201,116 @@ def test_a_stop_closes_chromiums_windows_through_the_wm_and_waits_for_it(tmp_pat
     assert any("pgrep" in line and "chromium" in line for line in log[quit + 1 :])
 
 
+def chromium_at_work(tmp_path, began: float, until: float, ticks_a_second: int):
+    """Chromium's one process, its CPU time in /proc/70/stat, until it exits, at
+    until or when the test makes `LOG.gone`."""
+    stat = tmp_path / "proc/70/stat"
+    stat.parent.mkdir(parents=True)
+    gone = tmp_path / "log.gone"
+    while (spent := time.monotonic() - began) < until and not gone.exists():
+        (tmp_path / "stat").write_text(
+            f"70 (chromium) S{' 0' * 10} {int(spent * ticks_a_second)} 0 0\n")
+        os.replace(tmp_path / "stat", stat)
+        time.sleep(0.1)
+    gone.touch()
+
+
 def test_slow_closes_and_a_chromium_that_stays_hold_the_stop_5_seconds_in_all(tmp_path):
     began = time.monotonic()
+    idle = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 14, 1))
+    idle.start()
     log = run_stop(tmp_path, quits=False, windows=(41, 43, 44, 45),
-                   close="/bin/sleep 1.6; ")  # fmt: skip
+                   close="/bin/sleep 3; ")  # fmt: skip
     took = time.monotonic() - began
-    # 5 s, and the stand-ins' own start on a busy computer
-    assert took < 7, f"four slow closes held the stop {took:.1f} s"
+    (tmp_path / "log.gone").touch()
+    # 5 s, and up to 5 s of the stand-ins' own start on a busy computer: waited out,
+    # the closes would take 12 s, and the idle Chromium runs 14 s.
+    assert took < 10, f"four slow closes held the stop {took:.1f} s"
     assert took > 4.5, f"the stop waited {took:.1f} s for Chromium, not 5"
     assert log.index("kill 70") > log.index("xdotool search --class chromium")
     assert log[-1].startswith("rm -f /tmp/.X0-lock")
+    idle.join()
+
+
+def test_a_chromium_at_work_on_its_quit_holds_the_stop_until_it_ends(tmp_path):
+    # Measured: in a resumed microVM on 4 KiB pages Chromium quit in 37 s, using most
+    # of a CPU all along; held open by a page, it used a hundredth of one.
+    began = time.monotonic()
+    work = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 8, 50))
+    work.start()
+    log = run_stop(tmp_path, quits=False)
+    took = time.monotonic() - began
+    work.join()
+    assert 8 <= took < 11, f"a Chromium quitting for 8 s held the stop {took:.1f} s"
+    assert log.index("kill 70") > log.index("wmctrl -i -c 42")
+
+
+def test_a_chromium_at_work_for_good_holds_the_stop_to_the_cap(tmp_path):
+    began = time.monotonic()
+    work = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 14, 50))
+    work.start()
+    log = run_stop(tmp_path, quits=False, cap=9)
+    took = time.monotonic() - began
+    work.join()
+    assert 8 <= took < 11, f"a Chromium that never ends held the stop {took:.1f} s"
+    assert log[-1].startswith("rm -f /tmp/.X0-lock")
+
+
+def test_the_runtime_gives_the_stop_the_quits_cap_and_xvncs_3_seconds():
+    cap = int(re.search(r"began \+ (\d+)\)\) \] \|\| return 0", SCRIPT)[1])
+    assert "for _ in $(seq 30); do pgrep -U \"$(id -u)\" -x Xvnc" in SCRIPT
+    assert base.SCREEN_SECONDS >= cap + 3 + 5, (cap, base.SCREEN_SECONDS)
+
+
+def test_the_script_needs_no_dev_fd_which_a_microvm_lacks():
+    # Measured: a Firecracker guest has no /dev/fd, so `< <(...)` failed, and under
+    # `set -e` the stop ended before it closed a window.
+    for form in ("<(", ">(", "/dev/fd", "/dev/std"):
+        assert form not in SCRIPT, form
+
+
+def test_a_start_on_a_running_screen_starts_only_a_browser_that_has_ended(tmp_path):
+    """The broker ends with Chromium: a start then brings both back on the same
+    screen, with the tabs of the profile's session, and starts nothing while it
+    runs."""
+    bin, log, run = tmp_path / "bin", tmp_path / "log", tempfile.mkdtemp(dir="/tmp")
+    bin.mkdir()
+    sessions = tmp_path / "home/chromium/Default/Sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "Session_1").write_bytes(b"SNSS")
+    serve = f"{sys.executable} -c \"import socket; socket.socket(1).bind('{run}/b')\""
+    stubs = {"id": "echo desktop", "pgrep": 'echo "pgrep $*" >>"$LOG"; case "$*" in '
+             '*Xvnc*) echo 9 ;; *serve*) [ -e "$LOG.up" ] && echo 8 ;; '
+             '*) exit 1 ;; esac', "pkill": 'echo "pkill $*" >>"$LOG"',
+             "setsid": f'echo "setsid $*" >>"$LOG"; {serve}; mv {run}/b '
+                       f"{run}/browser.sock"}  # fmt: skip
+    for name, body in stubs.items():
+        (bin / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin / name).chmod(0o755)
+    script = tmp_path / "hostbox-desktop"
+    script.write_text(SCRIPT.replace("run=/run/hostbox-desktop home=/data/desktop",
+                                     f"run={run} home={tmp_path}/home"))
+    env = {"PATH": f"{bin}:/usr/bin:/bin", "LOG": str(log)}
+    for up in (True, False):
+        log.write_text(""), log.with_suffix(".up").unlink(missing_ok=True)
+        up and log.with_suffix(".up").touch()
+        said = subprocess.run(["bash", str(script), "1280", "800"], env=env,
+                              capture_output=True, timeout=20)  # fmt: skip
+        assert said.returncode == 0, said.stderr
+        started = [line for line in log.read_text().splitlines() if "setsid" in line]
+        assert not any("Xvnc" in line or "openbox" in line for line in started)
+        if up:
+            assert started == [], started
+            continue
+        assert len(started) == 1 and "serve chromium" in started[0], started
+        assert "--restore-last-session" in started[0]
+        assert Path(run, "browser.sock").is_socket()
+        lines = log.read_text().splitlines()
+        assert any(re.fullmatch(r"pkill -KILL -U \S+ -x chromium", x) for x in lines)
+    never = '#!/bin/sh\necho "setsid $*" >>"$LOG"\n'  # a broker that never serves
+    (bin / "setsid").write_text(never)
+    Path(run, "browser.sock").unlink()
+    said = subprocess.run(["bash", str(script), "1280", "800"], env=env,
+                          capture_output=True, timeout=20)  # fmt: skip
+    assert said.returncode == 1 and b"the browser did not start" in said.stderr, said
+    shutil.rmtree(run)

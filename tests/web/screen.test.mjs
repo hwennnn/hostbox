@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import zlib from "node:zlib";
+import "./inflate.mjs";
 
 const web = new URL("../../hostbox/web/", import.meta.url);
 const rfb = await import(new URL("rfb.js", web));
@@ -67,12 +69,14 @@ function load(search = "") {
     await settle();
     return timer.delay;
   };
-  const framed = (socket) => [GREETING, FRAME].forEach((data) => socket.onmessage({ data }));
+  // The decoder answers once its promise settles, as it does in a browser.
+  const heard = async (socket, ...all) => (all.forEach((data) => socket.onmessage({ data })), await settle());
+  const framed = (socket) => heard(socket, GREETING, FRAME);
   const typed = (socket) => socket.sent.filter(([kind]) => kind === 4 || kind === 5);
   const press = (key = "a", code = "KeyA") => ["keydown", "keyup"].forEach((type) => page.screen.on[type]({ key, code, preventDefault() {} }));
   const access = () => asked.filter(([path]) => path.endsWith("/access")).map(([, body]) => body.viewOnly);
-  const held = async () => (await settle(), framed(sockets[0]), await settle(), framed(sockets[1]));
-  return { document: context.document, page, doc, sockets, timers, reply, asked, settle, run, framed, typed, press, access, held, painted: () => painted };
+  const held = async () => (await settle(), await framed(sockets[0]), await settle(), await framed(sockets[1]));
+  return { document: context.document, page, doc, sockets, timers, reply, asked, settle, run, heard, framed, typed, press, access, held, painted: () => painted };
 }
 
 test("the viewer is connected only once a frame is drawn, and backs off until then", async () => {
@@ -80,25 +84,53 @@ test("the viewer is connected only once a frame is drawn, and backs off until th
   const said = () => t.page.said.children?.[1];
   const retry = async () => (t.sockets.at(-1).onclose(), t.run("watch"));
   await t.settle();
-  t.sockets[0].onmessage({ data: GREETING });
+  await t.heard(t.sockets[0], GREETING);
   assert.notEqual(said(), "connected");
   assert.equal(t.painted(), 0);
   const delays = [];
   for (let i = 0; i < 3; i++) {
     delays.push(await retry());
-    t.sockets.at(-1).onmessage({ data: GREETING });
+    await t.heard(t.sockets.at(-1), GREETING);
   }
   assert.deepEqual(delays, [1000, 2000, 4000]);
-  t.sockets.at(-1).onmessage({ data: FRAME });
+  await t.heard(t.sockets.at(-1), FRAME);
   assert.deepEqual([said(), t.painted(), t.page.screen.hidden], ["connected", 1, false]);
   assert.equal(await retry(), 1000);
+});
+
+test("a frame decoded after its connection closed or was replaced is not drawn, nor its error said", { timeout: 5000 }, async () => {
+  const zrle = (tile, data = zlib.deflateSync(Buffer.from(tile), { finishFlush: zlib.constants.Z_SYNC_FLUSH })) =>
+    Buffer.concat([Buffer.from([0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 16, 0, 0, 0, data.length]), data]);
+  let t = load();
+  const said = () => t.page.said.children?.[1];
+  await t.settle();
+  const [ws] = t.sockets;
+  await t.heard(ws, GREETING);
+  const late = ws.onmessage({ data: zrle([1, 12, 34, 56]) });
+  ws.readyState = 3;
+  ws.onclose();
+  await late;
+  assert.deepEqual([said(), t.painted()], ["reconnecting", 0]);
+  // The control connection replaces the view-only one once it draws, while that one still inflates.
+  t = load();
+  await t.settle();
+  await t.framed(t.sockets[0]);
+  t.page.take.on.click();
+  await t.settle();
+  const [old, control] = t.sockets;
+  await t.heard(control, GREETING);
+  const cut = old.onmessage({ data: zrle([1, 255]) });
+  control.onmessage({ data: FRAME });
+  await cut;
+  await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual([said(), old.closed], ["connected", true]);
 });
 
 test("keys and clicks reach the guest only once this page holds control on its control connection", async () => {
   const t = load();
   const { take, holds, screen } = t.page;
   await t.settle();
-  t.framed(t.sockets[0]);
+  await t.framed(t.sockets[0]);
   assert.deepEqual([take.textContent, take.disabled, t.access()], ["Take control", false, [true]]);
   assert.match(holds.textContent, /^The agent has control since \d\d:\d\d\. You are watching; nothing you type is sent\.$/);
   t.press();
@@ -117,7 +149,7 @@ test("keys and clicks reach the guest only once this page holds control on its c
   assert.equal(holds.textContent, "Taking control. Nothing you type is sent yet.");
   t.press();
   assert.deepEqual(t.typed(t.sockets[1]), []);
-  t.framed(t.sockets[1]);
+  await t.framed(t.sockets[1]);
   assert.ok(t.sockets[0].closed && !t.sockets[1].closed);
   assert.deepEqual([take.textContent, screen.parentElement.classes.has("held"), t.page.back.hidden], ["Hand back", true, true]);
   assert.equal(holds.textContent, "You have control. What you type goes to this screen.");
@@ -144,9 +176,9 @@ test("hand back swaps to a view-only connection first, and a lapse says why", as
   const t = load("?control");
   const { take, holds } = t.page;
   await t.settle();
-  t.framed(t.sockets[0]);
+  await t.framed(t.sockets[0]);
   await t.settle();
-  t.framed(t.sockets[1]);
+  await t.framed(t.sockets[1]);
   assert.equal(take.textContent, "Hand back");
   t.page.screen.on.keydown({ key: "Shift", code: "ShiftLeft", preventDefault() {} });
   take.on.click();
@@ -155,7 +187,7 @@ test("hand back swaps to a view-only connection first, and a lapse says why", as
   await t.settle();
   assert.deepEqual(t.typed(t.sockets[1]), [[4, 1, 0, 0, 0, 0, 0xff, 0xe1], [4, 0, 0, 0, 0, 0, 0xff, 0xe1]]);
   assert.deepEqual([t.sockets.length, t.access(), t.sockets[1].closed], [3, [true, false, true], undefined]);
-  t.framed(t.sockets[2]);
+  await t.framed(t.sockets[2]);
   assert.ok(t.sockets[1].closed);
   assert.match(holds.textContent, /^The agent has control/);
   t.reply.status = { ...AGENT, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
@@ -163,7 +195,7 @@ test("hand back swaps to a view-only connection first, and a lapse says why", as
   assert.deepEqual([t.page.asked.hidden, t.page.asked.textContent], [false, "Asks for a person: Pass the CAPTCHA"]);
   take.on.click();
   await t.settle();
-  t.framed(t.sockets[3]);
+  await t.framed(t.sockets[3]);
   t.sockets[3].onclose();
   assert.equal(holds.textContent, "You have control, but the screen is disconnected. Nothing you type is sent until it is back.");
   assert.deepEqual([t.page.mode.textContent, holds.role, t.page.screen.parentElement.classes.has("held")], ["view only", "alert", false]);
@@ -176,12 +208,12 @@ test("hand back swaps to a view-only connection first, and a lapse says why", as
 test("a read that another session holds control ends a takeover still waiting for its frame", async () => {
   const t = load("?control");
   await t.settle();
-  t.framed(t.sockets[0]);
+  await t.framed(t.sockets[0]);
   await t.settle();
   t.reply.status = { ...AGENT, controller: "human", yours: false };
   await t.run("look");
   assert.match(t.page.holds.textContent, /^Another window took control/);
-  t.framed(t.sockets[1]);
+  await t.framed(t.sockets[1]);
   t.press();
   assert.equal(t.page.take.textContent, "Take control");
   assert.match(t.page.holds.textContent, /^Another window took control/);
@@ -192,13 +224,13 @@ test("a read that another session holds control ends a takeover still waiting fo
 test("a status read sent before the takeover answered does not end it", async () => {
   const t = load();
   await t.settle();
-  t.framed(t.sockets[0]);
+  await t.framed(t.sockets[0]);
   const timer = t.timers.findIndex(({ fn }) => fn.name === "look");
   const reading = t.timers.splice(timer, 1)[0].fn();
   t.page.take.on.click();
   await reading;
   await t.settle();
-  t.framed(t.sockets[1]);
+  await t.framed(t.sockets[1]);
   assert.equal(t.page.screen.parentElement.classes.has("held"), true);
 });
 
@@ -212,7 +244,7 @@ test("a hand-back that fails says so and offers it again, and sends nothing", as
   assert.equal(t.page.holds.textContent, "Not handed back. Nothing you type is sent. hostbox could not confirm the hand-back. Press Hand back to try again.");
   assert.equal(t.page.holds.title.split("\n")[1], "hostboxd is restarting");
   assert.deepEqual([t.page.take.textContent, t.page.take.disabled, t.access()], ["Hand back", false, [true, false, true]]);
-  t.framed(t.sockets[2]);
+  await t.framed(t.sockets[2]);
   await t.run("look");
   assert.match(t.page.holds.textContent, /^Not handed back/);
   t.press();
@@ -238,7 +270,7 @@ test("a button let go outside the screen is let go in the guest", async () => {
 test("a screen that is not running has no one in control, and unsure can hand back", async () => {
   const t = load();
   await t.settle();
-  t.framed(t.sockets[0]);
+  await t.framed(t.sockets[0]);
   t.reply.takeover = [503, { error: { code: "host_unavailable", message: UNSURE } }];
   t.page.take.on.click();
   await t.settle();
@@ -257,10 +289,10 @@ test("a screen that is not running has no one in control, and unsure can hand ba
 });
 
 test("a takeover answered as another session's sends nothing and says whose it is", async () => {
-  const t = load(); await t.settle(); t.framed(t.sockets[0]);
+  const t = load(); await t.settle(); await t.framed(t.sockets[0]);
   t.reply.takeover = [200, { ...AGENT, controller: "human", yours: false }];
   t.page.take.on.click(); await t.settle();
-  t.sockets.forEach((socket) => t.framed(socket));
+  for (const socket of t.sockets) await t.framed(socket);
   t.press();
   assert.match(t.page.holds.textContent, /^Another window took control/);
   assert.deepEqual(t.sockets.flatMap(t.typed), []);

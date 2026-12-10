@@ -311,6 +311,15 @@ def refuse_past_limit(tx, adding: int = 1) -> None:
             raise ApiError(Http.QUOTA_EXCEEDED, said)
 
 
+def jar(install_id: str) -> tuple[str, str]:
+    """The session's and the watch link's cookie names for this install. A
+    browser keeps cookies by host name, not port, so every page on loopback
+    shares one jar: a name of its own keeps another host's sign-in from
+    replacing this one's, and lets each read only its own."""
+    short = hashlib.sha256(f"hostbox cookie {install_id}".encode()).hexdigest()[:8]
+    return f"{COOKIE}_{short}", f"{LINK}_{short}"
+
+
 def session_mac(token: str, rest: str) -> str:
     return hmac.new(token.encode(), f"{COOKIE} {rest}".encode(), "sha256").hexdigest()
 
@@ -360,7 +369,7 @@ async def link_ended(state, session: str) -> None:
 
 def by_link(request: Request, token: str) -> None:
     """One machine's viewer, while the token that made the link lives."""
-    rest, _, mac = request.cookies[LINK].rpartition(".")
+    rest, _, mac = request.cookies[request.app.state.link].rpartition(".")
     machine, path = (rest.split(".") + [""] * 3)[2], request.url.path
     live = linked(rest) and link_live(request.app.state, rest, datetime.now(UTC))
     live = live and compare_digest(mac.encode(), session_mac(token, rest).encode())
@@ -384,12 +393,15 @@ def by_link(request: Request, token: str) -> None:
 
 
 def by_cookie(request: Request, token: str) -> None:
-    value = request.cookies.get(COOKIE)
-    if LINK in request.cookies and not session_live(value, token, datetime.now(UTC)):
+    state, cookies = request.app.state, request.cookies
+    value = cookies.get(state.cookie)
+    if state.link in cookies and not session_live(value, token, datetime.now(UTC)):
         return by_link(request, token)
     page = request.method == "GET" and PAGES.fullmatch(request.url.path)
     if value is None and not page:
-        raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
+        # Another host's cookie, or one under the bare name: a browser's.
+        if not any(name.startswith("hostbox_") for name in cookies):
+            raise ApiError(Http.MISSING_KEY, "send Authorization: Bearer <token>")
     if not session_live(value, token, datetime.now(UTC)):
         if page:
             return
@@ -425,13 +437,13 @@ def owner_token(state) -> str:
 
 
 def followed(request: Request) -> bool:
-    """A link to the viewer followed from another site's page, such as a chat:
-    a top-level GET of a page that changes nothing and, with no session, holds
-    nothing until its own page spends the code in its fragment."""
+    """A link to a page followed from another site's page, such as a chat, or
+    from the file hostbox open hands the browser: a top-level GET of a page that
+    changes nothing and, with no session, holds nothing until its own page
+    spends the code in its fragment."""
     headers = request.headers
     return (
-        request.method == "GET" and request.url.path != "/"
-        and PAGES.fullmatch(request.url.path)
+        request.method == "GET" and PAGES.fullmatch(request.url.path)
         and headers.get("sec-fetch-site", "none") not in NOT_FROM_A_PAGE
         and headers.get("sec-fetch-mode") == "navigate"
         and headers.get("sec-fetch-dest") == "document" and "origin" not in headers

@@ -156,7 +156,8 @@ def test_a_refused_reseed_leaves_the_restore_starting(guest):
         "i_1: the guest's random pool was not reseeded: "
         f"the guest's kernel refused it: {os.strerror(errno.EPERM)}"
     )
-    assert guest.replies == [] and not guest.runtime._record("i_1").exists()
+    record = json.loads(guest.runtime._record("i_1").read_text())
+    assert guest.replies == [] and firecracker.PHASES[record["phase"]] == "starting"
 
 
 def test_an_agent_without_the_reseed_frame_resumes_its_own_image(guest, caplog):

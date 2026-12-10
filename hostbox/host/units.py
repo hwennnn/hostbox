@@ -88,7 +88,7 @@ Description=hostbox guests
 MemoryMax={memory_max_mib}M
 MemorySwapMax=0
 AllowedCPUs=0-{last_cpu}
-"""
+{cpu_weight}"""
 
 FIREWALL = """\
 table inet hostbox {{}}
@@ -167,6 +167,7 @@ def render_units(
         "/etc/systemd/system/hostbox.slice": SLICE.format(
             memory_max_mib=pool.slice_memory_max_mib,
             last_cpu=pool.slice_cpus - 1,
+            cpu_weight="CPUWeight=100\n" * bool(jailed),
         ),
         FIREWALL_PATH: FIREWALL.format(guests=GUEST_INTERFACES),
         "/etc/sysctl.d/90-hostbox.conf": dirty_file(dirty_limits, replaced),

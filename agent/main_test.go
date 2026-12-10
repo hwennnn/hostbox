@@ -284,3 +284,22 @@ func TestADeclaredPathIsMountedOnlyWhereItHidesNothingTheAgentNeeds(t *testing.T
 		t.Errorf("declaredPaths(missing) = %v", got)
 	}
 }
+
+func TestTheDevLinksAreMadeAsAContainerEngineMakesThem(t *testing.T) {
+	dev := t.TempDir()
+	os.WriteFile(dev+"/stdout", []byte("kept"), 0o644)
+	for range 2 {
+		if err := makeDevLinks(dev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stderr": "/proc/self/fd/2"}
+	for name, target := range want {
+		if got, err := os.Readlink(dev + "/" + name); got != target {
+			t.Errorf("/dev/%s links to %q (%v), want %q", name, got, err, target)
+		}
+	}
+	if kept, _ := os.ReadFile(dev + "/stdout"); string(kept) != "kept" {
+		t.Errorf("an entry already there was replaced: %q", kept)
+	}
+}

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from hostbox import durable
 from hostbox.cli.commands import show
+from hostbox.cli.terminal import inert
 from hostbox.dirs import dirs
 from hostbox.host.box import temporary
 from hostbox.host.probe import PORT
@@ -113,7 +114,7 @@ def run(_: None, args) -> int:
     try:
         done = expose(dirs().config / "config.toml")
     except (CannotExpose, ValueError, OSError) as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
     lines = [f"{done['url']} now reaches hostboxd, inside your tailnet only."]
     if done["restartNeeded"]:

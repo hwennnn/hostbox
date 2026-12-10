@@ -17,14 +17,33 @@ signal_desktop() {
 # Chromium writes a new cookie to its profile up to 30 s after it gets it, and
 # SIGTERM ends it unwritten. Its windows closed through the window manager, it
 # writes and exits. One deadline of 5 s covers the search, every close, and the
-# wait, then the stop goes on: a page that holds its window open, or a slow X
-# server, holds no stop.
+# wait, and each second Chromium works at its quit, a process of its ending or a
+# tenth of a CPU used, moves the deadline to 5 s after it, up to 60 s in all. A
+# page that holds its window open, or a slow X server, idles and holds no stop;
+# a guest slow to touch its memory, as a resumed microVM is, quits busy.
+chromium_cpu() {
+    for pid in $(pgrep -U "$(id -u)" -x chromium); do cat "/proc/$pid/stat"; done 2>/dev/null |
+        awk '{ ticks += $14 + $15 } END { print NR, ticks + 0 }'
+}
 quit_browser() {
     pgrep -U "$(id -u)" -x chromium >/dev/null || return 0
+    local began=$SECONDS tenth=$(($(getconf CLK_TCK) / 10)) at=$SECONDS end count ticks
+    end=$((began + 5))
+    set -- $(chromium_cpu)
+    count=$1 ticks=$2
     timeout 5 bash -c 'for window in $(xdotool search --class chromium); do
             wmctrl -i -c "$window" || :
-        done
-        while pgrep -U "$(id -u)" -x chromium >/dev/null; do sleep 0.1; done' || :
+        done' || :
+    while pgrep -U "$(id -u)" -x chromium >/dev/null; do
+        if [ "$SECONDS" -gt "$at" ]; then
+            set -- $(chromium_cpu)
+            [ "$1" -lt "$count" ] || [ $(($2 - ticks)) -ge $((tenth * (SECONDS - at))) ] &&
+                end=$((SECONDS + 5))
+            count=$1 ticks=$2 at=$SECONDS
+        fi
+        [ "$SECONDS" -lt "$end" ] && [ "$SECONDS" -lt $((began + 60)) ] || return 0
+        sleep 0.1
+    done
 }
 case ${1:-} in
 status)
@@ -39,8 +58,57 @@ stop)
     signal_desktop KILL
     exec rm -f /tmp/.X0-lock "$x11/X0" "$run/vnc.sock" "$run/browser.sock" "$run/size" ;;
 esac
-width=${1:-1280} height=${2:-800} page=${3:-about:blank}
+width=${1:-1280} height=${2:-800} page=${3:-about:blank} given=$#
+# Chromium's profile lock names the hostname, which each start of a machine on
+# Docker changes, so a lock its stop left would keep the browser shut for good.
+# A graceful stop leaves the open tabs in the profile's session, and Chromium opens
+# them again; a first start opens the page. The start waits for the broker's
+# socket, so a browser call that finds none knows the browser has ended.
+start_browser() {
+    pgrep -U "$(id -u)" -x chromium >/dev/null || rm -f "$home/chromium/SingletonLock"
+    open=(-- "$page")
+    if [ "$given" -lt 3 ] && compgen -G "$home/chromium/Default/Sessions/Session_*" >/dev/null; then
+        open=(--restore-last-session)
+    fi
+    # After a kill Chromium restores tabs only with its bubble hidden (below). The
+    # marker of such a restore goes once its browser has lived a minute (after the
+    # launch), so one that ends unclean again with the marker there gets the page: a
+    # page that ends the browser as it loads cannot do so at every start.
+    if [ "$open" != -- ] && grep -qs '"exit_type":"Crashed"' "$home/chromium/Default/Preferences"; then
+        if [ -e "$run/restored" ]; then
+            say "the browser ended within a minute of opening its tabs again, so it opens $page"
+            open=(-- "$page")
+            rm -f "$run/restored"
+        else
+            : >"$run/restored"
+        fi
+    else
+        rm -f "$run/restored"
+    fi
+    rm -f "$run/browser.sock"
+    # --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
+    # helper, and a machine allows neither (docs/spec/desktop.md). The broker gives
+    # Chromium its debugging channel on two pipes only it holds, not a port.
+    setsid python3 -I "$broker" serve chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
+        --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
+        --start-maximized --hide-crash-restore-bubble "${open[@]}" </dev/null >"$home/chromium.log" 2>&1 &
+    if [ -e "$run/restored" ]; then  # The broker ends with Chromium.
+        setsid sh -c 'sleep 60; kill -0 "$1" 2>/dev/null && rm -f "$2"' - "$!" "$run/restored" \
+            </dev/null >/dev/null 2>&1 &
+    fi
+    for _ in $(seq 50); do [ -S "$run/browser.sock" ] && return 0; sleep 0.1; done
+    say "the browser did not start: $(tail -3 "$home/chromium.log")"
+    return 1
+}
 umask 077
+# A running screen whose browser has ended, killed or closed, gets it back alone.
+if pgrep -U "$(id -u)" -x Xvnc >/dev/null; then
+    pgrep -U "$(id -u)" -f "^python3 -I $broker serve " >/dev/null && exit 0
+    quit_browser
+    pkill -KILL -U "$(id -u)" -x chromium || :
+    start_browser || exit 1
+    exit 0
+fi
 [ ! -e /tmp/.X0-lock ] || { say "display :0 is taken: $(ls -l /tmp/.X0-lock)"; exit 3; }
 mkdir -p "$x11" "$home/chromium"
 for dir in "$run" "$home" "$x11"; do
@@ -64,12 +132,4 @@ xdotool getdisplaygeometry >/dev/null || { say "Xvnc did not start: $(tail -3 "$
 chmod 0600 "$x11/X0"
 chmod 0700 "$x11"
 setsid openbox </dev/null >"$home/openbox.log" 2>&1 &
-# Chromium's profile lock names the hostname, which each start of a machine on
-# Docker changes, so a lock its stop left would keep the browser shut for good.
-pgrep -U "$(id -u)" -x chromium >/dev/null || rm -f "$home/chromium/SingletonLock"
-# --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
-# helper, and a machine allows neither (docs/spec/desktop.md). The broker gives
-# Chromium its debugging channel on two pipes only it holds, not a port.
-setsid python3 -I "$broker" serve chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
-    --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
-    --start-maximized -- "$page" </dev/null >"$home/chromium.log" 2>&1 &
+start_browser || :  # A browser call says it has ended; a start brings it back.

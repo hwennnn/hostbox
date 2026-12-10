@@ -2,6 +2,7 @@ import re
 from argparse import Namespace
 
 import httpx
+from test_open import followed
 from test_pool_page import browser, owner, running, session, store  # noqa: F401
 
 from hostbox.cli import connect, desktop, parser
@@ -45,7 +46,11 @@ def test_desktop_open_opens_the_screen_page_with_a_code_and_no_ticket(
             return httpx.Response(200, json={"code": "7K3M-Q9XA", "expiresAt": "x"})
         return httpx.Response(200, json={"id": "m_1", "name": "desk"})
 
-    monkeypatch.setattr(connect.webbrowser, "open", lambda url: opened.append(url) or 1)
+    def browse(address):
+        return opened.append(followed(address)) or 1
+
+    monkeypatch.setattr(connect.webbrowser, "open", browse)
+    monkeypatch.setattr(connect, "CODE_SECONDS", 0)
     told = httpx.MockTransport(answer)
     client = Client("http://127.0.0.1:8817", "hbo_t", transport=told)
     client.tunneled = False

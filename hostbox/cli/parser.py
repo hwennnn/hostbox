@@ -21,6 +21,7 @@ BENCH = (
 )
 HERE = "."
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+UNTIL = "; for an ssh:// host, served here until Ctrl-C"
 
 
 def later(where, *given):
@@ -123,7 +124,7 @@ def add_create(add) -> None:
     many(parser, "--secret", metavar="NAME", help="a secret to select")
     many(parser, "--env", type=pair, metavar="K=V", help="readable in the guest")
     parser.add_argument(
-        "--fail-fast", action="store_true", help="refuse now if no slot is free"
+        "--fail-fast", action="store_true", help="refuse now if there is no room"
     )
     no_wait(parser)
 
@@ -370,7 +371,7 @@ def add_desktop(verbs, common: ArgumentParser) -> None:
         ("start", "start the screen"), ("stop", "end the screen and its programs"),
         ("status", "say whether the screen runs"),
         ("handback", "give the controls back to the agent from this session"),
-        ("open", "watch the screen in a browser, view only"),
+        ("open", "watch the screen in a browser, view only" + UNTIL),
         ("screenshot", "save the screen as a PNG"),
     ):  # fmt: skip
         runs = {"screenshot": "desktop.screenshot", "open": "desktop.open_screen"}
@@ -620,7 +621,8 @@ def build(argv: list[str] | None = None) -> ArgumentParser:
         "--force", action="store_true", help="forget it here though the revoke failed"
     )
     add("pair", "connect.pair", "print a one-use pairing code for a new client")
-    add("open", "connect.open_page", "open the dashboard in a browser, signed in")
+    said = "open the dashboard in a browser, signed in" + UNTIL
+    add("open", "connect.open_page", said)
     said = "probe this host and say what would stop an install"
     checks = later("doctor.run")
     checks = later("mac.inside", ("doctor",), checks) if MAC else checks

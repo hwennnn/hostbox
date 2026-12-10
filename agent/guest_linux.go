@@ -58,6 +58,9 @@ func becomeInit() {
 			fmt.Fprintln(os.Stderr, "hostbox-agent: mount", m.target, err)
 		}
 	}
+	if err := makeDevLinks("/dev"); err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: /dev links", err)
+	}
 	for _, target := range declaredPaths(imageVolumesPath) {
 		if err := mountDeclared("/", target); err != nil {
 			fmt.Fprintln(os.Stderr, "hostbox-agent: the image's volume", target, "is not mounted:", err)

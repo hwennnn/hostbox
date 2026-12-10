@@ -88,7 +88,7 @@ class Engine(Machine):
         if argv[:2] == ("docker", "tag") and argv[2] not in self.images:
             self.calls.append(argv)
             raise Failed(f"No such image: {argv[2]}:latest")
-        if argv[:3] == ("docker", "load", "-i"):
+        if argv[:3] == ("docker", "load", "-i") and argv[3].endswith("base.tar"):
             with tarfile.open(argv[3]) as archive:
                 if self.containerd:
                     said = json.load(archive.extractfile("index.json"))["manifests"][0]
@@ -124,7 +124,8 @@ def test_an_install_and_a_rerun_find_the_image_this_engine_loaded(crossed):
     assert not [call for call in c.engine.calls if c.there in " ".join(call)]
     assert [path.name for path in c.held.iterdir()] == [c.here]
     host.install(c.box, c.release, FACTS)
-    assert [call[:2] for call in c.engine.calls].count(("docker", "load")) == 1
+    loaded = [call for call in c.engine.calls if call[:2] == ("docker", "load")]
+    assert [call[-1].rsplit("/", 1)[1] for call in loaded] == ["base.tar", "egress.tar"]
 
 
 def test_an_upgrade_and_a_rollback_keep_each_version_by_this_engines_id(

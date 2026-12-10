@@ -246,3 +246,11 @@ def test_the_edit_reaches_the_disk_before_its_name(tmp_path, monkeypatch, synced
     assert [os.path.basename(name) for name in renamed] == [".config.toml.new"]
     assert host_from(tomllib.loads(path.read_text())).allowed_hosts == (NAME,)
     assert [p.name for p in path.parent.iterdir()] == ["config.toml"]
+
+
+def test_a_refusal_quoting_tailscale_has_no_control_character(rig):
+    said = "printf 'no\\033[0m\\nhostbox is exposed.' >&2; exit 1"
+    folder = tailscale(rig, serve=said)
+    done = expose(rig, folder)
+    assert done.returncode == 1 and "\x1b" not in done.stderr
+    assert done.stderr.count("\n") == 1, done.stderr

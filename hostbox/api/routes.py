@@ -52,7 +52,7 @@ from hostbox.api.watch import (
 )
 from hostbox.domain import lifecycle
 from hostbox.domain import types as t
-from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool
+from hostbox.domain.admission import Waiting, admit, fits_an_empty_pool, short
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.types import MachineState as S
 from hostbox.domain.types import OperationType as Kind
@@ -151,9 +151,9 @@ def refuse_no_room(
     room = max(budget.max_instances - len(slots), 0)
     ahead = tx.wanting(overhead, room + 1, joined=False)
     granted = admit([*ahead, mine], slots, budget)
-    if fail_fast and operation not in granted:
+    if fail_fast and (why := short(mine, ahead, slots, budget, overhead)):
         raise ApiError(
-            Http.NO_CAPACITY, "no slot is free now", True,
+            Http.NO_CAPACITY, f"no room for it now: {why}", True,
             retry_after=NO_CAPACITY_RETRY_SECONDS,
         )  # fmt: skip
     if tx.count_wanting() + 1 - len(granted) > state.host.max_queue:

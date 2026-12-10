@@ -152,6 +152,29 @@ def test_a_batchs_calls_are_noted_under_its_token_as_direct_ones_are(store, runt
         ]
 
 
+def test_a_batchs_first_call_is_noted_after_the_post_that_made_it(
+    store, runtime, monkeypatch
+):  # fmt: skip
+    real = store.flush
+
+    async def slow(upto=None):  # the POST's wait for the disk outlasts a refusal
+        await asyncio.sleep(0.2)
+        await real(upto)
+
+    monkeypatch.setattr(store, "flush", slow)
+    with hostboxd(store, runtime) as client:
+        made = client.create_token({"name": "own"})
+        agent = Client(client.url, made["token"])
+        wide = {"mode": "allowlist", "hosts": ["example.com"]}
+        ended(agent, runs(agent, argv=["true"], inputs=[{}], egress=wide)["id"])
+        asked = {"token": made["id"]}
+        trail = client.request("GET", "/v1/audit", params=asked)["entries"][::-1]
+        assert [(e["call"], e["status"]) for e in trail] == [
+            ("POST /v1/runs", 202),
+            ("POST /v1/machines", 403),
+        ]
+
+
 def test_a_token_revoked_mid_batch_fails_its_queued_runs_and_leaves_no_machine(
     store, runtime
 ):  # fmt: skip

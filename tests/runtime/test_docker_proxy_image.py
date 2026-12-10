@@ -3,6 +3,8 @@ import json
 from functools import partial
 from unittest.mock import Mock
 
+import pytest
+
 from hostbox.egress import docker as egress
 from hostbox.host import builds
 from hostbox.runtime.docker import DockerRuntime
@@ -128,3 +130,27 @@ def test_a_build_that_gave_no_image_leaves_no_listing_to_claim_a_later_one(tmp_p
     except Exception as error:
         assert "did not build" in str(error)
     assert TAG not in recorded(tmp_path)[0]["before"]
+
+
+MALFORMED = [("built.json", f'{{"{TAG}": 1}}'), ("built.json", "[]"),
+             ("built.json", '{"t": {"gave": 1, "before": ""}}'),
+             ("images.json", '{"images": "sha256:p"}'),
+             ("images.json", '{"before": []}'), ("images.json", '{"made": [1]}'),
+             ("images.json", '{"before": [1]}'), ("images.json", '{"before": "bad"}'),
+             ("images.json", '{"before": true}'),
+             ("images.json", '{"images": [')]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "text"), MALFORMED)
+def test_hostboxd_builds_its_proxy_whatever_shape_a_record_has(
+    tmp_path, caplog, name, text
+):
+    """The record stays as it was, the build goes on, and one line says what a purge
+    then leaves."""
+    (tmp_path / name).write_text(text)
+    engine = Engine()
+    asyncio.run(runtime(engine, tmp_path)._ensure_image())
+    assert engine.builds == 1 and (tmp_path / name).read_text() == text
+    said = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(said) == 1 and str(tmp_path / name) in said[0]
+    assert "a purge" in said[0]

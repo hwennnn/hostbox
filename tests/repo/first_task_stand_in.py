@@ -29,6 +29,8 @@ def main() -> None:
     log.write(" ".join([program, *argv]) + "\n")
     if program == "ssh" and fail == "install" and "install.sh" in argv[-1]:
         sys.exit(print("me@host.example: Permission denied", file=sys.stderr) or 255)
+    if program == "ssh" and fail == "build" and "template build" in argv[-1]:
+        sys.exit(print("hostbox: template build needs Docker", file=sys.stderr) or 1)
     if program == "ssh" and argv[-1].endswith("token ls --json"):
         said = log.seek(0) or log.read()
         names = ["paired-old"] + ["paired-new"] * ("hostbox connect" in said)

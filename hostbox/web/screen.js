@@ -199,7 +199,7 @@ async function watch() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${scheme}://${location.host}${given.url}`, ["hostbox-vnc.v1", `hostbox-ticket.${given.ticket}`]);
   ws.binaryType = "arraybuffer";
-  const rfb = new Rfb(), me = { ws, input };
+  const rfb = new Rfb(), stop = () => (rfb.stop(), ws.close()), me = { ws, input, stop };
   let [seen, whole, asked, live, screen] = [false, false, 0, false, null];
   const ask = (incremental) => {
     asked = Date.now();
@@ -215,7 +215,7 @@ async function watch() {
     if (!live && (canvas.width !== screen.width || canvas.height !== screen.height)) resized(screen);
   };
   const drawn = {
-    init: (d) => { [seen, screen] = [true, d]; ask(false); setTimeout(() => live || ws.close(), FIRST); },
+    init: (d) => { [seen, screen] = [true, d]; ask(false); setTimeout(() => live || stop(), FIRST); },
     size: (d) => { resized(d); whole = true; },
     raw: (d) => { fits(); if (d.w && d.h) paint.putImageData(new ImageData(d.pixels, d.w, d.h), d.x, d.y); },
     copy: (d) => { fits(); paint.drawImage(canvas, d.sx, d.sy, d.w, d.h, d.x, d.y, d.w, d.h); },
@@ -225,7 +225,7 @@ async function watch() {
         fits();
         size.lastChild.textContent = `${screen.width} × ${screen.height}`;
         [live, wait, framed] = [true, 1000, true];
-        if (current && current !== me) [current.ws.onclose = null, current.ws.close()];
+        if (current && current !== me) [current.ws.onclose = null, current.stop()];
         current = me;
         if (input && control.passing && control.state === "taking") [control.state] = ["yours", canvas.focus?.()];
         show("connected");
@@ -236,19 +236,20 @@ async function watch() {
       whole = false;
     },
   };
-  ws.onmessage = ({ data }) => {
-    try {
-      const { send, draw } = rfb.feed(new Uint8Array(data));
-      send.forEach((bytes) => ws.send(bytes));
-      draw.forEach((d) => drawn[d.kind](d));
-    } catch (error) {
-      ws.onclose = null;
-      ws.close();
-      if (current === me) current = null;
-      show("can't show this screen", error.message);
-    }
-  };
+  // What a closed or replaced connection decodes after it ended is not drawn.
+  ws.onmessage = ({ data }) => rfb.feed(new Uint8Array(data)).then(({ send, draw }) => {
+    if (rfb.stopped || ws.readyState > 1) return;
+    send.forEach((bytes) => ws.send(bytes));
+    draw.forEach((d) => drawn[d.kind](d));
+  }).catch((error) => {
+    if (rfb.stopped || ws.readyState > 1) return;
+    ws.onclose = null;
+    stop();
+    if (current === me) current = null;
+    show("can't show this screen", error.message);
+  });
   ws.onclose = () => {
+    rfb.stop();
     if (current !== me && current) return again();
     current = null;
     seen ? (show("reconnecting"), again()) : failed(null);

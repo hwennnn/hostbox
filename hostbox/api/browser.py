@@ -1,6 +1,7 @@
 """The agent's browser by page reference, through the guest's broker as desktop."""
 
 import json
+import logging
 import re
 from typing import Literal
 
@@ -16,7 +17,7 @@ from hostbox.api.files import seated
 from hostbox.domain.errors import HttpErrorCode as Http
 
 SNAPSHOT_MOST = 320 * 2**10  # the broker cuts its text at 256 KiB, and 20 tabs
-USAGE, UNSERVED, STALE, COVERED, REFUSED = 2, 3, 4, 5, 6
+USAGE, UNSERVED, STALE, COVERED, REFUSED, KILLED, CRASHED, ENDED = range(2, 10)
 KEYS = ("Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowLeft", "ArrowUp",
         "ArrowRight", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Space")
 NEEDS = {"click": {"ref"}, "type": {"ref", "text"}, "press": {"key"},
@@ -30,6 +31,8 @@ TABS = {"tabs": list}
 OLD = ("this machine's template serves no browser commands: build desktop again with "
        "hostbox template build desktop, and make the machine from it")
 UNREAD = "cannot read the browser's answer; check hostboxd's log, or stop the desktop"
+CRASH = ("the page in the current tab crashed: close the tab with browser_tab, then "
+         "open its page again with browser_navigate")
 RULES.update(dict.fromkeys((
     "GET /v1/machines/{id}/browser/snapshot", "POST /v1/machines/{id}/browser/actions",
 ), WIDE))
@@ -78,9 +81,36 @@ async def broker(state, machine, *args: str, stdin: bytes | None = None) -> byte
         raise ApiError(Http.OPERATION_CONFLICT, said, False)
     if code == REFUSED:
         raise ApiError(Http.BAD_REQUEST, "Chromium would not open that address", False)
+    if code in (KILLED, ENDED):
+        raise starved(machine, out, code == ENDED)
+    if code == CRASHED:
+        raise ApiError(Http.OPERATION_CONFLICT, CRASH, False)
     if code != 0:
         raise did_not(f"browser {args[0]}", code)
     return out
+
+
+def starved(machine, out: bytes, ended: bool = False) -> ApiError:
+    """The guest's count is its own word, and only ever reaches its own agent. An
+    ended browser's broker counted kills only if it saw the end itself."""
+    count = out.decode() if re.fullmatch(rb"[1-9][0-9]{0,5}", out) else "some"
+    killed = (f"the kernel killed {count} processes in {machine.name} for want of "
+              f"memory since its last answer, in the machine's {machine.mem_mib} MiB")
+    if not ended or out:
+        logging.warning("browser: machine %s failed after the kernel killed %s "
+                        "processes for want of memory in its %d MiB", machine.id,
+                        count, machine.mem_mib)  # fmt: skip
+    larger = "a machine made with a larger memMiB holds more tabs"
+    if ended:
+        said = f"the browser in {machine.name} has ended"
+        said += f", after {killed}" if out else ""
+        said += ": desktop_start starts it again with the tabs it last wrote"
+        said += f"; {larger}" if out else ""
+        return ApiError(Http.OPERATION_CONFLICT, said, False)
+    said = (f"the browser failed after {killed}; a killed tab's page is gone. Close "
+            "tabs it does not need with browser_tab, and a tab whose page is gone "
+            f"before opening it again with browser_navigate; {larger}")
+    return ApiError(Http.OPERATION_CONFLICT, said, False)
 
 
 def shaped(said, shape: dict[str, type]) -> bool:

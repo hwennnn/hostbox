@@ -78,6 +78,13 @@ def test_a_snapshot_that_cannot_be_used_says_to_delete_a_missing_one():
     assert "list_snapshots" in next_step("create_machine", said, for_scope("own", None))
 
 
+def test_no_room_says_a_smaller_machine_a_delete_or_the_queue():
+    said = made_here("no_capacity", "no room for it now: it reserves", True)
+    step = next_step("create_machine", said, offered())
+    assert all(w in step for w in ("smaller memMiB", "delete_machine", "failFast"))
+    assert step.startswith("Call create_machine again without failFast")
+
+
 @pytest.mark.parametrize("name", TOOL_SETS)
 def test_every_next_names_only_tools_its_scope_has(name):
     tools = TOOL_SETS[name]
@@ -88,3 +95,25 @@ def test_every_next_names_only_tools_its_scope_has(name):
         step = next_step(tool, made_here(code, message, retryable), tools)
         named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", step)) - ARGUMENTS
         assert named <= set(tools), (tool, code, retryable, step)
+
+
+def test_a_browser_starved_or_crashed_says_to_close_or_open_the_tab_again():
+    tools, said = offered(), "the kernel killed 3 processes in m for want of memory"
+    step = next_step("browser_snapshot", made_here("operation_conflict", said, False),
+                     tools)  # fmt: skip
+    assert "browser_tab" in step and "get_machine" not in step, step
+    said = "the page in the current tab crashed"
+    refused = made_here("operation_conflict", said, False)
+    step = next_step("browser_click", refused, tools)
+    assert step.index("browser_tab") < step.index("browser_navigate"), step
+    assert "get_machine" not in step, step
+
+
+def test_a_browser_that_ended_says_to_start_the_desktop_again():
+    for said in ("the browser in m has ended: desktop_start starts it again with "
+                 "the tabs it last wrote",
+                 "the browser in m has ended after the kernel killed 2 processes in m "
+                 "for want of memory"):  # fmt: skip
+        refused = made_here("operation_conflict", said, False)
+        step = next_step("browser_snapshot", refused, offered())
+        assert "desktop_start" in step and "browser_tab" not in step, step

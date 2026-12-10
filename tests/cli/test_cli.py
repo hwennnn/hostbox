@@ -53,6 +53,14 @@ def test_exit_codes(hostbox):
     assert hostbox("get", "t", HOSTBOX_URL=CLOSED).returncode == 75
 
 
+def test_a_fail_fast_create_says_what_is_short(hostbox):
+    assert hostbox("create", "--name", "big", "--mem-mib", "2048").returncode == 0
+    refused = hostbox("create", "--name", "b", "--fail-fast")
+    assert refused.returncode == 75
+    said = "it reserves 512 MiB of memory, and 256 of 2304 MiB are free (no_capacity"
+    assert said in refused.stderr
+
+
 def test_no_token_is_an_auth_failure(hostbox, tmp_path):
     (tmp_path / ".hostbox/token").unlink()
     failed = hostbox("ls")

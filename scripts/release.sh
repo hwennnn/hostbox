@@ -97,6 +97,7 @@ cp "$uv" "$stage/uv"
 agent=${HOSTBOX_KERNEL:+${HOSTBOX_AGENT:-}}
 image=$("$uv" run --frozen python -m hostbox.cli.release "$stage/templates" ${agent:+"$agent"})
 sum=$(sha256sum "$stage/templates/base.tar" | cut -d' ' -f1)
+proxy=$("$uv" run --frozen python -c 'from hostbox.egress.docker import tag; print(tag())')
 
 entry() {
     printf '"%s": {"file": "%s", "sha256": "%s"}' "$1" "$2" "$(sha256sum "$stage/$2" | cut -d' ' -f1)"
@@ -133,8 +134,8 @@ if [ -n "${HOSTBOX_KERNEL:-}" ] && [ -n "${HOSTBOX_AGENT:-}" ]; then
 else
     echo "release: no Firecracker; HOSTBOX_KERNEL and HOSTBOX_AGENT name the guest kernel and hostbox-agent" >&2
 fi
-printf '{"version": "%s", "commit": "%s", "debianSnapshot": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}, "sources": {%s}%s}\n' \
-    "$version" "$commit" "$snapshot" "$image" "$sum" "$sources" "$vm" >"$stage/manifest.json"
+printf '{"version": "%s", "commit": "%s", "debianSnapshot": "%s", "templates": {"base": {"version": "%s", "file": "templates/base.tar", "sha256": "%s"}}, "egress": {"file": "templates/egress.tar", "sha256": "%s", "tag": "%s"}, "sources": {%s}%s}\n' \
+    "$version" "$commit" "$snapshot" "$image" "$sum" "$(sha256sum "$stage/templates/egress.tar" | cut -d' ' -f1)" "$proxy" "$sources" "$vm" >"$stage/manifest.json"
 
 pack "$name"
 

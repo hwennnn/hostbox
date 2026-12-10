@@ -10,6 +10,8 @@ from hostbox.runtime import base, docker
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, UID, DockerRuntime
 from tests.runtime.proxy_stdin import attached
 
+pytestmark = pytest.mark.usefixtures("users_written")
+
 PROXY = f"{egress.NAME}-ours"
 SPEC = base.InstanceSpec(
     "i-a", "m-a", "ours", "run-1", "sha256:b", 1, 256,

@@ -5,7 +5,7 @@ import os
 import socket
 
 import pytest
-from install_fakes import FACTS, Machine, release_at
+from install_fakes import FACTS, PROXY, Machine, release_at
 
 from hostbox.host import builds
 from hostbox.host import install as host
@@ -13,6 +13,7 @@ from hostbox.host.box import Box, Failed
 from hostbox.host.plan import Refused
 
 REPO = "hostbox-template-base"
+PROXY_ID = "sha256:" + "e" * 64  # the proxy image the release carries
 
 
 class Engine(Machine):
@@ -49,7 +50,10 @@ class Engine(Machine):
         if argv[0] != "docker" or argv[1] not in ("load", "tag", "rmi", "image"):
             return super().__call__(argv)
         self.calls.append(argv)
-        if argv[1] == "load":
+        if argv[1] == "load" and argv[-1].endswith("egress.tar"):
+            self.ids.add(PROXY_ID)
+            self.tags[PROXY] = PROXY_ID
+        elif argv[1] == "load":
             self.ids.add(self.archive)
             self.tags[f"{REPO}:latest"] = self.archive
         elif argv[1] == "tag":
@@ -490,3 +494,37 @@ def test_an_older_writers_base_is_claimed_neither_made_nor_pulled(tmp_path):
     lines = builds.staying(docker, said, tmp_path)
     assert lines[0] == "Images this install's builds made or pulled stay on the engine:"
     assert "pulled by" not in "\n".join(lines)
+
+
+def test_a_purge_moves_no_tag_a_built_record_it_cannot_read_names(
+    machine, release, capsys
+):
+    dev, made = "hostbox-template-dev:latest", "ffffffffffff"
+    engine, box = holding(machine, {})
+    host.install(box, release, FACTS)
+    data = machine.root / "var/lib/hostbox"
+    builds.note(data, [dev], made, lambda tag: "")
+    engine.ids.add(made)
+    engine.tags[dev] = made
+    record = json.loads((data / "built.json").read_text())
+    (data / "built.json").write_text(json.dumps(record | {"hostbox-egress:o": 1}))
+    purge(box)
+    assert engine.tags[dev] == made
+    said = [x for x in capsys.readouterr().out.splitlines() if "built.json" in x]
+    assert len(said) == 1 and "cannot tell which tags" in said[0]
+
+
+@pytest.mark.parametrize("text", ['{"images": "s1s1s1s1s1s1"}', '{"images": ['])
+def test_a_purge_removes_no_image_a_record_it_cannot_read_names(tmp_path, text):
+    """Nothing goes by id, the record stays as it was, and one line says so."""
+    (tmp_path / "images.json").write_text(text)
+    calls = []
+
+    def docker(*argv):
+        calls.append(argv)
+        return ""
+
+    assert builds.unmade(tmp_path, docker) == {}
+    assert calls == [] and (tmp_path / "images.json").read_text() == text
+    said = builds.staying(docker, {}, tmp_path)
+    assert len(said) == 1 and "cannot tell which images" in said[0]

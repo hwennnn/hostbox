@@ -135,6 +135,26 @@ def test_fail_fast_answers_no_capacity_and_makes_nothing(store):
         error = refused.json()["error"]
         assert (error["retryable"], error["retryAfterSeconds"]) == (True, 30)
         assert refused.headers["Retry-After"] == "30"
+        assert error["message"] == "no room for it now: 1 of 1 slots are held"
+        assert names(client) == ["a"]
+
+
+def test_fail_fast_says_what_is_short_in_the_pool_s_numbers(store):
+    runtime = FakeRuntime(Capabilities(False, False, False, False, 7),
+                          store.meta.install_id, templates=TEMPLATES)  # fmt: skip
+    with serving(store, runtime=runtime, slots=10, mem=4096) as client:
+        done(client, post(client, "a", memMiB=2048))
+        refused = client.post(
+            "/v1/machines", json={"name": "b", "memMiB": 2048, "failFast": True}
+        )
+        assert code(refused) == (503, "no_capacity")
+        pool = client.get("/v1/pool").json()["slots"]
+        free = pool["memBudgetMiB"] - pool["memReservedMiB"]
+        assert refused.json()["error"]["message"] == (
+            "no room for it now: it reserves 2055 MiB of memory (memMiB 2048 and 7 "
+            f"for the runtime), and {free} of {pool['memBudgetMiB']} MiB are free"
+        )
+        assert (free, pool["held"], pool["maxInstances"]) == (2041, 1, 10)
         assert names(client) == ["a"]
 
 
@@ -152,6 +172,10 @@ def test_fail_fast_does_not_pass_the_queue(store):
         queued(client, post(client, "big", **BIG))
         refused = client.post("/v1/machines", json={"name": "b", "failFast": True})
         assert code(refused) == (503, "no_capacity")
+        assert refused.json()["error"]["message"] == (
+            "no room for it now: machines waiting in the queue go first, though the "
+            "pool has room for it alone"
+        )
 
 
 def test_fail_fast_on_a_stopped_create_needs_no_slot(store):

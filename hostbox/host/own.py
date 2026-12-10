@@ -4,8 +4,8 @@ import re
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable
-from contextlib import closing, suppress
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, suppress
 from fnmatch import fnmatchcase
 from os.path import isfile, islink, lexists
 from pathlib import Path, PurePosixPath
@@ -56,9 +56,25 @@ MARKER_FORM = r"[0-9a-f]{64}\n"
 type Proof = Callable[[Box, Path], bool]
 
 
+def printed(path: Path | str) -> str:
+    """A path as the owner's terminal shows it: a name may hold a newline or an
+    escape sequence, which would forge a line or move the cursor."""
+    name = str(path)
+    return name if name.isprintable() else repr(name)[1:-1]
+
+
 def foreign(*paths: Path) -> Refused:
-    names = ", ".join(map(str, paths))
-    return Refused(f"hostbox did not make {names}; move it away first")
+    names, it = ", ".join(map(printed, paths)), "them" if len(paths) > 1 else "it"
+    return Refused(f"hostbox did not make {names}: move {it} away, then run this again")
+
+
+@contextmanager
+def saying(left: str) -> Iterator[None]:
+    """A refusal of the checks before a step says what the step has not touched."""
+    try:
+        yield
+    except Refused as why:
+        raise Refused(f"{why}; {left}") from None
 
 
 def stored_id(place: str, sql: str) -> str | None:
@@ -241,21 +257,29 @@ def control_socket(_: Box, path: Path) -> bool:
     return stat.S_ISSOCK(path.lstat().st_mode)
 
 
+def claim_strays(_: Box, path: Path) -> list[Path]:
+    return sorted(entry for entry in path.iterdir() if not entry.is_symlink())
+
+
 def uid_claims(box: Box, path: Path) -> bool:
-    return folder(box, path) and all(map(Path.is_symlink, path.iterdir()))
+    return folder(box, path) and not claim_strays(box, path)
 
 
-def kept_execs(box: Box, path: Path) -> bool:
-    """The Docker runtime's engine id of each exec, a plain file named by its token."""
-
+def execs_strays(box: Box, path: Path) -> list[Path]:
     def kept(entry: Path) -> bool:
         token = entry.name.replace("_", "")
         named = token.isascii() and token.isalnum() and plain(box, entry)
         one = named and entry.stat().st_nlink == 1 and entry.stat().st_size <= 64
         return one and re.fullmatch("([0-9a-f]{64})?", entry.read_text()) is not None
 
-    closed = folder(box, path) and not path.stat().st_mode & 0o022
-    return closed and all(map(kept, path.iterdir()))
+    if path.stat().st_mode & 0o022:
+        return [path]
+    return sorted(entry for entry in path.iterdir() if not kept(entry))
+
+
+def kept_execs(box: Box, path: Path) -> bool:
+    """The Docker runtime's engine id of each exec, a plain file named by its token."""
+    return folder(box, path) and not execs_strays(box, path)
 
 
 def proves_execs(home: Path) -> bool:
@@ -270,12 +294,17 @@ RUN_FILES: tuple[tuple[str, Proof], ...] = (
 )  # fmt: skip
 
 
-def run_folder(box: Box, path: Path) -> bool:
-    def known(entry: Path) -> bool:
-        rows = (proof for row, proof in RUN_FILES if fnmatchcase(entry.name, row))
-        return any(proof(box, entry) for proof in rows)
+def run_strays(box: Box, path: Path) -> list[Path]:
+    found = []
+    for entry in sorted(path.iterdir()):
+        rows = [proof for row, proof in RUN_FILES if fnmatchcase(entry.name, row)]
+        if not any(proof(box, entry) for proof in rows):
+            found += strays(box, entry, rows[-1]) if rows else [entry]
+    return found
 
-    return folder(box, path) and all(map(known, path.iterdir()))
+
+def run_folder(box: Box, path: Path) -> bool:
+    return folder(box, path) and not run_strays(box, path)
 
 
 def database(box: Box, path: Path) -> bool:
@@ -341,15 +370,17 @@ def check_schema(box: Box, known: int) -> None:
         raise Refused(
             f"a newer release of hostbox wrote {DATABASE}, and this one cannot read "
             "all its records of what to remove: run the purge with the release "
-            "last installed; nothing is changed"
+            "last installed; nothing is removed"
         )
 
 
-def data_folder(box: Box, path: Path) -> bool:
-    if not folder(box, path):
-        return False
+def data_strays(box: Box, path: Path) -> list[Path]:
     made = {path / LOST} if mounted(box) else set()
-    return lexists(box.at(DATABASE)) or not set(path.iterdir()) - made
+    return [] if lexists(box.at(DATABASE)) else sorted(set(path.iterdir()) - made)
+
+
+def data_folder(box: Box, path: Path) -> bool:
+    return folder(box, path) and not data_strays(box, path)
 
 
 def check_owner(box: Box) -> None:
@@ -363,11 +394,28 @@ def check_owner(box: Box) -> None:
         )
 
 
-def config_folder(box: Box, path: Path) -> bool:
+def config_strays(box: Box, path: Path) -> list[Path]:
     names = (CONFIG, FIREWALL_PATH, TOKEN, INSTALL_ID, ADOPTED, PROVISIONAL)
     known = {box.at(place) for place in names}
     known |= set(map(temporary, known)) | {box.at(HOST_SIGNERS)}
-    return folder(box, path) and set(path.iterdir()) <= known
+    return sorted(set(path.iterdir()) - known)
+
+
+def config_folder(box: Box, path: Path) -> bool:
+    return folder(box, path) and not config_strays(box, path)
+
+
+STRAYS: dict[Proof, Callable[[Box, Path], list[Path]]] = {
+    config_folder: config_strays, data_folder: data_strays, run_folder: run_strays,
+    uid_claims: claim_strays, kept_execs: execs_strays,
+}  # fmt: skip
+
+
+def strays(box: Box, path: Path, proof: Proof) -> list[Path]:
+    """What a folder holds that its proof does not take, so a refusal names that
+    and not the folder; the folder itself where it is not one or no entry is."""
+    find = STRAYS.get(proof)
+    return (find(box, path) if find and folder(box, path) else []) or [path]
 
 
 PROOFS: tuple[tuple[str, Proof], ...] = (
@@ -417,8 +465,8 @@ def claim(box: Box, path: str) -> None:
         if step == place and not proofs:
             raise KeyError(path)
         if proofs and lexists(box.at(str(step))):
-            if not proofs[-1](box, box.at(str(step))):
-                raise foreign(box.at(str(step)))
+            if not proofs[-1](box, at := box.at(str(step))):
+                raise foreign(*strays(box, at, proofs[-1]))
 
 
 def check_data(box: Box, adopt: bool) -> None:

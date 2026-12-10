@@ -2,13 +2,17 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import webbrowser
 from argparse import ArgumentTypeError, Namespace
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 from getpass import getpass
 from itertools import chain, count
+from pathlib import Path
+from subprocess import DEVNULL, Popen
+from time import sleep, time
 from urllib.parse import urlsplit
 
 from hostbox.cli import clients as mcp_clients
@@ -38,6 +42,11 @@ NO_SIGN = "sudo hostbox pair on the host"
 PAIR_AGAIN = 'run "sudo hostbox pair" on the host, then give it with --pair'
 NO_CODE = f"no code: {PAIR_AGAIN}"
 NOT_A_CODE = f"a pairing code is UTF-8 text; {PAIR_AGAIN}"
+CODE_SECONDS = 600  # a pairing code's life, after which its page holds nothing
+SENDS_ON = (
+    '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+    "<title>hostbox</title><script>location.replace(%s)</script>\n"
+)
 
 
 def https_address(text: str) -> str:
@@ -361,40 +370,102 @@ def pair(client: Client, args) -> None:
 
 
 def open_page(client: Client, args, path: str = "/") -> None:
-    """The fragment carries the code: a browser never sends it to a server."""
-    if client.tunneled and not client.lima:
-        said = (
-            "a browser cannot use an ssh:// host's tunnel: run hostbox pair on "
-            "that host, forward its port with ssh -L 8817:127.0.0.1:8817 <host>, "
-            f"and go to http://127.0.0.1:8817{path}#<code>"
-        )
-        raise HostboxError(made_here("bad_request", said, False))
+    """The fragment carries the code: a browser never sends it to a server. An
+    ssh:// host's page is on a loopback port this command serves until Ctrl-C."""
     page = f"{client.url.rstrip('/')}{path}"
+    served = client.tunneled and not client.lima
     try:
         signed = f"{page}#{client.make_pair_code()['code']}"
     except HostboxError as error:
         if error.code != "permission_denied":
             raise
         signed = page
-        if code := from_the_vm(getattr(args, "chosen", None)):
+        code, why = from_the_host(getattr(args, "chosen", None))
+        if code:
             signed = f"{page}#{code}"
+        elif served:  # no one could sign in to the page: serve nothing
+            said = f"no code from the host: {why or error.message}; run {NO_SIGN}"
+            raise HostboxError(made_here("bad_request", said, False)) from None
         else:
             said = f"not signed in: {error.message}; give the page a code from"
             print(f"{said} {NO_SIGN}", file=sys.stderr)
-    if not webbrowser.open(signed):
-        said = f"no browser opened; go to {page}"
+    if served:
+        page, signed = map(client.transport.for_a_browser, (page, signed))
+    address, held = handed(signed)
+    opened = False
+    try:
+        opened = webbrowser.open(address)
+        if not opened:
+            said = f"no browser opened; go to {page}"
+            if not served:
+                raise HostboxError(made_here("bad_request", said, False))
+            print(f"{said} and give it a code from {NO_SIGN}", file=sys.stderr)
+        show(args, {"url": page}, f"Opened {page}")
+        if served:
+            serve(urlsplit(page).netloc)
+    finally:
+        if served or not opened:
+            held.unlink(missing_ok=True)
+        else:
+            removed_later(held)
+
+
+def handed(signed: str) -> tuple[str, Path]:
+    """The browser is handed a page only this user can read, which sends it on
+    to the address: any user here can read a process's arguments, so the code
+    in the fragment stays out of them, and out of the page's own address."""
+    folder = Path.home() / ".hostbox/open"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink():  # a link's target is not this command's to change
+        said = f"{folder} is a link; remove it, then run this again"
         raise HostboxError(made_here("bad_request", said, False))
-    show(args, {"url": page}, f"Opened {page}")
+    folder.chmod(0o700)
+    for left in folder.glob("*.html"):  # what a killed remover or a reboot left
+        with suppress(OSError):
+            mine = len(left.stem) == 32 and stat.S_ISREG(left.lstat().st_mode)
+            if mine and left.lstat().st_mtime < time() - CODE_SECONDS:
+                left.unlink()
+    held = folder / f"{secrets.token_hex(16)}.html"
+    there = json.dumps(signed).translate({ord(c): f"\\u{ord(c):04x}" for c in "<>&"})
+    made = os.open(held, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(made, "w") as file:
+        file.write(SENDS_ON % there)
+    return held.as_uri(), held
 
 
-def from_the_vm(host: str | None) -> str | None:
-    """The owner token of a Mac's host stays in its virtual machine, so the code
-    comes from there, as hostbox token create runs there."""
-    if not host or not (lima := load(host).get("lima")):
-        return None
-    status, out, _ = in_lima(lima, "sudo", "hostbox", "pair", f"--host={HERE}")
+def removed_later(held: Path) -> None:
+    """Once its code has ended, from a process that holds no terminal."""
+    then = f"import os, time; time.sleep({CODE_SECONDS}); os.unlink({str(held)!r})"
+    with suppress(OSError):  # the next run's sweep removes it instead
+        Popen([sys.executable, "-I", "-c", then], stdin=DEVNULL, stdout=DEVNULL,
+              stderr=DEVNULL, start_new_session=True)  # fmt: skip
+
+
+def serve(here: str) -> None:
+    """The port closes with the tunnel, as this command ends."""
+    sys.stdout.flush()
+    said = f"Serving http://{here} through SSH; the page works until Ctrl-C."
+    print(said, file=sys.stderr)
+    try:
+        while True:
+            sleep(3600)
+    except KeyboardInterrupt:
+        print(f"Closed http://{here}.", file=sys.stderr)
+
+
+def from_the_host(host: str | None) -> tuple[str | None, str]:
+    """The owner token stays on the host, so the code comes from there, as
+    hostbox token create runs there: in a Mac's virtual machine, or over SSH."""
+    saved = load(host) if host else {}
+    pair = ("sudo", "hostbox", "pair", f"--host={HERE}")
+    if lima := saved.get("lima"):
+        status, out, err = in_lima(lima, *pair)
+    elif saved.get("address", "").startswith("ssh://"):
+        status, out, err = on_host(parse_ssh(saved["address"]), *pair)
+    else:
+        return None, ""
     code = out.strip().splitlines()[-1:] if status == 0 else []
-    return code[0] if code else None
+    return (code[0] if code else None), " ".join(err.split())[-200:]
 
 
 def hosts(_: None, args) -> None:

@@ -3,6 +3,7 @@ build and a purge remove what a killed run left, and nothing that is not its own
 
 import fcntl
 import json
+import logging
 import os
 import re
 import shutil
@@ -19,6 +20,50 @@ from hostbox.egress import docker as egress
 from hostbox.host.box import Failed
 
 type Gone = Callable[..., bool]  # runs `docker ARGV`: is the object gone, or never was
+
+
+def read(path: Path) -> object:
+    """What a record holds, read here, as read_json removes one cut short."""
+    return json.loads(path.read_bytes()) if path.exists() else {}
+
+
+def strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def held(path: Path) -> dict | str:
+    """`built.json` or `images.json` as its readers index it, or why it cannot be
+    told what the record holds; it is never removed or written over then."""
+    try:
+        found = read(path)
+    except (OSError, ValueError, RecursionError) as error:
+        return f"it could not read {path}: {getattr(error, 'strerror', 0) or error}"
+    if path.name == "built.json":
+        whole = isinstance(found, dict) and all(
+            isinstance(seen, dict) and strings([seen.get("gave"), seen.get("before")])
+            for seen in found.values()
+        )
+    else:
+        first = found.get("before", {}) if isinstance(found, dict) else None
+        lists = [found.get(key, []) for key in ("images", "made", "pulled")] if (
+            isinstance(first, dict)) else [None]  # fmt: skip
+        kept = first.values() if isinstance(first, dict) else [None]
+        whole = all(map(strings, [*lists, *kept]))
+    return found if whole else f"{path} holds a value of another shape"
+
+
+SAID: set[str] = set()
+
+
+def unrecorded(why: str) -> None:
+    """One line a process for a record a build adds nothing to, as it goes on."""
+    if why not in SAID:
+        SAID.add(why)
+        logging.getLogger(__name__).warning(  # as is, where no logging is set up
+            "hostbox records nothing of this build, as %s, and leaves that file as it "
+            "is; the build goes on, and a purge may leave what it made, and says so",
+            why,
+        )
 
 
 @contextmanager
@@ -97,7 +142,10 @@ def note(data: Path, tags: list[str], image: str, now: Callable[[str], str],
     """Each tag an install's build gives, and what it named before, for a purge,
     noted before `give` gives them, and with gc held off until it has."""
     with tagging(data):
-        found = durable.read_json(data / "built.json") or {}
+        if isinstance(found := held(data / "built.json"), str):
+            unrecorded(found)
+            give()
+            return
         for tag in tags:
             before = found[tag]["before"] if tag in found else now(tag)
             found[tag] = {"gave": image, "before": before}
@@ -106,12 +154,17 @@ def note(data: Path, tags: list[str], image: str, now: Callable[[str], str],
 
 
 @contextmanager
-def tagging(data: Path, wait: bool = True) -> Iterator[set[str]]:
-    """What this install's builds tagged, all its gc removes, read while none tags."""
+def tagging(
+    data: Path, wait: bool = True, unread: Callable[[str], Exception] | None = None
+) -> Iterator[set[str]]:
+    """What this install's builds tagged, all its gc removes, read while none tags;
+    `unread` is raised, with why, when that cannot be told."""
     with (data / ".built.lock").open("w") as lock:  # two builds may end at once
         fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        found = durable.read_json(data / "built.json") or {}
-        yield {x["gave"] for x in found.values()}
+        if isinstance(found := held(data / "built.json"), str) and unread:
+            raise unread(f"hostbox cannot tell which images this install's builds "
+                         f"tagged, as {found}, so it removes none")  # fmt: skip
+        yield set() if isinstance(found, str) else {x["gave"] for x in found.values()}
 
 
 def proxy_image(data: Path, tag: str, listed: list[str] | None,
@@ -124,7 +177,8 @@ def proxy_image(data: Path, tag: str, listed: list[str] | None,
     made. A tag with no listing kept, one `hostboxd` found and did not build or has
     recorded already, records nothing."""
     with tagging(data):
-        record = durable.read_json(data / "images.json") or {}
+        if isinstance(record := held(data / "images.json"), str):
+            return unrecorded(record)
         first = record.setdefault("before", {})
         if listed is not None:
             first.setdefault(tag, listed)
@@ -148,18 +202,26 @@ def proxy_image(data: Path, tag: str, listed: list[str] | None,
         note(data, [tag], chain[0], lambda tag: "")
 
 
-def unbuild(data: Path, docker: Callable[..., str]) -> None:
+def unbuild(data: Path, docker: Callable[..., str]) -> list[str]:
     """A tag still on what a build gave it goes back on what it named, or goes, and
-    without the image's parents where they are recorded, which go by their ids."""
-    named = set((durable.read_json(data / "images.json") or {}).get("images", ()))
-    for tag, seen in (durable.read_json(data / "built.json") or {}).items():
+    without the image's parents where they are recorded, which go by their ids, or
+    where it cannot be told what is recorded: what it could not tell."""
+    if isinstance(built := held(data / "built.json"), str):
+        said = "so it moves none, and they and their images stay."
+        return [f"hostbox cannot tell which tags this install's builds gave, as "
+                f"{built}, {said}"]  # fmt: skip
+    record = held(data / "images.json")
+    named = {*record.get("images", ())} if isinstance(record, dict) else None
+    for tag, seen in built.items():
         if now(docker, tag) != seen["gave"]:
             continue
         with suppress(Failed):  # the engine keeps a tag a container's image needs
             if seen["before"] and now(docker, seen["before"]):
                 docker("tag", seen["before"], tag)
             else:
-                docker("rmi", *["--no-prune"] * (seen["gave"] in named), tag)
+                keep = named is None or seen["gave"] in named
+                docker("rmi", *["--no-prune"] * keep, tag)
+    return []
 
 
 def now(docker: Callable[..., str], ref: str) -> str:
@@ -173,7 +235,9 @@ def before(data: Path, key: str, listed: list[str]) -> set[str]:
     """The images the engine held before this install's first build of `key`, which
     are not this install's, kept so a rerun knows what a killed build made."""
     with tagging(data):
-        record = durable.read_json(data / "images.json") or {}
+        if isinstance(record := held(data / "images.json"), str):
+            unrecorded(record)
+            return set(listed)
         if key not in (first := record.setdefault("before", {})):
             first[key] = listed
             durable.write(data / "images.json", json.dumps(record).encode())
@@ -183,7 +247,8 @@ def before(data: Path, key: str, listed: list[str]) -> set[str]:
 def made(data: Path, image: str) -> None:
     """An image this install's build made, by id, recorded as it is made."""
     with tagging(data):
-        record = durable.read_json(data / "images.json") or {}
+        if isinstance(record := held(data / "images.json"), str):
+            return unrecorded(record)
         lists = [record.setdefault(key, []) for key in ("images", "made")]
         if image not in lists[0]:
             credit(record, [image])
@@ -242,7 +307,8 @@ def unmade(data: Path, docker: Callable[..., str]) -> dict[str, str]:
     """What builds made goes by id, without force, each child before its parent and
     no parent with it, while no tag and no container holds it, and so does a base
     they pulled that only its pull's reference names: what stays, and why."""
-    record = durable.read_json(data / "images.json") or {}
+    if isinstance(record := held(data / "images.json"), str):
+        return {}  # `staying` says why
     left, pulled = record.get("images", []), set(record.get("pulled", ()))
     said: dict[str, str] = {}
     while True:
@@ -288,8 +354,10 @@ def staying(docker: Callable[..., str], said: dict[str, str], data: Path) -> lis
     command that removes them once what keeps them is gone: a tagged one by its tags,
     an untagged one by its id, each child before its parent, and no parent with it.
     Which was pulled is the record's, not the tags'."""
-    record, rows, rmi, how = durable.read_json(data / "images.json"), [], [], "made"
-    pulled = set((record := record or {}).get("pulled", ()))
+    if isinstance(record := held(data / "images.json"), str):
+        return [f"hostbox cannot tell which images this install's builds made, as "
+                f"{record}, so it removes none, and those images stay."]  # fmt: skip
+    rows, rmi, how, pulled = [], [], "made", set(record.get("pulled", ()))
     for image in reversed(said):  # recorded as made, so each parent before its child
         if not now(docker, image):
             continue
@@ -341,15 +409,6 @@ def upgrading(data: Path, older: str, newer: str) -> None:
 
 
 MISREAD = (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError)
-
-
-def read(path: Path) -> object:
-    """What a record holds, read here, as read_json removes one cut short."""
-    return json.loads(path.read_bytes()) if path.exists() else {}
-
-
-def strings(value: object) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def since(data: Path, older: str, newer: str) -> set[str] | str:

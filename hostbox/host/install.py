@@ -22,6 +22,7 @@ from hostbox.host.checks import (
     WAVED_WHEN_INSTALLED,
     Report,
     Verdict,
+    dockers_repository,
     engine_refusal,
     pool_made,
     report,
@@ -40,6 +41,9 @@ from hostbox.host.disk import (
     remove_pool,
     try_unmount,
 )
+from hostbox.host.docker_ce import PACKAGES as DOCKER_CE
+from hostbox.host.docker_ce import add as add_repository
+from hostbox.host.docker_ce import foreign as foreign_repository
 from hostbox.host.down import why_down
 from hostbox.host.own import (
     APPLYING,
@@ -82,6 +86,7 @@ from hostbox.host.own import (
     remove_leftovers,
     remove_temporaries,
     remove_tree,
+    saying,
     spare,
     unmarked,
     unpin,
@@ -113,8 +118,10 @@ from hostbox.host.probe import (
 from hostbox.host.recall import Recalled, drifted, recalled, whole, written
 from hostbox.host.release import (
     Release,
+    add_proxy,
     add_template,
     add_vm,
+    check_proxy,
     check_unpacked,
     found_before,
     keep_tags,
@@ -266,6 +273,7 @@ def add_base(box: Box, home: Path, release: Release, wall: Wall) -> None:
             add_vm(box, home, release)
         else:
             add_template(box, home, release, "base")
+            add_proxy(box, release)
 
 
 def engine_here(facts: HostFacts, wall: Wall) -> bool:
@@ -278,12 +286,19 @@ def manager(box: Box, facts: HostFacts) -> str | None:
     return known or ("apt-get" if box.asks("apt-get", "--version") else None)
 
 
+def repository(facts: HostFacts, wall: Wall) -> str | None:
+    return None if isinstance(wall, VirtualMachine) else dockers_repository(facts)
+
+
 def needed(box: Box, facts: HostFacts, wall: Wall) -> list[str]:
-    wanted = []
-    if not engine_here(facts, wall):
+    """The distribution's packages to install; Docker CE comes from Docker's."""
+    wanted, repo = [], repository(facts, wall)
+    if not engine_here(facts, wall) and not repo:
         apt = manager(box, facts) == "apt-get"
         engine = "docker.io" if apt else "Docker Engine"
         wanted.append(checks.ENGINE_PACKAGES.get(checks.family(facts), engine))
+    if repo and not box.asks("curl", "--version"):
+        wanted.append("curl")
     if not box.asks("nft", "--version"):
         wanted.append("nftables")
     if not box.asks("xfs_quota", "-V"):
@@ -305,21 +320,33 @@ def unpackaged(box: Box, facts: HostFacts, wall: Wall) -> str | None:
     )
 
 
-def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
-    wanted = needed(box, facts, wall)
-    dnf = manager(box, facts) == "dnf"
-    vm = isinstance(wall, VirtualMachine)
-    if wanted:
-        box.steps.say(f"not installed: {', '.join(wanted)}")
-    if wanted and dnf:
-        with box.steps(f"installing {', '.join(wanted)}"):
-            box.run(("dnf", "install", "-y", *wanted))
-    elif wanted:
+def fetched(box: Box, dnf: bool, names: Sequence[str]) -> None:
+    if not dnf:
         with box.steps("fetching the package lists"):
             apt_get(box, ("update",))
-        with box.steps(f"installing {', '.join(wanted)}"):
-            apt_get(box, ("install", "-y", "--no-remove", *wanted))
-    if not facts.docker_version and not vm:
+    with box.steps(f"installing {', '.join(names)}"):
+        if dnf:
+            box.run(("dnf", "install", "-y", *names))
+        else:
+            apt_get(box, ("install", "-y", "--no-remove", *names))
+
+
+def packages(box: Box, facts: HostFacts, wall: Wall) -> None:
+    """Docker's repository goes in first, so one fetch takes it all, unless curl,
+    which fetches its key, is to be installed."""
+    wanted, repo = needed(box, facts, wall), repository(facts, wall)
+    dnf, late = manager(box, facts) == "dnf", repo and "curl" in wanted
+    ours = DOCKER_CE if repo else ()
+    if wanted or ours:
+        box.steps.say(f"not installed: {', '.join([*wanted, *ours])}")
+    if repo and not late:
+        add_repository(box, repo)
+    if names := [*wanted, *(() if late else ours)]:
+        fetched(box, dnf, names)
+    if late:
+        add_repository(box, repo)
+        fetched(box, dnf, ours)
+    if not facts.docker_version and not isinstance(wall, VirtualMachine):
         with box.steps("starting Docker"):
             box.run(("systemctl", "enable", "--now", "docker"))
         if refused := engine_judged(box):
@@ -651,21 +678,25 @@ def install(
     sized = (options.resize or bool(options.mem_mib)) and not upgrading
     now, pool = decided(config, pool_room(box, facts), recovery, sized, facts.dedicated)
     wall = None if upgrading else rerun_wall(box, facts, options, release, config)
+    repo = wall and repository(facts, wall)
     if wall and not isinstance(wall, VirtualMachine):
-        if refused := engine_refusal(facts, facts.docker_engine):
+        if refused := engine_refusal(facts, facts.docker_engine or bool(repo)):
             raise Refused(refused)
+        check_proxy(release)
     if options.pool_gib and not upgrading:
         limited = facts.quota_mount or bool(pool_made(facts))
         print(f"Pool: {pool_description(pool, limited, found.pool)}.", flush=True)
     if wall and (why := unpackaged(box, facts, wall)):
         raise Refused(why)
-    if confirm and not (existing or facts.dedicated) and others(facts):
+    if repo and (why := foreign_repository(box, repo)):
+        raise Refused(why)
+    if repo or confirm and not (existing or facts.dedicated) and others(facts):
         vm, block = isinstance(wall, VirtualMachine), guests(facts)
         room = pool_room(box, facts)  # what an unfinished pool gives back is free
         room = replace(room, dirty_limits=options.dirty_limits)  # None: measured
-        lines = listed(box, room, pool, vm, needed(box, facts, wall), block)
-        if not confirm(lines):
-            raise Refused("nothing is changed")
+        lines = listed(box, room, pool, vm, needed(box, facts, wall), block, repo)
+        if not (confirm and confirm(lines)):  # a no to Docker's repository: as before
+            raise Refused(repo and engine_refusal(facts, False) or "nothing is changed")
     asks = sized and old or recovery and (
         not recovery.memory or now != pool or recovery.differs
     )
@@ -803,6 +834,8 @@ def check_upgrade(
         or engine_judged(box, facts.docker_version)
     ):
         raise Refused(refused)
+    if shared:
+        check_proxy(release)
     return old, wall
 
 
@@ -1008,7 +1041,7 @@ def upgrade(
         stop_hostboxd(box)
         if isinstance(wall, SharedKernel):
             unhold(box)  # for the prune below, or the old version should this fail
-    except (Failed, OSError):
+    except (Failed, OSError, Refused):
         # The old version still runs, or will: it lists a base by `latest` and removes
         # one by id, which the engine refuses while the base holds a second tag.
         if not resuming:
@@ -1180,22 +1213,32 @@ def uninstall(
     confirm: str | None = None,
 ) -> list[str]:
     if purge and confirm != hostname:
-        raise Refused(f"--purge deletes every disk; it needs the name {hostname}")
-    check_host(box)
+        raise Refused(
+            "--purge deletes every disk, so it needs the host's name: run it again "
+            f"with --confirm {hostname}; nothing is changed"
+        )
+    with saying("nothing is changed"):
+        check_host(box)
     if purge:
         check_stack(box)
         mount_to_purge(box)
-        check_host(box)  # what it mounted is proved as what was mounted before
+        with saying("nothing is removed"):  # though the pool may be mounted now
+            check_host(box)  # what it mounted is proved as what was mounted before
         check_schema(box, SCHEMA_VERSION)
     install_id = read(box, INSTALL_ID).strip()
     install_id = provisional(box) and database_id(box.at(DATABASE)) or install_id
     label = f"label={INSTALL_LABEL}={install_id}"
     if purge and not install_id and installed_here(box):
-        raise Refused("no install id here, so nothing says what is this install's")
+        raise Refused(
+            "no install id here, so nothing says which Docker objects are this "
+            "install's: hostbox host uninstall without --purge removes the rest and "
+            "keeps the data; nothing is removed"
+        )
     if not (installed_here(box) or begun(box)):
-        raise Refused("hostbox is not installed here, so nothing is changed")
+        left = "nothing is removed" if purge else "nothing is changed"  # it may mount
+        raise Refused(f"hostbox is not installed here, so {left}")
     if purge and (runs := builds.living(box.at(DATA))):
-        said = "wait for it or stop it, then run this again; nothing is changed"
+        said = "wait for it or stop it, then run this again; nothing is removed"
         raise Refused(f"a template build is running ({', '.join(runs)}): {said}")
     config, service = saved_config(box), box.at(SERVICE).exists()
     limits = read(box, SYSCTL) if box.at(SYSCTL).exists() else None
@@ -1373,7 +1416,8 @@ def purge_data(box: Box, label: str, docker: bool, vm: bool = False) -> None:
             say_kept(box, marker, str(said), older, purge=True, built_on=child)
             kept.add(builds.now(engine(box), marker.name))
     if docker and not vm:  # each recorded one that stays is named already
-        named = (durable.read_json(box.at(DATA) / "images.json") or {}).get("images")
+        named = builds.held(box.at(DATA) / "images.json")
+        named = named.get("images") if isinstance(named, dict) else ()
         before = labelled_before(box)
         for line in builds.labelled(engine(box), set(named or ()) | kept, before):
             print(line)
@@ -1402,7 +1446,8 @@ def unbuilt(box: Box) -> dict[str, str]:
 
     for run in builds.sweep(box.at(DATA), gone):
         print(f"A template build is running ({run}), so what it makes is left.")
-    builds.unbuild(box.at(DATA), engine(box))
+    for line in builds.unbuild(box.at(DATA), engine(box)):
+        print(line)
     return builds.unmade(box.at(DATA), engine(box))
 
 

@@ -1,4 +1,4 @@
-from hostbox.host import dirty
+from hostbox.host import dirty, docker_ce
 from hostbox.host.box import Box
 from hostbox.host.checks import pool_made, workload_summary
 from hostbox.host.plan import Pool, mem_budget
@@ -68,12 +68,15 @@ def taken_from_others(f: HostFacts, pool: Pool) -> str:
 
 
 def listed(
-    box: Box, f: HostFacts, pool: Pool, vm: bool, wanted: list[str], block: UidBlock
-) -> list[str]:
+    box: Box, f: HostFacts, pool: Pool, vm: bool, wanted: list[str], block: UidBlock,
+    repo: str | None = None,
+) -> list[str]:  # fmt: skip
     """Each change this install makes for the whole host, with its number."""
     made, lines = pool_made(f), []
     if wanted:
         lines.append(f"Installs {joined(wanted)} from the distribution's packages.")
+    if repo:
+        lines.append(docker_ce.listed(repo))
     units = ["hostboxd", "hostbox.slice", *["hostbox-pool.service"] * bool(made)]
     user = "" if box.asks("getent", "passwd", "hostbox") else "the user hostbox, and "
     lines.append(f"Adds {user}the services {joined(units)}, which start at every boot.")
@@ -148,4 +151,4 @@ def listed(
         details.insert(0, workload_summary(f))
     head = f"This host runs other work: {'; '.join(details)}."
     said = "Installing hostbox changes this for the whole host:"
-    return [head, said, *(f"- {line}" for line in lines)]
+    return [*[head] * bool(others(f)), said, *(f"- {line}" for line in lines)]

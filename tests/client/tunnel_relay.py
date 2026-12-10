@@ -1,9 +1,11 @@
-"""Names the served port in each request's Host line, and passes the rest through."""
+"""Names the served port in each request's Host line, and in an Origin line that
+names hostboxd's, and passes the rest through."""
 
 import io
 import re
 
 LOOPBACK = re.compile(rb"(?im)^Host: 127\.0\.0\.1:8817\r$")
+ORIGIN = re.compile(rb"(?im)^Origin: http://127\.0\.0\.1:8817\r$")
 LENGTH = re.compile(rb"(?im)^Content-Length:[ \t]*(\d+)[ \t]*\r$")
 CHUNKED = re.compile(rb"(?im)^Transfer-Encoding:.*chunked")
 
@@ -20,8 +22,9 @@ class Received(io.RawIOBase):
 
 
 def relay(reader, send, named):
+    origin = b"Origin: http://" + named.removeprefix(b"Host: ")
     while head := lines(reader):
-        send(LOOPBACK.sub(named, head))
+        send(ORIGIN.sub(origin, LOOPBACK.sub(named, head)))
         if CHUNKED.search(head):
             while size := chunk(reader, send):
                 copy(reader, send, size + 2)

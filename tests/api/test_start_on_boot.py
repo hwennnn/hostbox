@@ -118,8 +118,8 @@ def test_with_no_slot_free_the_restart_says_why(store):
         a, b = settled(client, first["id"]), settled(client, second["id"])
         assert (a["state"], b["state"]) == ("running", "stopped")
         assert b["lastError"]["code"] == "start_failed"
-        assert "no slot is free" in b["lastError"]["message"]
-        assert "of 1 slots" in b["lastError"]["message"]
+        said = "not started again: machines waiting in the queue go first, though the "
+        assert said in b["lastError"]["message"]
         assert b["lastError"]["message"].startswith(LOST_WITH_HOST)
         assert restarts(client, second["id"]) == []
         assert client.pool()["invariantViolations"] == 0

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from docker_rig import docker_runtimes
+from docker_rig import docker_runtimes, refuse_an_install
 from firecracker_rig import firecracker_runtimes, firecracker_template, proxy_python
 
 from hostbox import durable
@@ -75,6 +75,14 @@ def no_volume_holders(monkeypatch):
     monkeypatch.setattr(held, AsyncMock())
 
 
+@pytest.fixture
+def users_written(monkeypatch):
+    """Each stand-in guest's process 1 has written its users, as an exec would say."""
+    monkeypatch.setattr(
+        "hostbox.runtime.docker.DockerRuntime._users_written", AsyncMock()
+    )
+
+
 def reached_the_engine():
     raise AssertionError("an unmarked test reached the Docker engine")
 
@@ -86,11 +94,12 @@ def no_engine_unless_marked(request, monkeypatch):
         monkeypatch.setattr(docker_socket, "find_docker_socket", reached_the_engine)
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     """A run that names no markers and no test leaves out what needs more than
     Python, so a bare run on a shared computer builds nothing on its engine."""
     if config.option.markexpr or any("::" in arg for arg in config.args):
-        return
+        return refuse_an_install(items)
     beyond = [item for item in items if marked(item, *BEYOND_PYTHON)]
     if beyond:
         config.hook.pytest_deselected(items=beyond)

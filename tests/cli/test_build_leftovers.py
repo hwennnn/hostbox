@@ -133,3 +133,21 @@ def test_a_run_whose_cleanup_failed_keeps_its_record_for_the_next_sweep(tmp_path
     answers["rmi"] = True
     assert builds.sweep(tmp_path, gone) == []
     assert list((tmp_path / "builds").iterdir()) == []
+
+
+MALFORMED = [("built.json", '{"egress:o": 1}'), ("images.json", '{"before": []}')]
+
+
+@pytest.mark.parametrize(("name", "text"), MALFORMED)
+def test_an_installs_build_goes_on_past_a_record_it_cannot_read(
+    release, tmp_path, caplog, name, text  # noqa: F811
+):
+    """The record stays as it was, and one line says the build is not recorded."""
+    _, docker = release
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / name).write_text(text)
+    assert main(["template", "build", "dev"]) == 0
+    assert "hostbox-template-dev:latest" in docker.tags
+    assert (tmp_path / "data" / name).read_text() == text
+    said = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(said) == 1 and str(tmp_path / "data" / name) in said[0]

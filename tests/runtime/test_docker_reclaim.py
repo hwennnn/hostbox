@@ -222,3 +222,21 @@ def test_a_tag_moved_after_the_checks_never_sends_a_removal_to_another_image():
     assert asyncio.run(runtime.remove_template("dev", built["Id"])) > 0
     assert engine.deleted == [built["Id"]]  # by id alone, never by the name
     assert planted in engine.images and own in planted["RepoTags"]
+
+
+@pytest.mark.parametrize("text", ['{"hostbox-egress:o": 1}', "[]", '{"t": '])
+def test_a_built_record_hostbox_cannot_read_removes_no_version_and_says_why(
+    tmp_path, text
+):
+    """As hostboxd holds it for gc: which images this install tagged is unknown, so
+    none goes, and the record stays as it was."""
+    engine = Engine(dev(OLD, OLD), dev(NEW, NEW, "latest"))
+    runtime = runtime_on(engine)
+    (tmp_path / "built.json").write_text(text)
+    runtime.made = lambda: builds.tagging(
+        tmp_path, wait=False, unread=base.RuntimeUnavailable
+    )
+    with pytest.raises(base.RuntimeUnavailable, match="cannot tell which images"):
+        asyncio.run(runtime.remove_template("dev", engine.images[0]["Id"]))
+    assert engine.deleted == [] and len(engine.images) == 2
+    assert (tmp_path / "built.json").read_text() == text

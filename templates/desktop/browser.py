@@ -12,18 +12,22 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 SOCKET = "/run/hostbox-desktop/browser.sock"
 MOST_NODES, MOST_BYTES, MOST_TEXT, SECONDS, STALE = 2000, 256 * 2**10, 500, 20, 4
 COVERED, USAGE, MOST_TYPED, LOAD, MOST_URL, MOST_TABS = 5, 2, 4 * 2000, 20, 2048, 20
 REFUSED = 6  # Chromium would not open the address
+KILLED, CRASHED = 7, 8  # failed after kills for want of memory; the tab's page crashed
+ENDED = 9  # Chromium has ended, and the broker with it
+RESTORING = 8  # seconds Chromium may list no tab while it opens the ones a stop left
 METHODS = {  # To read the tree, scroll, hit-test, click, type, press, open an address,
     # and choose, close, or open a tab. None reads cookies, storage, the network, or
     # runs script in the page.
     "Target.getTargets", "Target.attachToTarget", "Target.detachFromTarget",
     "Target.activateTarget", "Target.closeTarget", "Target.createTarget",
-    "Page.enable", "Page.navigate",
+    "Inspector.enable", "Page.enable", "Page.navigate",
     "Page.getFrameTree", "Accessibility.getFullAXTree", "DOM.describeNode",
     "DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads", "DOM.getNodeForLocation",
     "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent"}
@@ -47,6 +51,59 @@ STATES = ("checked", "selected", "expanded", "disabled", "focused")
 
 class Refused(Exception):
     """Chromium refused a method: for a node, it names nothing on the page now."""
+
+
+class Crashed(Exception):
+    """The tab's page crashed, or its renderer was killed: it answers nothing more."""
+
+
+class Ended(Exception):
+    """Chromium closed its pipe: it has ended, killed or closed, and the broker ends."""
+
+
+def kills() -> int | None:
+    """How many processes the kernel has killed for want of memory: in the machine's
+    own cgroup on a container engine, in the guest's kernel in a microVM."""
+    for path in ("/sys/fs/cgroup/memory.events", "/proc/vmstat"):
+        try:
+            with open(path) as counts:
+                return int(dict(line.split()[:2] for line in counts)["oom_kill"])
+        except (OSError, KeyError, ValueError):
+            pass
+    return None
+
+
+def first_to_go(seen: set[str], proc: str = "/proc") -> set[str]:
+    """Each new renderer of Chromium's gets oom_score_adj 1000, the most, so the
+    kernel short of memory kills a tab, a crash the agent is told of, before the
+    browser; no process may lower its own. A zygote's fork is read again until it is
+    a renderer. Another user's process takes no write."""
+    pids = {pid for pid in os.listdir(proc) if pid.isdigit()}
+    for pid in pids - seen:
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as line:
+                said = line.read().rstrip(b"\0").split(b"\0")
+            if len(said) == 1:  # A child's title, which Chromium writes as one string.
+                said = said[0].split(b" ")
+            # Chromium's own switches, before any `--` and the pages after it.
+            switches = said[:said.index(b"--")] if b"--" in said else said
+            if not said or not os.path.basename(said[0]).startswith(b"chrom"):
+                continue
+            if b"--type=zygote" in switches:
+                pids.discard(pid)
+            elif b"--type=renderer" in switches:
+                with open(f"{proc}/{pid}/oom_score_adj", "w") as score:
+                    score.write("1000")
+        except OSError:
+            pass
+    return pids
+
+
+def renderers_first() -> None:
+    found: set[str] = set()
+    while True:
+        found = first_to_go(found)
+        time.sleep(0.25)
 
 
 def text(field, most: int = MOST_TEXT) -> str:
@@ -130,14 +187,24 @@ class Refs:
         """A tab's id, which it keeps while it is open."""
         return self.tabs.setdefault(target, f"t{len(self.tabs) + 1}")
 
-    def open(self, cdp: "Chromium", shut=None) -> tuple[dict[str, dict], dict]:
+    def open(self, cdp: "Chromium", shut=None,
+             gone=lambda: False) -> tuple[dict[str, dict], dict]:  # fmt: skip
         """The open tabs by id, and the current one. A tab just closed, `shut`, can be
-        listed a moment longer."""
-        targets = cdp.call("Target.getTargets")["targetInfos"]
-        tabs = {self.tab(t["targetId"]): t for t in targets
-                if t["type"] == "page" and t["targetId"] != shut}  # fmt: skip
+        listed a moment longer. The wait for a tab ends at once when the asker goes."""
+        end = time.monotonic() + RESTORING
+        while True:
+            targets = cdp.call("Target.getTargets")["targetInfos"]
+            tabs = {self.tab(t["targetId"]): t for t in targets
+                    if t["type"] == "page" and t["targetId"] != shut}  # fmt: skip
+            if tabs:
+                break
+            if gone() or time.monotonic() >= end:
+                raise RuntimeError("Chromium lists no tab")
+            time.sleep(0.1)
         mine = [t for t in tabs.values() if t["targetId"] == self.current]
         tab = (mine or [*tabs.values()])[0]
+        if not mine and not gone():  # a page in a tab behind another takes no click
+            cdp.call("Target.activateTarget", targetId=tab["targetId"])
         self.current = tab["targetId"]
         return tabs, tab
 
@@ -158,11 +225,14 @@ class Chromium:
     def __init__(self, to: int, back: int) -> None:
         self.to, self.back, self.buffer, self.last = to, back, b"", 0
         self.frames = []  # A main frame's new document, or None for its load.
+        self.crashed = set()  # The sessions of tabs whose page crashed.
 
     def read(self, wait: float) -> None:
         if select.select([self.back], [], [], max(wait, 0))[0]:
             data = os.read(self.back, 1 << 20)
-            self.buffer += data or sys.exit("hostbox-browser: Chromium closed its pipe")
+            if not data:
+                raise Ended("Chromium closed its pipe")
+            self.buffer += data
 
     def heard(self) -> dict | None:
         """The next whole message, noting a document committed or loaded."""
@@ -170,6 +240,8 @@ class Chromium:
             return None
         message, self.buffer = self.buffer.split(b"\0", 1)
         said = json.loads(message)
+        if said.get("method") == "Inspector.targetCrashed" and said.get("sessionId"):
+            self.crashed.add(said.get("sessionId"))
         if said.get("method") in ("Page.frameNavigated", "Page.loadEventFired"):
             frame = said.get("params", {}).get("frame", {})
             if "parentId" not in frame:
@@ -188,7 +260,9 @@ class Chromium:
         self.send(method, session, **params)
         deadline = time.monotonic() + SECONDS
         while time.monotonic() < deadline:
-            while (said := self.heard()) is not None:
+            while (said := self.heard()) is not None or session in self.crashed:
+                if session in self.crashed:
+                    raise Crashed(f"the page crashed during {method}")
                 if said.get("id") == self.last and "error" in said:
                     raise Refused(said["error"].get("message", ""))
                 if said.get("id") == self.last:
@@ -208,13 +282,14 @@ def handle(cdp: Chromium, refs: Refs, asked: dict,
     starts then. A release follows its press, as a takeover's own release would."""
     if asked == {"do": "idle"}:  # Answered once the request before it has ended.
         return 0, ""
-    tabs, tab = refs.open(cdp)
+    tabs, tab = refs.open(cdp, gone=gone)
     if asked["do"] == "tab":
         return tabbed(cdp, refs, tabs, asked, gone)
     session = cdp.call("Target.attachToTarget", targetId=tab["targetId"],
                        flatten=True)["sessionId"]  # fmt: skip
     try:
-        if asked["do"] == "navigate":
+        cdp.call("Inspector.enable", session)  # Says at once that the page crashed.
+        if asked["do"] == "navigate":  # A crashed tab's Page.enable never answers.
             return navigate(cdp, session, tab, asked["url"], gone)
         frame = cdp.call("Page.getFrameTree", session)["frameTree"]["frame"]
         document = (tab["targetId"], frame["loaderId"])  # Only this tab's refs hold.
@@ -263,7 +338,10 @@ def handle(cdp: Chromium, refs: Refs, asked: dict,
             cdp.call("Input.insertText", session, text=asked["text"])
         return 0, ""
     finally:
-        cdp.call("Target.detachFromTarget", sessionId=session)
+        try:
+            cdp.call("Target.detachFromTarget", sessionId=session)
+        finally:  # and a crash heard while it detached
+            cdp.crashed.discard(session)
 
 
 def listed(tabs: dict[str, dict], tab: dict) -> list[dict]:
@@ -293,7 +371,7 @@ def tabbed(cdp: Chromium, refs: Refs, tabs: dict[str, dict], asked: dict,
         if gone():  # a takeover during the close: bring no tab forward
             return 1, ""
         cdp.call("Target.activateTarget", targetId=refs.current)
-    tabs, tab = refs.open(cdp, target if asked["action"] == "close" else None)
+    tabs, tab = refs.open(cdp, target if asked["action"] == "close" else None, gone)
     return 0, json.dumps({"tabs": listed(tabs, tab)}, ensure_ascii=False)
 
 
@@ -312,6 +390,8 @@ def navigate(cdp: Chromium, session: str, tab: dict, url: str, gone) -> tuple[in
             if said.get("id") == sent and "error" in said:
                 return REFUSED, ""
             went = said.get("result", {}) if said.get("id") == sent else went
+        if session in cdp.crashed:
+            raise Crashed("the page crashed during the navigation")
         mine = [loader for on, loader in cdp.frames if on == session]
         loader = (went or {}).get("loaderId")
         done = went is not None and (went.get("errorText") or not loader or (
@@ -342,6 +422,25 @@ def pressed(cdp: Chromium, session: str, name: str, gone) -> int:
     return 0
 
 
+def answer(cdp, refs: Refs, asked: dict, gone,
+           seen: int | None) -> tuple[dict, int | None]:  # fmt: skip
+    """One request's answer, its failure's words for hostboxd's log, and the kills
+    counted at the last good answer, `seen`: a failure after kills says how many."""
+    try:
+        code, out, error = *handle(cdp, refs, asked, gone), ""
+    except Exception as failed:  # One request's failure ends only that request.
+        ended = isinstance(failed, Ended | BrokenPipeError)
+        code = ENDED if ended else CRASHED if isinstance(failed, Crashed) else 1
+        out, error = "", repr(failed)
+    error = error and f"hostbox-browser: {error}"
+    now = kills()
+    if code == 0 and asked != {"do": "idle"}:
+        seen = now
+    elif code in (1, CRASHED, ENDED) and None not in (now, seen) and now > seen:
+        code, out = code if code == ENDED else KILLED, str(now - seen)
+    return {"code": code, "out": out, "error": error}, seen
+
+
 def gone(conn: socket.socket) -> bool:
     if not select.select([conn], [], [], 0)[0]:
         return False
@@ -363,25 +462,33 @@ def serve(argv: list[str]) -> None:
     os.close(ends[0]), os.close(ends[1])
     cdp, refs, listener = Chromium(to, back), Refs(), socket.socket(socket.AF_UNIX)
     os.umask(0o077)
-    os.unlink(SOCKET) if os.path.lexists(SOCKET) else None
-    listener.bind(SOCKET)
-    os.chmod(SOCKET, 0o600)
+    # Bound and listening under another name first: once the socket is there, a
+    # start that waits for it can ask at once.
+    os.unlink(f"{SOCKET}.new") if os.path.lexists(f"{SOCKET}.new") else None
+    listener.bind(f"{SOCKET}.new")
+    os.chmod(f"{SOCKET}.new", 0o600)
     listener.listen(4)
+    os.rename(f"{SOCKET}.new", SOCKET)
+    seen = kills()
+    threading.Thread(target=renderers_first, daemon=True).start()
     while chromium.poll() is None:
         if not select.select([listener], [], [], 0.5)[0]:
-            cdp.read(0)  # Only events arrive between requests: drop them.
+            try:
+                cdp.read(0)  # Only events arrive between requests: drop them.
+            except Ended:
+                break
             cdp.buffer = cdp.buffer[cdp.buffer.rfind(b"\0") + 1 :]
             continue
         with listener.accept()[0] as conn:
             conn.settimeout(5)
             try:
                 asked = json.loads(conn.makefile("rb").readline(2**16))
-                code, out = handle(cdp, refs, asked, lambda: gone(conn))
-            except Exception as error:  # One request's failure ends only that request.
-                print(f"hostbox-browser: {error!r}", file=sys.stderr, flush=True)
-                code, out = 1, ""
+                said, seen = answer(cdp, refs, asked, lambda: gone(conn), seen)
+            except (OSError, ValueError) as error:
+                said = {"code": 1, "out": "", "error": f"hostbox-browser: {error!r}"}
+            said["error"] and print(said["error"], file=sys.stderr, flush=True)
             try:
-                conn.sendall(json.dumps({"code": code, "out": out}).encode() + b"\n")
+                conn.sendall(json.dumps(said).encode() + b"\n")
             except OSError:
                 pass
     sys.exit(f"hostbox-browser: Chromium ended with {chromium.returncode}")
@@ -424,11 +531,17 @@ def ask(args: list[str], path: str = SOCKET, given: bytes | None = None) -> int:
             conn.sendall(json.dumps(asked).encode() + b"\n")
             said = json.loads(conn.makefile("rb").readline(8 * MOST_BYTES))
     except (OSError, ValueError) as error:
-        if args == ["idle"] and isinstance(error, FileNotFoundError | ConnectionError):
+        # No broker listens, or it ended with no answer: it ends only with Chromium,
+        # and a start waits for its socket.
+        ended = isinstance(error, FileNotFoundError | ConnectionError) or (
+            isinstance(error, json.JSONDecodeError) and not error.doc)  # fmt: skip
+        if args == ["idle"] and (ended or isinstance(error, ConnectionError)):
             return 0  # No broker: none of its requests is in flight.
-        print(f"hostbox-desktop: the browser's broker does not answer: {error}",
+        print(f"hostbox-desktop: the browser's broker does not answer: {error!r}",
               file=sys.stderr)  # fmt: skip
-        return 1
+        return ENDED if ended else 1
+    if said.get("error"):  # to hostboxd, which logs it
+        print(said["error"], file=sys.stderr)
     sys.stdout.buffer.write(said["out"].encode(errors="replace"))  # A lone surrogate.
     return said["code"]
 

@@ -240,6 +240,15 @@ def test_firecracker_host_opens_the_slice_controllers_to_its_jails():
     assert "+memory +pids +cpu" in " ".join(firecracker["ExecStartPre"])
 
 
+def test_a_firecracker_slice_asks_systemd_for_the_cpu_controller_it_opens():
+    """systemd 252 leaves the cpu controller off for CPUAccounting alone, so on Rocky
+    Linux 9 the root's subtree lacked it and the write of +cpu in the slice failed."""
+    files = render_units(POOL, VirtualMachine())
+    firecracker = directives(files["/etc/systemd/system/hostbox.slice"])
+    assert firecracker["CPUWeight"] == ["100"]
+    assert "CPUWeight" not in directives(SLICE)
+
+
 DOCKER_POOL_SERVICE = render_units(POOL, SharedKernel("a", "b"), disk_limit=True)[
     "/etc/systemd/system/hostboxd.service"
 ]

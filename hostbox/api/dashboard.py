@@ -6,7 +6,7 @@ from fastapi import Request, Response
 from fastapi.responses import HTMLResponse
 
 from hostbox.api import wire
-from hostbox.api.auth import COOKIE, LINK, LINK_SECONDS, SESSION_SECONDS, make_session
+from hostbox.api.auth import LINK_SECONDS, SESSION_SECONDS, make_session
 from hostbox.api.errors import ApiError
 from hostbox.api.tokens import listed
 from hostbox.api.viewing import redeem
@@ -21,7 +21,7 @@ KEPT_IN = {"Content-Security-Policy": page.POLICY, "Cache-Control": "no-store"}
 
 async def open_session(request: Request) -> Response:
     body, state = wire.Session.parse(await request.body()), request.app.state
-    now, name, age, value = datetime.now(UTC), COOKIE, SESSION_SECONDS, None
+    now, name, age, value = datetime.now(UTC), state.cookie, SESSION_SECONDS, None
     if body.token is not None:
         if not compare_digest(body.token.encode(), state.token.encode()):
             raise ApiError(Http.INVALID_KEY, "only the owner token opens the dashboard")
@@ -29,7 +29,7 @@ async def open_session(request: Request) -> Response:
         said = "send the code hostbox pair printed, or the owner token"
         raise ApiError(Http.BAD_REQUEST, said)
     elif value := redeem(state, body.code, now):
-        name, age = LINK, LINK_SECONDS
+        name, age = state.link, LINK_SECONDS
     elif not state.pairing.redeem(body.code, now):
         said = "this code does not work; run hostbox pair for a new one"
         raise ApiError(Http.INVALID_TICKET, said)

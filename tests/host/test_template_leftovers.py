@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from install_fakes import FACTS, release_at, vm_release_at
+from install_fakes import FACTS, PROXY, release_at, vm_release_at
 from test_purge_own import DEBIAN, EGRESS, Engine, build_proxy_pulling, holding, purge
 
 from hostbox.egress import docker as egress
@@ -42,6 +42,8 @@ class Labelled(Engine):
             return "".join(f"{name} {image}\n" for name, image in self.using.items())
         if said.startswith("docker image inspect --format {{len .RepoTags}}"):
             return str(sum(i == self.find(argv[-1]) for i in self.tags.values()))
+        if argv[1:3] == ("rmi", "--no-prune") and argv[-1] in self.tags:
+            return super().__call__(argv)  # a tag goes, and its image with its last
         if argv[1:3] == ("rmi", "--no-prune"):
             if argv[-1] in self.tags.values():
                 raise Failed("conflict: image has a tag")
@@ -163,7 +165,8 @@ def test_a_rollback_removes_the_step_images_and_names_the_versions_built_since(
     assert f"Built by 0.2.0, and kept: template dev {NEW[7:19]}" in out
     assert "a purge by 0.1.0 may leave it" in out
     assert f"once nothing uses it: docker rmi {' '.join(built)}" in out
-    assert json.loads((data / "images.json").read_text())["images"] == [NEW]
+    loaded = json.loads((data / "built.json").read_text())[PROXY]["gave"]  # by 0.1.0
+    assert json.loads((data / "images.json").read_text())["images"] == [loaded, NEW]
 
 
 EGRESS_B, PROXY_B = "hostbox-egress:bbbbbbbbbbbb", "sha256:" + "b" * 64
@@ -213,7 +216,7 @@ def test_a_rollback_names_only_what_the_newer_release_built(
         assert older not in out
 
 
-@pytest.mark.parametrize("fail", [None, *range(25)])
+@pytest.mark.parametrize("fail", [None, *range(28)])
 def test_a_rollback_names_a_pulled_base_and_no_removal_unless_the_engine_answers(
     machine, release, tmp_path, capsys, monkeypatch, fail
 ):
@@ -230,7 +233,7 @@ def test_a_rollback_names_a_pulled_base_and_no_removal_unless_the_engine_answers
     out, ok = capsys.readouterr().out, fail is None
     assert (f"Pulled by a build of 0.2.0, and kept: image {SHOP[7:19]}" in out) == ok
     assert (f"docker rmi {SHOP}\n" in out) == ok != ("cannot tell" in out)
-    assert out.count("docker rmi") == 2 * ok and len(calls) == (25 if ok else fail)
+    assert out.count("docker rmi") == 2 * ok and len(calls) == (28 if ok else fail)
 
 
 def unread(name):

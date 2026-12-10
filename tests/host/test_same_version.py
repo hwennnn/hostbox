@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from install_fakes import FACTS, release_at, tree
+from install_fakes import FACTS, PROXY_FILE, release_at, tree
 
 from hostbox.host import install as host
 from hostbox.host.box import Failed
@@ -34,6 +34,7 @@ def build(folder, version="0.1.0", image=b"image", code=b"print('one')"):
     record = f"hostbox/__init__.py,sha256={code.hex()},{len(code)}\n{dist}/RECORD,,\n"
     with zipfile.ZipFile(folder / WHEEL.format(version), "w") as wheel:
         wheel.writestr("hostbox/__init__.py", code)
+        wheel.writestr("hostbox/egress/Dockerfile", PROXY_FILE)
         wheel.writestr(f"{dist}/RECORD", record)
     return release
 

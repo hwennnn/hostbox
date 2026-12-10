@@ -10,7 +10,7 @@ from test_agent_tokens import mint, said
 from test_token_ends import HELD
 
 from hostbox.api import limits
-from hostbox.api.auth import CALLER, COOKIE, make_session
+from hostbox.api.auth import CALLER, make_session
 from hostbox.api.errors import ApiError
 from hostbox.api.limits import (
     FAILS_IN_ALL,
@@ -111,7 +111,8 @@ def test_a_17th_event_stream_is_refused(fake):
 
 def test_a_dashboard_session_holds_at_most_16_event_streams(fake):
     def signed_in():
-        cookie = {COOKIE: make_session("hbo_t", datetime.now(UTC))}
+        named = fake.server.app.state.cookie
+        cookie = {named: make_session("hbo_t", datetime.now(UTC))}
         host = {"Host": fake.server.url[7:]}
         return httpx.Client(base_url=fake.server.url, headers=host, cookies=cookie)
 

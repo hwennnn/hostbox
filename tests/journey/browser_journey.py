@@ -10,7 +10,7 @@ import urllib.request
 from secrets import token_hex
 from urllib.parse import urlsplit
 
-from desktop_journey import Journey, Refused, main
+from desktop_journey import Aside, Journey, Refused, main
 
 SERVE = r"""import http.server, urllib.parse
 FORM = b'''<!doctype html><title>journey form</title>
@@ -49,12 +49,9 @@ def fetch(method: str, url: str, body=None, headers=None) -> tuple[int, str]:
         return error.code, ""
 
 
-NOT_UP = ("machine_not_running", "desktop_not_running")  # a stopped machine's two
-
-
 class BrowserJourney(Journey):
     STEPS = ("create", "screen", "page", "snapshot", "type", "click", "tab", "stale",
-             "wake", "view", "delete")  # fmt: skip
+             "suspend", "wake", "view", "delete")  # fmt: skip
     WAIT = 30  # seconds for a click to reach the page's log
 
     def __init__(self, *args):
@@ -140,28 +137,52 @@ class BrowserJourney(Journey):
             return f"[{self.refs['send']}] after a navigation: {said['next']}"
         raise AssertionError(f"[{self.refs['send']}] still clicked after a navigation")
 
-    def woke(self, tool: str, after: str = "") -> str:
-        """What a tool did on a stopped machine: its answer or refusal, and its wake."""
-        try:
-            said, how = self.on(self.agent, tool), "answered"
-        except Refused as refused:
-            said, how = refused.answer, refused.answer.get("code", str(refused))
-            assert how in NOT_UP, f"{tool} on a stopped machine: {refused}"
-        said, line = said if isinstance(said, dict) else {}, f"{after}{tool}: {how}"
-        if wake := said.get("woke"):
-            return f"{line}, woke it by {wake['type']} in {wake['waitedMs']} ms"
-        return line + ", not woken" + (f" ({said['next']})" if "next" in said else "")
-
     def wake(self):
-        """What each tool does on a stopped machine, and where a refusal leads."""
+        """One browser tool wakes a stopped machine and leads to desktop_start, and the
+        page open before the stop is open after it. The stop comes at once after the
+        suspend step's resume, when Chromium quits slowest."""
         self.on(self.agent, "stop_machine")
-        said = [self.woke("browser_snapshot")]
-        self.on(self.agent, "start_machine")
-        said.append(self.woke("browser_snapshot", "after start_machine, "))
-        self.on(self.agent, "stop_machine")
-        said += [self.woke("desktop_screenshot"), self.woke("desktop_start")]
-        page = self.until_up(lambda: self.browse("snapshot"))
-        return "; ".join(said) + f"; browser_snapshot then reads {page['url']!r}"
+        try:
+            raise AssertionError(f"with no screen a snapshot said {self.shot()}")
+        except Refused as refused:
+            said, woke = refused.answer, refused.answer.get("woke") or {}
+        then = said.get("next", "")
+        assert said.get("code") == "desktop_not_running", f"{said}"
+        assert woke.get("type") == "start" and "desktop_start" in then, f"{said}"
+        self.on(self.agent, "desktop_start")
+        url = self.until_up(self.shot)["url"]
+        assert url == self.url, f"after the wake the tab reads {url!r}"
+        return (f"browser_snapshot woke it by start in {woke['waitedMs']} ms: "
+                f"desktop_not_running ({then}); desktop_start; browser_snapshot reads "
+                f"{url!r} again")  # fmt: skip
+
+    def suspend(self):
+        """Where the host can suspend, one browser tool resumes a suspended machine with
+        no desktop_start, its tabs and an unsent field as they were."""
+        host = self.agent.tool("get_host")
+        if not host["capabilities"]["suspend"]:
+            kind = host["runtime"]["kind"]
+            raise Aside(f"get_host says {kind} cannot suspend a machine")
+        self.browse("navigate", url=self.url)
+        self.snapshot()
+        seen = self.log(self.agent).count("two")
+        self.browse("click", ref=self.refs["link"])
+        self.log(self.agent, lambda out: out.count("two") > seen, self.WAIT)
+        self.browse("type", ref=self.refs["name"], text=(unsent := f"u{self.word}"))
+        self.on(self.agent, "suspend_machine")
+        began = time.monotonic()
+        page, took = self.shot(), time.monotonic() - began
+        woke, tabs = page.get("woke") or {}, page["tabs"]
+        assert woke.get("type") == "resume", f"the snapshot woke {woke}"
+        held = sorted(t["url"] for t in tabs)
+        assert page["url"] == self.url and held == [self.url, self.url + "two"], tabs
+        typed = f'[{self.refs["name"]}]: "{unsent}"'
+        assert typed in page["snapshot"], f"no {typed}: {page['snapshot'][:400]!r}"
+        two = next(t["id"] for t in tabs if not t["current"])
+        self.browse("tab", tab=two, action="close")
+        return (f"browser_snapshot woke it by resume in {woke['waitedMs']} ms and "
+                f"answered in {took:.2f}s: {len(tabs)} tabs, the unsent field reads "
+                f"{unsent!r}")  # fmt: skip
 
     def view(self):
         url = urlsplit(self.on(self.agent, "desktop_view")["url"])
@@ -172,7 +193,8 @@ class BrowserJourney(Journey):
         assert status == 200, f"{page} answered {status}"
         ask = {"code": url.fragment}, {"Origin": base}
         status, cookie = fetch("POST", f"{base}/v1/session", *ask)
-        assert status == 204 and "hostbox_link=" in cookie, f"its code said {status}"
+        named = re.match(r"hostbox_link_[0-9a-f]{8}=", cookie)
+        assert status == 204 and named, f"its code said {status}"
         again, _ = fetch("POST", f"{base}/v1/session", *ask)
         assert again == 401, f"the code a second time said {again}, not 401"
         return f"{page} answered 200, its code signed in once, spent: {again}"

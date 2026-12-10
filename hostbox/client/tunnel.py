@@ -289,6 +289,7 @@ class Tunnel:
         self.repin = repin
         self.path, self.said = self.folder / "tunnel", self.folder / "ssh.log"
         self.process: subprocess.Popen | None = None
+        self.viewport = None
         self.turn = Lock()
         from httpx import HTTPTransport
 
@@ -300,10 +301,36 @@ class Tunnel:
             (self.folder / "known_hosts").write_text(f"{self.ssh.destination} {key}\n")
 
     def handle_request(self, request):
+        self.ensure()
+        return self.http.handle_request(request)
+
+    def ensure(self) -> None:
         with self.turn:
             if self.process is None or self.process.poll() is not None:
                 self.open()
-        return self.http.handle_request(request)
+
+    def dial(self) -> socket.socket:
+        self.ensure()
+        sock = socket.socket(socket.AF_UNIX)
+        try:
+            sock.connect(str(self.path))
+        except OSError:
+            sock.close()
+            raise
+        return sock
+
+    def for_a_browser(self, url: str) -> str:
+        """Lima forwards hostboxd's port to the Mac's own loopback. An ssh:// host's
+        link moves to a loopback port this process serves until it closes."""
+        if self.ssh.key:
+            return url
+        with self.turn:
+            if self.viewport is None:
+                from hostbox.client.viewport import Viewport
+
+                self.viewport = Viewport(self.dial, HOSTBOXD)
+        moved = urlsplit(url)._replace(scheme="http", netloc=self.viewport.address)
+        return moved.geturl()
 
     def listening(self) -> bool:
         with socket.socket(socket.AF_UNIX) as probe:
@@ -355,6 +382,8 @@ class Tunnel:
             self.process.wait()
 
     def close(self) -> None:
+        if self.viewport is not None:
+            self.viewport.close()
         self.stop()
         self.http.close()
         shutil.rmtree(self.folder, ignore_errors=True)

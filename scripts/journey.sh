@@ -204,9 +204,10 @@ allowlist() {
     as_all create --name "$m" --disk-gib 1 --egress allowlist --allow pypi.org \
         --secret "$secret" --fail-fast >/dev/null && track "machine:$m" || return 1
     curl='curl -sS -m 10 -o /dev/null -w %{http_code}:%{size_download}'
-    want "$(in_guest "$m" "$curl -H \"Authorization: \$$secret\" https://pypi.org/simple/" | cut -d: -f1)" 200 ||
-        return 1
-    out=$(in_guest "$m" "env; echo \$$secret; $curl https://pypi.org/simple/") || return 1
+    # One project's page: the whole index is 49 MB, more than a slow link brings in 10 s.
+    page=https://pypi.org/simple/six/
+    want "$(in_guest "$m" "$curl -H \"Authorization: \$$secret\" $page" | cut -d: -f1)" 200 || return 1
+    out=$(in_guest "$m" "env; echo \$$secret; $curl $page") || return 1
     case "$out" in *"$value"*) echo "the secret's value is in the guest" && return 1 ;; esac
     # The host's own addresses are the point of this check: without them it proves little.
     hosts=$(ssh "$target" hostname -I) && [ -n "$hosts" ] ||

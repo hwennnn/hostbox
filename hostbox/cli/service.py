@@ -22,7 +22,7 @@ def up(_: None, args) -> int:
     try:
         started = serve(args.runtime, args.detach)
     except CannotStart as why:
-        print(f"hostbox: {why}", file=sys.stderr)
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
         return why.code
     if started:
         show(args, started, f"hostboxd running on {started['url']}")
@@ -56,14 +56,16 @@ def down(_: None, args) -> int:
     if (pid := holder(path)) is None:
         if answers(client):
             said = f"hostbox: a hostboxd answers at {client.url}, but it holds no lock"
-            print(f"{said} on {path}; nothing stopped", file=sys.stderr)
+            print(inert(f"{said} on {path}; nothing stopped"), file=sys.stderr)
             return 1
         show(args, {"stopped": False}, "hostboxd is not running.")
         return 0
     here = (run / "hostboxd.url").read_text()
     if client.url != here:
-        print(f"hostbox: down stops this host's hostboxd at {here}", file=sys.stderr)
-        print(f"hostbox: HOSTBOX_URL is {client.url}; nothing stopped", file=sys.stderr)
+        said = f"down stops this host's hostboxd at {here}"
+        print(inert(f"hostbox: {said}"), file=sys.stderr)
+        said = f"HOSTBOX_URL is {client.url}; nothing stopped"
+        print(inert(f"hostbox: {said}"), file=sys.stderr)
         return 2
     left = [] if args.keep else moving(client)
     if left:
@@ -74,7 +76,7 @@ def down(_: None, args) -> int:
     deadline = monotonic() + STOP_HOSTBOXD_SECONDS
     while holder(path) is not None:
         if monotonic() > deadline:
-            print(f"hostbox: hostboxd (pid {pid}) did not stop", file=sys.stderr)
+            print(inert(f"hostbox: hostboxd (pid {pid}) did not stop"), file=sys.stderr)
             return 1
         sleep(POLL_SECONDS)
     show(args, {"stopped": True}, "hostboxd stopped.")

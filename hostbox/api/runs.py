@@ -461,7 +461,8 @@ async def start_runs(request: Request) -> Response:
         return None, 202, view(tx, id)
 
     response = await routes.keyed(request, raw, answer)
-    state.batches.drive(json.loads(response.body)["id"])
+    id = json.loads(response.body)["id"]
+    request.state.noted = lambda: state.batches.drive(id)  # after its own entry
     return response
 
 

@@ -16,6 +16,7 @@ from time import monotonic, sleep
 import httpx
 import pytest
 from cli_rig import CLOSED, FIRST_RUN, Rig
+from test_open import followed
 
 from hostbox.cli.connect import default_name, paired
 from hostbox.cli.main import main
@@ -764,7 +765,7 @@ def test_the_macs_local_makes_tokens_in_its_virtual_machine(
     browser.chmod(0o755)
     opened = bare("open", BROWSER=str(browser))
     assert (opened.returncode, opened.stderr) == (0, "")
-    assert re.fullmatch(rf"{remote.url}/#[0-9A-Z-]+", seen.read_text())
+    assert re.fullmatch(rf"{remote.url}/#[0-9A-Z-]+", followed(seen.read_text()))
 
 
 def on_the_host(rig, *argv, **extra):
@@ -829,7 +830,7 @@ def test_on_the_host_an_owner_command_is_the_same_after_connect_local(
         codes.append((argv, done.returncode, done.stderr))
     assert [(a, c) for a, c, _ in codes] == [(a, 4 if a[0] == "port" else 0)
                                              for a in OWNER_ONLY], codes  # fmt: skip
-    assert "#" in seen.read_text() and "not signed in" not in codes[1][2]
+    assert "#" in followed(seen.read_text()) and "not signed in" not in codes[1][2]
 
 
 @pytest.mark.parametrize("channel", ["lima", "ssh"])

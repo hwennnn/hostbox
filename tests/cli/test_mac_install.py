@@ -340,3 +340,23 @@ def test_a_hostbox_the_suite_starts_finds_no_saved_host_and_no_real_limactl():
     for tool in ("limactl", "launchctl", "caffeinate"):
         done = subprocess.run([tool, "list"], capture_output=True, text=True)
         assert done.returncode == 127 and "a fake of its own" in done.stderr
+
+
+def test_a_mac_refusal_reaches_the_terminal_with_no_control_character(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    saved_in_lima(tmp_path)
+    lima = Lima(tmp_path)
+
+    def run(argv):
+        if argv[:2] == ("limactl", "delete"):
+            raise host.Failed("limactl failed: gone\x1b[2J\nhostbox is removed.")
+        return lima(argv)
+
+    purge = ["host", "uninstall", "--purge", "--confirm", "hostbox"]
+    assert mac.uninstall(None, build().parse_args(purge), run=run) == 1
+    said = capsys.readouterr().err
+    last = "hostbox: limactl failed: gone\ufffd[2J\ufffdhostbox is removed.\n"
+    assert said.endswith(last)
+    assert "\x1b" not in said

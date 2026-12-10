@@ -220,6 +220,43 @@ def test_desktop_start_starts_a_stopped_machine_and_status_does_not(agent):
     assert "desktop_start" in blind["next"]
 
 
+ON_SCREEN = {
+    "browser_snapshot": {},
+    "browser_click": {"ref": "e3"},
+    "browser_type": {"ref": "e1", "text": "me@example.test"},
+    "browser_press": {"key": "Tab"},
+    "browser_navigate": {"url": "https://example.test/"},
+    "browser_tab": {"tab": "t1", "action": "select"},
+}
+
+
+@pytest.mark.parametrize("tool", [*ON_SCREEN, "desktop_view"])
+def test_a_screen_tool_resumes_a_machine_with_its_screen(agent, tool):
+    agent.tool("create_machine", name="d", templateId="desktop")
+    agent.tool("desktop_start", machine="d")
+    agent.tool("suspend_machine", machine="d")
+    said = agent.tool(tool, machine="d", **ON_SCREEN.get(tool, {}))
+    assert said["woke"]["type"] == "resume" and "next" not in said, said
+    assert agent.tool("get_machine", machine="d")["state"] == "running"
+
+
+@pytest.mark.parametrize("tool", ON_SCREEN)
+def test_a_browser_tool_on_a_started_machine_says_to_start_the_screen(agent, tool):
+    agent.tool("create_machine", name="d", templateId="desktop", desiredState="stopped")
+    blind = agent.refusal(tool, machine="d", **ON_SCREEN[tool])
+    assert (blind["code"], blind["woke"]["type"]) == ("desktop_not_running", "start")
+    assert blind["next"] == f"Call desktop_start, then call {tool} again."
+    agent.tool("desktop_start", machine="d")
+    assert "woke" not in agent.tool(tool, machine="d", **ON_SCREEN[tool])
+
+
+def test_desktop_view_starts_a_stopped_machine_whose_link_needs_its_screen(agent):
+    agent.tool("create_machine", name="d", templateId="desktop", desiredState="stopped")
+    link = agent.tool("desktop_view", machine="d")
+    assert "/m/" in link["url"] and link["woke"]["type"] == "start"
+    assert link["next"] == "Call desktop_start: a start brings back no screen."
+
+
 def until(seen, seconds=10):
     ends = monotonic() + seconds
     while not seen():
@@ -283,7 +320,9 @@ def test_a_machine_being_deleted_is_not_woken(full, monkeypatch):
         removing.set()
 
 
-def test_a_machine_token_joins_a_wake_another_caller_began(full, monkeypatch):
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_machine_token_joins_a_wake_another_caller_began(full, monkeypatch, ended):
+    """ended: the wake is over by the joining caller's second read of the machine."""
     made = full.tool("create_machine", name="t", desiredState="stopped")
     boss = Client(full.url, "hbo_t")
     body = {"name": "one", "scope": "machine", "machineId": made["id"]}
@@ -294,6 +333,9 @@ def test_a_machine_token_joins_a_wake_another_caller_began(full, monkeypatch):
 
     def reading(self, machine):
         reads.append(machine)
+        if ended and len(reads) == 2:
+            full.hold.set()
+            until(lambda: read(boss, machine)["state"] == "running")
         return read(self, machine)
 
     reads = []

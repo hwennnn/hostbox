@@ -7,7 +7,7 @@ import pytest
 NODE = shutil.which("node")
 
 
-@pytest.mark.parametrize("name", ["rfb.test.mjs", "screen.test.mjs"])
+@pytest.mark.parametrize("name", ["rfb.test.mjs", "screen.test.mjs", "chat.test.mjs"])
 def test_the_decoder_and_the_viewer_hold_under_node(name):
     if NODE is None:
         pytest.skip("needs node, for its built-in test runner")

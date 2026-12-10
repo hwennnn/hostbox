@@ -8,9 +8,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from hostbox.host.changes import others
 from hostbox.host.checks import report
 from hostbox.host.plan import VmCheck
-from hostbox.host.probe import CONTAINERS, HOSTBOXD, _uid_of, probe
+from hostbox.host.probe import (
+    CONTAINERS,
+    HOSTBOXD,
+    _needrestart,
+    _uid_of,
+    command,
+    probe,
+)
 
 MEMINFO = "MemTotal: 16777216 kB\nMemAvailable: 15667200 kB\n"
 LINUX = {
@@ -140,6 +148,26 @@ def test_probe_reads_the_rows_of_the_hosts_table(tmp_path, closed_port):
     assert found.tailscale_running
     assert found.install_id == "0b9c"
     assert found.containers == ("web", "db")
+
+
+SHIPPED = "#$nrconf{restart} = 'i';\n$nrconf{override_rc} = {\n qr(^docker) => 0,\n};\n"
+
+
+@pytest.mark.skipif(not shutil.which("perl"), reason="needs perl, as needrestart does")
+@pytest.mark.parametrize(("added", "mode"), [
+    ("", ""), ("$nrconf{restart} = 'a';\n", "a"), ("# $nrconf{restart} = 'l';\n", ""),
+    ("$nrconf{restart} = 'l';\n", "l"), ("$nrconf{restart} = 'l'; # = 'a'\n", "l"),
+    ("$nrconf{override_rc}{qr(^hostboxd)} = 0;\n", ""),
+    ("$nrconf{restart} = 'l';\n$nrconf{'restart'} = 'a';\n", "a"),
+    ("$nrconf{restart} = 'l'; $nrconf{restart} = q(a);\n", "a"),
+    ("$nrconf{restart} = 'l';\n@nrconf{'restart'} = ('a');\n", "a"),
+    ("$nrconf{restart} = 'a';\nif (0) { $nrconf{restart} = 'l'; }\n", "a"),
+    ("$nrconf{restart} = 'l';\n}{ not perl\n", "?"),
+    ("$nrconf{restart} = $is_systemd ? 'a' : 'l';\n", "?")])
+def test_probe_asks_perl_the_mode_needrestart_reads(tmp_path, added, mode):
+    write(tmp_path, "needrestart.conf", SHIPPED + added)
+    assert _needrestart(tmp_path / "needrestart.conf", command) == mode
+    assert _needrestart(tmp_path / "none.conf", command) is None
 
 
 def test_other_workloads_leave_out_this_installs_own_containers(tmp_path, closed_port):
@@ -375,3 +403,44 @@ def test_the_probe_reads_whether_the_install_is_dedicated(
         (tmp_path / "etc/hostbox").mkdir(parents=True, exist_ok=True)
         (tmp_path / "etc/hostbox/config.toml").write_text(config)
     assert facts(tmp_path, closed_port).dedicated is dedicated
+
+
+DEBIAN_12_TCP = TCP + (
+    "   0: 00000000:0016 00000000:0000 0A 0:0 00:0 0 0 0 301\n"
+    "   1: 3500007F:0035 00000000:0000 0A 0:0 00:0 0 990 0 302\n"
+    "   2: 00000000:14EB 00000000:0000 0A 0:0 00:0 0 990 0 303\n"
+)
+DEBIAN_12_TCP6 = TCP + (
+    "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000"
+    " 0A 0:0 00:0 0 0 0 304\n"
+    "   1: 00000000000000000000000000000000:14EB 00000000000000000000000000000000:0000"
+    " 0A 0:0 00:0 0 990 0 305\n"
+)
+
+RESOLVED = "/usr/lib/systemd/systemd-resolved"
+
+
+@pytest.mark.parametrize(
+    ("holders", "listening"),
+    [
+        ({303: RESOLVED, 305: "/lib/systemd/systemd-resolved"}, ()),
+        ({303: "/usr/sbin/llmnrd", 305: "/usr/sbin/llmnrd"}, (5355,)),
+        ({303: "/usr/bin/python3", 305: "/usr/bin/python3"}, (5355,)),  # named so
+        ({303: RESOLVED}, (5355,)),
+    ],
+)
+def test_resolveds_llmnr_listener_is_not_other_work(
+    tmp_path, closed_port, holders, listening
+):
+    write(tmp_path, "proc/net/tcp", DEBIAN_12_TCP)
+    write(tmp_path, "proc/net/tcp6", DEBIAN_12_TCP6)
+    for pid, (inode, exe) in enumerate(holders.items(), start=400):
+        write(tmp_path, f"proc/{pid}/comm", "systemd-resolve\n")  # any may say this
+        (tmp_path / f"proc/{pid}").mkdir(exist_ok=True)
+        (tmp_path / f"proc/{pid}/exe").symlink_to(exe)
+        (tmp_path / f"proc/{pid}/fd").mkdir()
+        (tmp_path / f"proc/{pid}/fd/12").symlink_to(f"socket:[{inode}]")
+    found = facts(tmp_path, closed_port, run=shell({"id -u": "0\n"}))
+    assert found.listening == listening
+    said = [f"services listening on ports {port}" for port in listening]
+    assert others(found) == said

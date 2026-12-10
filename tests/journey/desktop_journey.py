@@ -44,6 +44,7 @@ STEPS = ("create", "screen", "page", "screenshot", "click", "form", "files", "lo
 
 
 Skip = type("Skip", (Exception,), {})
+Aside = type("Aside", (Skip,), {})  # skips its own step and no other
 
 
 class Refused(Exception):
@@ -248,7 +249,8 @@ def run(machine: str, clients: dict, record=lambda _: None, kind=Journey) -> boo
                 line = f"ok      {time.monotonic() - start:6.2f}s  {name}"
                 line += f": {note}" if note else ""
         except Skip as skipped:
-            line = f"SKIPPED         {name}: {(why := str(skipped))}"
+            line = f"SKIPPED         {name}: {skipped}"
+            why = why or (None if isinstance(skipped, Aside) else str(skipped))
         except Exception as error:
             why, took = why or f"{name} failed", time.monotonic() - start
             line = f"FAILED  {took:6.2f}s  {name}: {type(error).__name__} {error}"[:600]

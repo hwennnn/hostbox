@@ -448,3 +448,17 @@ def test_a_docker_slot_reserves_what_an_idle_machine_was_measured_to_cost():
     held = report(replace(READY, mem_choice=8 * (512 + 7) - 1)).pool
     assert held.max_instances == 7
     assert report(replace(READY, mem_choice=8 * (512 + 7))).pool.max_instances == 8
+
+
+@pytest.mark.parametrize(("mode", "verdict"), [
+    ("", Verdict.NOTE), ("a", Verdict.NOTE), ("i", Verdict.NOTE), ("?", Verdict.NOTE),
+    ("l", Verdict.OK)])
+def test_needrestart_that_can_restart_hostboxd_is_said(mode, verdict):
+    facts = replace(READY, needrestart=mode)
+    found = row(facts, "Service restarts")
+    assert found.verdict is verdict and report(facts).ready
+    assert ("conf.d/hostbox.conf" in found.said) is (verdict is Verdict.NOTE)
+
+
+def test_a_host_without_needrestart_has_nothing_to_say_of_it():
+    assert row(READY, "Service restarts").said == "no needrestart"

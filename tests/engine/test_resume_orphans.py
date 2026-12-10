@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from rig import Rig, bounded
 
 from hostbox.domain import types as t
@@ -11,6 +12,8 @@ from hostbox.domain.types import OperationType as T
 from hostbox.engine.orphans import kill_orphans
 from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.docker import DockerRuntime
+
+pytestmark = pytest.mark.usefixtures("users_written")
 
 ROW = t.Exec(
     id="ex_1", machine_id="m_1", command="sleep 9", exit_code=None,

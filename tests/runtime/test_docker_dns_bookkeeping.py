@@ -8,6 +8,8 @@ import pytest
 from hostbox.runtime.base import RuntimeUnavailable
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, DockerRuntime
 
+pytestmark = pytest.mark.usefixtures("users_written")
+
 T = {n: f"2026-01-01T00:00:0{n}Z" for n in range(4)}
 
 

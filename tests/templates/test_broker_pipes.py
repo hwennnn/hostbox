@@ -31,6 +31,8 @@ while chunk := os.read(3, 65536):
     while b"\0" in buffer:
         line, buffer = buffer.split(b"\0", 1)
         asked = json.loads(line)
+        if os.path.exists(log.name + "x"):  # the test kills the browser
+            os._exit(9)
         method, params = asked["method"], asked["params"]
         print(method, json.dumps(params), file=log, flush=True)
         while held(method):
@@ -78,10 +80,9 @@ def test_the_broker_holds_the_pipes_and_answers_snapshot_and_click(capsys):
         os.chmod(chromium, 0o755)
         code = (f"import sys; sys.path[0] = {str(PATH.parent)!r}; import browser; "
                 f"browser.SOCKET = {sock!r}; browser.serve([{chromium!r}, {log!r}])")
-        serve = subprocess.Popen([sys.executable, "-c", code])
+        serve = subprocess.Popen([sys.executable, "-B", "-c", code])  # no __pycache__
         try:
-            for _ in range(100):
-                time.sleep(0 if os.path.exists(sock) else 0.05)
+            started(sock, serve)
             assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
             assert broker.ask(["snapshot"], sock) == 0
             said = json.loads(capsys.readouterr().out)
@@ -112,6 +113,16 @@ def test_the_broker_holds_the_pipes_and_answers_snapshot_and_click(capsys):
         ("mouseMoved", 20, 15), ("mousePressed", 20, 15), ("mouseReleased", 20, 15)]
 
 
+def started(sock: str, serve: subprocess.Popen) -> None:
+    """Until the broker listens, which its socket being there says. The bound only
+    ends a broker that hangs: one slow to start on a busy computer is waited for."""
+    ends = time.monotonic() + 60
+    while not os.path.exists(sock):
+        assert serve.poll() is None, f"the broker ended with {serve.returncode}"
+        assert time.monotonic() < ends, "the broker never listened"
+        time.sleep(0.01)
+
+
 @contextmanager
 def served(setup: str = "pass"):
     """The broker on a stand-in Chromium: its socket, and the methods it was sent."""
@@ -122,10 +133,9 @@ def served(setup: str = "pass"):
         code = (f"import sys; sys.path[0] = {str(PATH.parent)!r}; import browser; "
                 f"browser.SOCKET = {sock!r}; {setup}; "
                 f"browser.serve([{chromium!r}, {log!r}])")
-        serve, called = subprocess.Popen([sys.executable, "-c", code]), []
+        serve, called = subprocess.Popen([sys.executable, "-B", "-c", code]), []
         try:
-            for _ in range(100):
-                time.sleep(0 if os.path.exists(sock) else 0.05)
+            started(sock, serve)
             yield sock, log, called
         finally:
             serve.terminate(), serve.wait(5)
@@ -220,10 +230,12 @@ def test_the_broker_keeps_a_current_tab_that_select_and_close_change(capsys):
         assert asked("tab", "close", "t1") == (0, {"tabs": [
             tab("t3", "about:blank", "")]})  # the last tab leaves a blank one open
         Path(f"{log}h").write_text("Target.getTargets")
+        before = len(Path(log).read_text().splitlines())
         with socket.socket(socket.AF_UNIX) as asker:  # killed mid-close
             asker.connect(sock)
             asker.sendall(b'{"do": "tab", "action": "close", "tab": "t3"}\n')
-            while "getTargets" not in Path(log).read_text().splitlines()[-1]:
+            while "getTargets" not in "".join(
+                    Path(log).read_text().splitlines()[before:]):  # this close's
                 time.sleep(0.01)
         Path(f"{log}h").unlink()
         assert asked("idle") == (0, "")
@@ -231,9 +243,40 @@ def test_the_broker_keeps_a_current_tab_that_select_and_close_change(capsys):
     changed = [(m, p.get("targetId", p.get("url"))) for m, p in called
                if m in ("Target.activateTarget", "Target.closeTarget",
                         "Target.createTarget")]  # fmt: skip
-    assert changed == [
+    assert changed == [  # the first: the tab the broker chose, shown
+        ("Target.activateTarget", "T"),
         ("Target.activateTarget", "V"), ("Target.closeTarget", "V"),
         ("Target.activateTarget", "T"), ("Target.createTarget", "about:blank"),
         ("Target.closeTarget", "T"), ("Target.activateTarget", "N1")]
     attached = [p["targetId"] for m, p in called if m == "Target.attachToTarget"]
     assert attached == ["T", "V", "V", "V", "T", "N1"]
+
+
+def test_a_browser_that_ended_is_said_so_and_how_many_kills_came_before(capsys):
+    """Chromium killed mid-request, or before it: the request answers ENDED, with the
+    kills since the last good answer, and so does every request after."""
+    counts = "browser.kills = lambda c=iter([1, 1, 3]): next(c, 3)"
+    with served(counts) as (sock, log, _):
+        assert broker.ask(["snapshot"], sock) == 0
+        capsys.readouterr()
+        Path(f"{log}x").touch()
+        assert broker.ask(["snapshot"], sock) == broker.ENDED
+        assert capsys.readouterr().out == "2"
+        for _ in range(50):
+            if broker.ask(["snapshot"], sock) == broker.ENDED and not capsys.readouterr(
+                    ).out:  # fmt: skip
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("a request after the browser ended was not ENDED")
+        assert broker.ask(["idle"], sock) == 0  # no request of its is in flight
+        assert broker.ask(["snapshot"], f"{sock}.none") == broker.ENDED
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:  # it ends mid-request
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"{folder}/b.sock"), server.listen(1)
+            asker = subprocess.Popen([sys.executable, "-B", "-c", (
+                f"import sys; sys.path[0] = {str(PATH.parent)!r}; import browser; "
+                f"sys.exit(browser.ask(['snapshot'], {folder + '/b.sock'!r}))")])
+            server.settimeout(60)  # the asker's start, however busy the computer
+            server.accept()[0].close()
+            assert asker.wait(60) == broker.ENDED

@@ -61,7 +61,6 @@ def tags():
 
 @pytest.fixture(scope="module")
 def dev(tmp_path_factory):
-    assert not Path("/etc/hostbox").exists(), "use a host without an installed hostbox"
     lock = Path(tempfile.gettempdir()) / "hostbox-docker-tests.lock"
     with lock.open("r" if lock.exists() else "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)

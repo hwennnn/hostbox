@@ -429,6 +429,17 @@ async def test_root_filesystem_is_read_only(runtime):
 
 
 @contract
+async def test_a_guest_has_the_dev_links_a_shell_uses(runtime):
+    if isinstance(runtime, FakeRuntime):
+        pytest.skip("the fake runs no shell of its own")
+    await launch(runtime)
+    line = ("read -r a b < <(echo 1 2); echo $a$b; echo x >/dev/stderr; "
+            "echo y | cat /dev/stdin")
+    status, out, err = await sh(runtime, f"bash -c {line!r}")
+    assert (status.exit_code, out, err) == (0, b"12\ny\n", b"x\n")
+
+
+@contract
 async def test_memory_is_a_hard_limit(runtime):
     await launch(runtime)
     await launch(runtime, "i-b", "m-b")

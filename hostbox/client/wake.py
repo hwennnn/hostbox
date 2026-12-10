@@ -4,6 +4,7 @@ from time import monotonic, sleep
 from hostbox.client.client import Client, HostboxError
 
 WAKES = {"stopped": "start", "suspended": "resume"}
+UNDER_WAY = {"starting": "start", "resuming": "resume"}
 FRESH = (
     "{} could not resume its saved memory, so it started fresh from its disk: "
     "what ran in it when it was suspended is gone"
@@ -23,7 +24,8 @@ def _wake(client: Client, row: dict) -> dict | None:
     under way, which another call may have asked for. None when nothing wakes it,
     as for a machine being deleted. A machine running by now is the row itself. An
     operation the caller may not read, such as another token's for a `machine`
-    token, is joined by watching the machine instead: only its type comes back."""
+    token, is joined by watching the machine instead: only its type comes back, even
+    when the wake ended before the watch began."""
     if row["state"] == "running":
         return row
     action, ongoing = WAKES.get(row["state"]), row.get("operationId")
@@ -41,11 +43,11 @@ def _wake(client: Client, row: dict) -> dict | None:
     except HostboxError as error:
         if error.code != "not_found":
             raise
-        waking = {"starting": "start", "resuming": "resume"}
         now = client.machine(row["id"])
         if now["state"] == "running":  # the wake ended between the two reads
-            return now
-        kind = waking.get(now["state"])
+            kind = (WAKES | UNDER_WAY).get(row["state"])
+            return {"watch": kind} if kind else now
+        kind = UNDER_WAY.get(now["state"])
         return {"watch": kind} if kind else None
     return operation if operation["type"] in WAKES.values() else None
 

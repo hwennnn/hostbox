@@ -11,6 +11,7 @@ from test_build_leftovers import Killed, killing
 from test_template_build import GOOD, FakeDocker
 
 from hostbox.cli import release, template
+from hostbox.egress import docker as egress
 
 HELD = {
     "hostbox-template-base:latest": "sha256:" + "1" * 64,
@@ -50,6 +51,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(template, "export", lambda *a: exported.append(a))
     checked = docker.checked = []  # a real archive's ids: tests/host/test_image_store
     monkeypatch.setattr(release, "held_ids", lambda *a, **k: checked.append((a, k)))
+    monkeypatch.setattr(release, "saved_ids", lambda *a: checked.append((a, {})))
     (folder := tmp_path / "templates").mkdir()
     return docker, folder, exported
 
@@ -65,14 +67,21 @@ def test_the_release_moves_no_tag_and_leaves_nothing(engine, tmp_path):
     assert not [c for c in docker.calls if c[0] == "tag"]
     built = [c[c.index("-t") + 1].split(":") for c in docker.calls if c[0] == "build"]
     [(_, _, _, helper, ref, run)] = exported
-    assert built == [["hostbox-candidate-base", run], ["hostbox-export-tools", run]]
+    [*rest, proxy] = built
+    assert rest == [["hostbox-candidate-base", run], ["hostbox-export-tools", run]]
+    assert proxy[0] == "hostbox-candidate-egress" and proxy[1] != run
     assert helper.startswith("sha256:") and ref == f"hostbox-candidate-base:{run}"
     with tarfile.open(folder / "base.tar") as t:
         members = t.getmembers()
         read = {m.name: json.load(t.extractfile(m)) for m in members if m.name in NAMED}
     image = read["repositories"]["hostbox-template-base"]["latest"]
     assert version == image[:12]
-    assert docker.checked[0] == ((folder / "base.tar", version), {"whole": True})
+    [base, (whole, _)] = docker.checked  # the proxy as an install fills it in
+    assert base == ((folder / "base.tar", version), {"whole": True})
+    assert whole[0].name == "whole.tar"
+    with tarfile.open(folder / "egress.tar") as t:
+        [said] = json.load(t.extractfile("manifest.json"))
+    assert said["RepoTags"] == [egress.tag()]  # the tag hostboxd runs the proxy by
     assert read["manifest.json"][0]["RepoTags"] == ["hostbox-template-base:latest"]
     assert read["index.json"]["manifests"][0]["annotations"] == {
         "io.containerd.image.name": "docker.io/library/hostbox-template-base:latest",
@@ -80,9 +89,10 @@ def test_the_release_moves_no_tag_and_leaves_nothing(engine, tmp_path):
     }
     assert [m.name for m in members] == sorted(m.name for m in members)
     assert {(m.mtime, m.uid, m.uname) for m in members} == {(0, 0, "")}
-    first = (folder / "base.tar").read_bytes()
+    first = [(folder / f"{x}.tar").read_bytes() for x in ("base", "egress")]
     release.released(folder)
-    assert (folder / "base.tar").read_bytes() == first  # one image, one tar
+    again = [(folder / f"{x}.tar").read_bytes() for x in ("base", "egress")]
+    assert again == first  # one image, one tar
 
 
 def test_a_failed_save_removes_what_the_build_made(engine, tmp_path, monkeypatch):
@@ -98,7 +108,7 @@ def test_a_failed_save_removes_what_the_build_made(engine, tmp_path, monkeypatch
     assert left(docker, tmp_path) == (HELD, {}, []) and not list(folder.iterdir())
 
 
-@pytest.mark.parametrize("at", range(12))  # each Docker call, in order
+@pytest.mark.parametrize("at", range(36))  # each Docker call, in order
 def test_a_killed_release_is_cleaned_by_the_next(engine, tmp_path, monkeypatch, at):
     docker, folder, _ = engine
     monkeypatch.setattr(template, "docker", killing(docker, at, tmp_path / "data"))

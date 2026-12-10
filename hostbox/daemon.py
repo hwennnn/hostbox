@@ -345,7 +345,7 @@ def started_runtime(
         install_id, cgroup_parent=parent, pool=pool, grant=grant, allowed=allowed,
         authority=dirs().data / "egress-authority.json",
         holding=(lambda template_id: True) if installed else None, uids=uids,
-        made=lambda: builds.tagging(dirs().data, wait=False),
+        made=lambda: builds.tagging(dirs().data, False, RuntimeUnavailable),
         proxy_built=lambda *seen: builds.proxy_image(dirs().data, *seen),
         before=frozenset(found.get("images", ())), named=named,
         execs=dirs().run / "execs",
@@ -369,7 +369,7 @@ def host_from(config: dict, **facts) -> Host:
     names = config.get("server", {}).get("allowed_hosts", ())
     budget = t.Budget(
         max_instances=pool.get("max_instances", 4),
-        mem_budget_mib=pool.get("mem_budget_mib", 2048),
+        mem_budget_mib=pool.get("mem_budget_mib", 2304),
         vcpu_budget=pool.get("vcpu_budget", 4),
     )
     return Host(

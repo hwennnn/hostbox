@@ -82,14 +82,22 @@ def test_a_machine_is_wired_to_the_proxy_namespace_with_no_bridge():
     assert ["ip", "-n", "hostbox-200003", "tuntap", "add", "tap0", "mode", "tap",
             "user", "200003", "group", "200003"] in steps  # fmt: skip
     assert ["ip", "-n", "hostbox-200003", "link", "add", "veth0", "type", "veth",
-            "peer", "name", "hb200003", "netns", "hostbox-egress-ours",
-            ] in steps  # fmt: skip
+            "peer", "name", "hb200003", "address", "02:68:62:00:00:01",
+            "netns", "hostbox-egress-ours"] in steps  # fmt: skip
     assert ["ip", "-n", "hostbox-egress-ours", "addr", "add", "10.201.0.10/29",
             "dev", "hb200003"] in steps  # fmt: skip
     redirects = [step for step in steps if "mirred" in step]
     assert [(step[step.index("dev") + 1], step[-1]) for step in redirects] == [
         ("tap0", "veth0"), ("veth0", "tap0"),
     ]  # fmt: skip
+
+
+def test_the_proxy_end_has_the_same_address_at_each_launch_of_one_network():
+    """A resumed guest still holds the proxy's link address it learned before the
+    suspend, and sends to it until its neighbour entry fails."""
+    assert net.proxy_mac(1) == "02:68:62:00:00:01"
+    assert net.proxy_mac(4095) == "02:68:62:00:0f:ff"
+    assert len({net.proxy_mac(index) for index in net.GUESTS}) == len(net.GUESTS)
 
 
 def test_the_proxy_namespace_routes_out_through_the_host():
@@ -486,7 +494,8 @@ def test_a_start_a_restore_and_a_suspend_write_records_off_the_event_loop(
     restore = replace(SPEC, instance_id="i-b", machine_id="m-b", restore=True)
     asyncio.run(runtime.ensure_instance(restore))
     phases = [phase for phase, _ in written]
-    assert phases == ["booting", "ready", "suspended", "loading", "paused", "ready"]
+    restored = ["loading", "paused", "owned", "ready"]
+    assert phases == ["booting", "ready", "suspended", *restored]
     assert threading.get_ident() not in {thread for _, thread in written}
 
 

@@ -12,15 +12,17 @@ import time
 import zipfile
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from os.path import lexists
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from hostbox import durable
+from hostbox.egress import docker as egress
 from hostbox.host import builds
 from hostbox.host.box import Box, Failed, environment, read
 from hostbox.host.own import (
+    DATA,
     DATABASE,
     DONE_MARK,
     FOUND,
@@ -55,12 +57,13 @@ class Release:
     version: str
     templates: dict[str, dict[str, str]]
     vm: dict[str, dict[str, str]]
+    egress: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def at(cls, folder: Path) -> "Release":
         manifest = json.loads((folder / "manifest.json").read_text())
         found = manifest["version"], manifest["templates"], manifest.get("vm", {})
-        return cls(folder, *found)
+        return cls(folder, *found, manifest.get("egress", {}))
 
     def ids(self, template_id: str, whole: bool = False) -> tuple[str, str | None]:
         entry = self.templates[template_id]
@@ -90,12 +93,13 @@ def held_ids(path: Path, version: str, whole: bool = False) -> tuple[str, str | 
     return found
 
 
-def saved_ids(path: Path) -> tuple[str, str | None]:
+def saved_ids(path: Path, tagged: str = "") -> tuple[str, str | None]:
     """The ids of the one image a `docker save` archive holds: its config's digest,
     from `manifest.json`, by which the classic image store names it, and the digest
     `index.json` gives, by which the containerd store does, or None where an engine
     older than 25 wrote no `index.json`. Each must hash to what the archive holds under
-    it, and name one image with the same config and layers, each layer at its size."""
+    it, and name one image with the same config and layers, each layer at its size;
+    with `tagged`, each file a load reads tags by names that image `tagged` alone."""
     try:
         with tarfile.open(path) as archive:
             sizes = {}
@@ -128,6 +132,13 @@ def saved_ids(path: Path) -> tuple[str, str | None]:
             entries = json.loads(member("manifest.json"))
             if len(entries) != 1:
                 raise ValueError(f"manifest.json lists {len(entries)} images, not one")
+            repo, tag = tagged.rpartition(":")[::2]
+            if tagged and entries[0].get("RepoTags") != [tagged]:
+                raise ValueError(f"manifest.json names {entries[0].get('RepoTags')}")
+            if tagged and "repositories" in sizes:
+                said = json.loads(member("repositories"))
+                if list(said) != [repo] or list(said[repo]) != [tag]:
+                    raise ValueError(f"repositories names {said}")
             config = PurePosixPath(entries[0]["Config"]).name.removesuffix(".json")
             blob(entries[0]["Config"], config)
             if "index.json" not in sizes:
@@ -136,6 +147,11 @@ def saved_ids(path: Path) -> tuple[str, str | None]:
                 raise ValueError("its oci-layout is not version 1.0.0")
             [top] = json.loads(member("index.json"))["manifests"]
             manifest = top["digest"].removeprefix("sha256:")
+            said = top.get("annotations", {})
+            for k, v in {"io.containerd.image.name": f"docker.io/library/{tagged}",
+                         "org.opencontainers.image.ref.name": tag}.items():  # fmt: skip
+                if tagged and said.get(k, v) != v:
+                    raise ValueError(f"index.json names {said[k]}")
             if len(found := images(manifest)) != 1:
                 raise ValueError(f"index.json names {len(found)} images, not one")
             if found[0]["config"]["digest"] != f"sha256:{config}":
@@ -430,6 +446,92 @@ def add_template(
     write(box, marker, f"{entry['sha256']}\n")
 
 
+def proxy_tag(release: Release) -> str:
+    """The tag `hostboxd` runs the proxy by, from its files in the release's wheel."""
+    wheels = [*release.folder.glob("wheels/hostbox-*.whl")]
+    no = f"release {release.version} carries no proxy: use one scripts/release.sh built"
+    with TemporaryDirectory(prefix="hostbox-egress-") as work:
+        try:
+            with zipfile.ZipFile(wheels[0] if len(wheels) == 1 else "") as zipped:
+                for name in zipped.namelist():
+                    path = PurePosixPath(name)
+                    if path.parent.as_posix() == "hostbox/egress":
+                        (Path(work) / path.name).write_bytes(zipped.read(name))
+            return egress.tag(Path(work))
+        except (OSError, zipfile.BadZipFile) as why:
+            raise Refused(f"{no} ({why})") from why
+
+
+def check_proxy(release: Release, work: Path | None = None) -> str:
+    """The proxy's tag, once the release's entry names it, both archives match the
+    manifest, and the one a load reads, `egress.tar` with the layers it leaves to base
+    filled in, holds one image under that tag alone; that archive is left in `work`."""
+    entry, use = release.egress, "use one scripts/release.sh built"
+    if not entry or "base" not in release.templates:
+        raise Refused(f"release {release.version} carries no proxy image: {use}")
+    source, tag = release.folder / entry["file"], proxy_tag(release)
+    if entry["tag"] != tag:
+        runs = f"not {tag}, which this release runs"
+        raise Refused(f"{source} holds the proxy image {entry['tag']}, {runs}")
+    base = release.folder / release.templates["base"]["file"]
+    for path, sum in ((source, entry["sha256"]),
+                      (base, release.templates["base"]["sha256"])):  # fmt: skip
+        if sha256(path) != sum:
+            raise Refused(f"{path} does not match the release manifest")
+    with TemporaryDirectory(prefix="hostbox-egress-") as scratch:
+        with (whole := Path(work or scratch) / "egress.tar").open("wb") as output:
+            try:
+                filled(source, base, output)
+            except (OSError, tarfile.TarError, LookupError, ValueError) as why:
+                said = f"{source} is not whole with {base.name} ({why}): {use}"
+                raise Refused(said) from why
+        saved_ids(whole, tag)
+    return tag
+
+
+def add_proxy(box: Box, release: Release) -> None:
+    """The egress proxy's image the release carries, unless the engine holds its tag,
+    recorded for the purge as `hostboxd` records one it builds: a load that gave the
+    tag no image leaves no claim on one the owner puts there later."""
+    if box.asks("docker", "image", "inspect", proxy_tag(release)):
+        return  # the install or upgrade checked the release before it changed a thing
+    with TemporaryDirectory(prefix="hostbox-egress-") as work:
+        tag = check_proxy(release, Path(work))
+        listed = box.run(("docker", "image", "ls", "-a", "-q", "--no-trunc")).split()
+        builds.proxy_image(box.at(DATA), tag, listed)
+        try:
+            box.run(("docker", "load", "-i", f"{work}/egress.tar"))
+        finally:  # only an engine that says the tag has no image clears the claim
+            try:
+                loaded = [box.run(("docker", *builds.INSPECT, tag)).strip()]
+            except Failed as why:
+                loaded = [] if "No such image" in str(why) else None
+            if loaded is not None:  # else hostboxd records it once the engine answers
+                builds.proxy_image(box.at(DATA), tag, None, loaded)
+
+
+def layers(archive: tarfile.TarFile) -> list[str]:
+    return json.load(archive.extractfile("manifest.json"))[0].get("Layers", [])
+
+
+def shared(saved: Path, base: Path) -> frozenset[str]:
+    """The proxy's layers base's archive holds too, by digest, so the same bytes."""
+    with tarfile.open(saved) as proxy, tarfile.open(base) as other:
+        return frozenset(layers(proxy)) & frozenset(other.getnames())
+
+
+def filled(source: Path, base: Path, output) -> None:
+    """The proxy's archive whole: with each layer it names and leaves out, which the
+    release left for base's archive to carry, from there."""
+    with tarfile.open(source) as proxy, tarfile.open(fileobj=output, mode="w") as made:
+        for member in proxy.getmembers():
+            made.addfile(member, proxy.extractfile(member) if member.isfile() else None)
+        if missing := [x for x in layers(proxy) if x not in proxy.getnames()]:
+            with tarfile.open(base) as other:
+                for member in map(other.getmember, missing):
+                    made.addfile(member, other.extractfile(member))
+
+
 def load_as(source: Path, name: str) -> None:
     """The archive loaded as `name` alone, from a copy streamed to the engine, so the
     tag it names, `latest`, never moves, however the load ends."""
@@ -445,11 +547,14 @@ def load_as(source: Path, name: str) -> None:
             raise Failed(f"docker load failed: {said.read().decode().strip()}")
 
 
-def retag(saved: Path, output, name: str) -> None:
+def retag(saved: Path, output, name: str, leave: frozenset = frozenset()) -> None:
     """The saved image named `name` in each file of the archive that names it, with
-    its members sorted and timeless, so one image is one tar, byte for byte."""
+    its members sorted and timeless, so one image is one tar, byte for byte, but those
+    named in `leave`."""
     with tarfile.open(saved) as source, tarfile.open(fileobj=output, mode="w|") as made:
         for member in sorted(source.getmembers(), key=lambda m: m.name):
+            if member.name in leave:
+                continue
             data = source.extractfile(member) if member.isfile() else None
             if data and member.name in ("manifest.json", "repositories", "index.json"):
                 found = renamed(member.name, json.load(data), name)

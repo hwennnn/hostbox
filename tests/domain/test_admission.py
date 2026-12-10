@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from hostbox.domain.admission import RANK, Waiting, admit
+from hostbox.domain.admission import RANK, Waiting, admit, short
 from hostbox.domain.types import (
     Budget,
     InstanceId,
@@ -124,6 +124,25 @@ def test_a_thousand_waiting_on_four_slots_grants_the_four_oldest():
 
 def test_a_full_pool_grants_nothing():
     assert admit([entry(0)], [slot(i) for i in range(4)], POOL) == []
+
+
+def test_short_names_each_limit_that_binds_with_the_need_and_what_is_free():
+    slots = [slot(0, vcpus=2, mem_mib=1536), slot(1, vcpus=1, mem_mib=512)]
+    big = entry(9, vcpus=2, mem_mib=1024)
+    assert short(big, [], slots, POOL, 0) == (
+        "it reserves 1024 MiB of memory, and 0 of 2048 MiB are free; it asks for "
+        "vcpus 2, and 1 of 4 vCPUs are free"
+    )
+    full = [slot(i, vcpus=0) for i in range(4)]
+    assert short(entry(9), [], full, POOL, 0) == (
+        "4 of 4 slots are held; it reserves 512 MiB of memory, and 0 of 2048 MiB are "
+        "free"
+    )
+    over = [slot(0, mem_mib=2560)]
+    assert "and 0 of 2048 MiB are free; machines" in short(
+        entry(9), [entry(1)], over, POOL, 0
+    )
+    assert short(entry(9), [], [], POOL, 0) is None
 
 
 def test_interactive_goes_before_an_older_batch():

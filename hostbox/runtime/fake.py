@@ -770,8 +770,8 @@ class FakeRuntime:
                 tmp.pop(SCREEN, None), tmp.pop(PAGE, None)
                 [viewer.close() for viewer in memory.viewers]
                 return _finished(0)
-            case [width, height], False:
-                tmp[SCREEN] = f"{width} {height}\n".encode()
+            case [width, height], running:  # a running screen's browser runs
+                tmp[SCREEN] = tmp[SCREEN] if running else f"{width} {height}\n".encode()
                 return _finished(0)
         return _finished(3 if SCREEN in tmp else 1, stderr=b"hostbox-desktop: no\n")
 

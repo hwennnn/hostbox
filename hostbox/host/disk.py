@@ -11,6 +11,7 @@ from hostbox.host.own import (
     mounted,
     mounts,
     pool_mounted,
+    printed,
     remove,
     write,
 )
@@ -148,7 +149,8 @@ def unmount_pool(box: Box, then: str) -> None:
     box.asks("umount", "-d", str(box.at(DATA)))
     box.asks("systemctl", "reset-failed", POOL_SERVICE)
     if pool_mounted(box):
-        beneath = ", ".join(sorted(f"{DATA}/{at}" for at in mounts(box) - {""}))
+        under = sorted(printed(f"{DATA}/{at}") for at in mounts(box) - {""})
+        beneath = ", ".join(under)
         held = f"a mount beneath it holds it, {beneath}" if beneath else (
             f"something holds it open, which sudo fuser -vm {DATA} names"
         )

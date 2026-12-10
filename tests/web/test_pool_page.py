@@ -7,7 +7,7 @@ from socket import gethostname
 import pytest
 from test_lifecycle_contract import code, serving
 
-from hostbox.api.auth import make_session, session_live
+from hostbox.api.auth import jar, make_session, session_live
 from hostbox.api.pair import WRONG_CODES_ALLOWED
 from hostbox.domain.idle import Signals, decide
 from hostbox.domain.types import IdleAction, Lease
@@ -47,17 +47,19 @@ def session(owner, headers=OWN, **body):
     return owner.post("/v1/session", json=body, headers=headers)
 
 
-def test_a_code_signs_in_with_a_strict_cookie_and_the_page_holds_no_token(owner):
+def test_a_code_signs_in_with_a_strict_cookie_and_the_page_holds_no_token(owner, store):
+    named = jar(store.meta.install_id)[0]
     agent = owner.post("/v1/admin/tokens", json={"name": "laptop"}).json()["token"]
     given = owner.post("/v1/admin/pair").json()["code"]
     signed = browser(owner, code=given)
     assert signed.status_code == 204, signed.text
     cookie = signed.headers["set-cookie"].lower()
-    assert cookie.startswith("hostbox_session=")
+    assert re.fullmatch(r"hostbox_session_[0-9a-f]{8}", named)
+    assert cookie.startswith(f"{named}=")
     assert "httponly" in cookie and "samesite=strict" in cookie
     page = owner.get("/").text
     assert 'id="pool"' in page
-    for secret in ("hbo_t", agent, owner.cookies["hostbox_session"], given):
+    for secret in ("hbo_t", agent, owner.cookies[named], given):
         assert secret not in page
     assert code(session(owner, code=given)) == (401, "invalid_ticket")
 
@@ -99,14 +101,14 @@ def test_a_big_session_body_is_refused_and_spends_no_try(owner):
     assert session(owner, code=given).status_code == 204
 
 
-def test_a_session_ends_with_its_owner_token_or_its_age(owner):
+def test_a_session_ends_with_its_owner_token_or_its_age(owner, store):
     now = datetime.now(UTC)
     made = make_session("hbo_a", now)
     assert session_live(made, "hbo_a", now)
     assert not session_live(made, "hbo_b", now)
     assert not session_live(made, "hbo_a", now + timedelta(days=31))
     browser(owner)
-    owner.cookies.set("hostbox_session", "1.2.3")
+    owner.cookies.set(jar(store.meta.install_id)[0], "1.2.3")
     assert code(owner.get("/v1/pool")) == (401, "invalid_key")
     assert "hostbox pair" in owner.get("/").text
 

@@ -9,15 +9,37 @@ from tempfile import TemporaryDirectory
 
 from hostbox.cli import template
 from hostbox.dirs import dirs
+from hostbox.egress import docker as egress
 from hostbox.host import builds
 from hostbox.host.plan import Refused
-from hostbox.host.release import held_ids, retag
+from hostbox.host.release import filled, held_ids, retag, saved_ids, shared
 
 LOADS_AS = "hostbox-template-base:latest"  # what an install's load gives, as ever
 
 
+def proxy(folder: Path, base: Path) -> None:
+    """`egress.tar` in folder: the proxy's image, under the tag hostboxd runs it by,
+    but the layers it shares with the archive `base`, which carries them."""
+    with builds.recorded(dirs().data, "egress", template.gone) as run:
+        one, here = f"hostbox-candidate-egress:{run}", egress.HERE
+        try:
+            label = "hostbox.egress=image"
+            template.image("egress", one, label, here / "Dockerfile", here)
+            with TemporaryDirectory(prefix=".save-", dir=folder) as work:
+                saved = Path(work) / "egress.tar"
+                template.docker("save", "-o", str(saved), one)
+                with (folder / "egress.tar").open("wb") as output:
+                    retag(saved, output, egress.tag(), shared(saved, base))
+                with (whole := Path(work) / "whole.tar").open("wb") as output:
+                    filled(folder / "egress.tar", base, output)  # as an install does
+                saved_ids(whole, egress.tag())
+        finally:
+            template.untag(one)
+
+
 def released(folder: Path, agent: Path | None = None) -> str:
-    """`base.tar` in folder, and with the guest agent `base.ext4`; base's version."""
+    """`base.tar` and `egress.tar` in folder, and with the guest agent `base.ext4`;
+    base's version."""
     with builds.recorded(dirs().data, "base", template.gone) as run:
         one, helper = f"hostbox-candidate-base:{run}", f"hostbox-export-tools:{run}"
         try:
@@ -34,6 +56,7 @@ def released(folder: Path, agent: Path | None = None) -> str:
                 template.export("base", agent, folder / "base.ext4", made, one, run)
         finally:
             template.untag(one, helper)
+    proxy(folder, folder / "base.tar")
     return version
 
 

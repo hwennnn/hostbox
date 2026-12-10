@@ -170,6 +170,11 @@ def proxy_end(uid: int) -> str:
     return f"hb{uid}"
 
 
+def proxy_mac(index: int) -> str:
+    """The proxy end's link address, the same at each launch of one network."""
+    return "02:68:62:" + ":".join(f"{index >> bits & 0xFF:02x}" for bits in (16, 8, 0))
+
+
 def out_link(install_id: str) -> str:
     return f"hostbox-p{hashlib.sha256(install_id.encode()).hexdigest()[:6]}"
 
@@ -244,7 +249,7 @@ def joined(install_id: str, uid: int, index: int) -> list[list[str]]:
         ["ip", "-n", machine, "tuntap", "add", TAP, "mode", "tap",
          "user", owner, "group", owner],
         ["ip", "-n", machine, "link", "add", PEER, "type", "veth",
-         "peer", "name", end, "netns", proxy],
+         "peer", "name", end, "address", proxy_mac(index), "netns", proxy],
         ["ip", "-n", proxy, "addr", "add", f"{addresses(index)[2]}/{PREFIX}",
          "dev", end],
         ["ip", "-n", proxy, "link", "set", end, "up"],
@@ -253,10 +258,24 @@ def joined(install_id: str, uid: int, index: int) -> list[list[str]]:
         steps += [
             ["ip", "-n", machine, "link", "set", one, "up"],
             ["tc", "-n", machine, "qdisc", "add", "dev", one, "ingress"],
-            ["tc", "-n", machine, "filter", "add", "dev", one, "ingress", "matchall",
-             "action", "mirred", "egress", "redirect", "dev", other],
-        ]  # fmt: skip
+            redirect(machine, one, other),
+        ]
     return steps
+
+
+def redirect(machine: str, one: str, other: str) -> list[str]:
+    return ["tc", "-n", machine, "filter", "add", "dev", one, "ingress", "matchall",
+            "action", "mirred", "egress", "redirect", "dev", other]  # fmt: skip
+
+
+def held(uid: int) -> list[list[str]]:
+    """What comes in from the proxy goes no further than the veth, and the link stays
+    up: a carrier drop would cost the proxy its neighbour entry for the guest."""
+    return [["tc", "-n", machine_netns(uid), "filter", "del", "dev", PEER, "ingress"]]
+
+
+def let_in(uid: int) -> list[list[str]]:
+    return [*held(uid), redirect(machine_netns(uid), PEER, TAP)]
 
 
 def ready(install_id: str) -> bool:

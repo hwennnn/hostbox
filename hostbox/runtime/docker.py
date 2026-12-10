@@ -133,8 +133,14 @@ PROXY = ""  # an exec in the proxy runs as the proxy's own user
 SENT = "sent the proxy %s its policy, %d machine network(s), %s after it started at \
 %s, on try %d"
 BUNDLE, TRUST = base.BUNDLE, base.TRUST
+NO_USERS = "the guest's process 1 wrote no users in 10 s"
+# Process 1 makes /run/hostbox once it has written the users /etc/passwd links to.
+USERS_SECONDS, LISTED_USERS_SECONDS, USERS_LOOKS = 10, 2, 8
+SETTLED = "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done"
+USERS_THERE = "[ -d /run/hostbox ] || { echo process 1 wrote no users >&2; exit 1; }"
+USERS_WRITTEN = f"{SETTLED}; {USERS_THERE}"
 WRITE_BUNDLE = (
-    "for _ in $(seq 200); do [ -d /run/hostbox ] && break; sleep 0.05; done; "
+    f"{USERS_WRITTEN}; "
     f"{{ cat /etc/ssl/certs/ca-certificates.crt 2>/dev/null; cat; }} > {BUNDLE}"
 )
 
@@ -655,6 +661,7 @@ class DockerRuntime:
         self.isolated: dict[str, str] = {}
         self.walled: dict[str, str] = {}  # the guest each instance's helper ran in
         self.trusted: dict[str, str | None] = {}
+        self.users_seen: dict[str, str | None] = {}  # guests whose users were seen
         self.isolating: dict[str, _Turn] = {}
         self._pumps: set[asyncio.Task] = set()
 
@@ -1605,8 +1612,29 @@ class DockerRuntime:
         await self._isolate(inspected, built)
         if isinstance(spec.network, base.ProxyOnly):
             await self._egress()
-        await self._trust_once(inspected)
+        try:
+            async with asyncio.timeout(USERS_SECONDS):
+                await self._trust_once(inspected)  # its bundle waits for the users
+                await self._users_written(inspected, USERS_WRITTEN)
+        except TimeoutError as error:
+            raise base.RuntimeUnavailable(NO_USERS) from error
         return _status(inspected)
+
+    async def _users_written(self, inspected: dict[str, Any], script: str) -> None:
+        """A guest is ready only once process 1 has written its users, or the first
+        exec cannot name its own uid: one exec as init asks, once a start."""
+        guest, started = inspected["Id"], _started(inspected)
+        running = inspected["State"]["Status"] == "running"
+        if not running or self.users_seen.get(guest, ()) == started:
+            return
+        user = exec_as(inspected["Config"]["Labels"], "init")
+        try:
+            await self._said(guest, [*base.SHELL, script], user)
+        except base.NotSent:
+            raise  # the guest stopped: the next look says how
+        except base.RuntimeUnavailable as error:
+            raise base.RuntimeUnavailable(NO_USERS) from error
+        self.users_seen[guest] = started
 
     async def update_egress(self, instance_id: str, network: base.NetworkSpec) -> None:
         """The policy reads each machine's hosts from `allowed`, not `network`."""
@@ -1699,6 +1727,7 @@ class DockerRuntime:
             self.isolated.pop(guest, None)
             self.walled = {i: g for i, g in self.walled.items() if g != guest}
             self.trusted.pop(guest, None)
+            self.users_seen.pop(guest, None)
 
     async def _ensure_network(self, spec: base.InstanceSpec) -> tuple:
         """A new network holds new placeholders for the secrets that still exist."""
@@ -1828,13 +1857,15 @@ class DockerRuntime:
         async with self._turn(guest):
             if guest not in self.trusted or self.trusted[guest] != started:
                 await self._trust(inspected)
-                self.trusted[guest] = started
+                self.trusted[guest] = self.users_seen[guest] = started
 
     async def _trusted_status(self, inspected: dict[str, Any]) -> base.InstanceStatus:
         status = _status(inspected)
         try:
-            await self._trust_once(inspected)
-        except base.RuntimeUnavailable:
+            async with asyncio.timeout(LISTED_USERS_SECONDS):
+                await self._trust_once(inspected)
+                await self._users_written(inspected, USERS_THERE)
+        except (TimeoutError, base.RuntimeUnavailable):
             return replace(status, phase="starting")
         return status
 
@@ -1858,7 +1889,14 @@ class DockerRuntime:
             raise base.RuntimeUnavailable(f"{argv[0]} did not end") from error
         finally:
             writer.close()
-        if (await self.engine.request("GET", f"/exec/{ran}/json"))[1]["ExitCode"]:
+        for _ in range(20):  # a stream can end just before the engine records it
+            ended = (await self.engine.request("GET", f"/exec/{ran}/json"))[1]
+            if not ended.get("Running") and ended.get("ExitCode") is not None:
+                break
+            await asyncio.sleep(0.05)
+        else:  # a stream that dropped is no answer: the command may still run
+            raise base.RuntimeUnavailable(f"{argv[0]} did not end")
+        if ended["ExitCode"]:
             errors = b"".join(data for kind, data in said if kind == "stderr")
             raise base.RuntimeUnavailable(f"{argv[0]} failed: {errors[-200:]!r}")
         return b"".join(data for kind, data in said if kind == "stdout")
@@ -2095,7 +2133,7 @@ class DockerRuntime:
 
     async def _listed(self) -> list[base.InstanceStatus]:
         # Read before the listing, so a guest made since is kept.
-        recorded = set(self.isolated | self.trusted)
+        recorded = set(self.isolated | self.trusted | self.users_seen)
         found = await self._list("containers/json", INSTANCE)
         for gone in recorded - {summary["Id"] for summary in found}:
             await self._forget(gone)
@@ -2120,13 +2158,16 @@ class DockerRuntime:
         replies = [x for x in await asyncio.gather(*map(look, found)) if x]
         with suppress(base.RuntimeUnavailable):
             await self._egress()
-        found = []
-        for reply in replies:
+        looks = asyncio.Semaphore(USERS_LOOKS)  # a stalled guest holds one, 2 s
+
+        async def status(reply: dict[str, Any]) -> base.InstanceStatus | None:
             if reply["Id"] in waiting:
-                found.append(replace(_status(reply), phase="starting"))
-                continue
-            with suppress(base.RuntimeUnavailable):
-                found.append(await self._trusted_status(reply))
+                return replace(_status(reply), phase="starting")
+            async with looks:
+                with suppress(base.RuntimeUnavailable):
+                    return await self._trusted_status(reply)
+
+        found = [x for x in await asyncio.gather(*map(status, replies)) if x]
         seen = {status.instance_id for status in found}
         return found + [
             base.InstanceStatus(

@@ -13,6 +13,8 @@ from hostbox.runtime import base, uid_claims
 from hostbox.runtime.docker import INSTALL, INSTANCE, MACHINE, DockerRuntime
 from tests.runtime.proxy_stdin import attached
 
+pytestmark = pytest.mark.usefixtures("users_written")
+
 PROXY, OUT = f"{egress.NAME}-ours", egress.out_body("ours")["Name"]
 FIRST = "200003:200003"
 T = "2026-01-01T00:00:00Z"

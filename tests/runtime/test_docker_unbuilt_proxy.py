@@ -15,6 +15,8 @@ from hostbox.engine.reconciler import Reconciler
 from hostbox.runtime import base, docker
 from tests.runtime.test_docker_egress_converge import World, listed_behind
 
+pytestmark = pytest.mark.usefixtures("users_written")
+
 
 class Restarted(World):
     """This hostboxd has run no helper, and the engine has no proxy and no proxy

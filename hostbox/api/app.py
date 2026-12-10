@@ -14,6 +14,7 @@ from hostbox.api.auth import (
     PUBLIC,
     admit,
     admitted,
+    jar,
     note_use,
     owner_token,
     refuse_an_ended_answer,
@@ -140,6 +141,7 @@ def create_app(
     app.state.host, app.state.now = host, now
     app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
     app.state.pairing, app.state.token = Pairing(), token
+    app.state.cookie, app.state.link = jar(store.meta.install_id)
     app.state.token_file, app.state.token_seen = token_file, None
     app.state.templates, app.state.templates_at = (), 0.0
     app.state.seats, app.state.running = Seats(), {}
@@ -194,6 +196,8 @@ def create_app(
             code = Http.INTERNAL
             response = ApiError(code, "a bug; see the log").render(id)
         note(request, response.status_code, code)
+        if then := getattr(request.state, "noted", None):
+            then()
         response.headers["X-Request-Id"] = id
         if unended(request):
             response.headers["Connection"] = "close"

@@ -8,6 +8,7 @@ from repo_docs import ROOT
 TARBALL = "/tmp/r/hostbox-0.1.9-linux-arm64.tar.gz"
 STAND_IN = ROOT / "tests/repo/first_task_stand_in.py"
 SCRIPT = ROOT / "scripts/first-task.py"
+STAGES = ("install", "connect", "mcp", "task")
 
 
 def run(tmp_path, *more, fail=""):
@@ -60,12 +61,16 @@ def test_a_failed_stage_is_named_cleaned_up_and_recorded_with_no_secret(tmp_path
         ("exec", "task", "exec: x"),
         ("read", "task", "read_file read other content than exec wrote"),
         ("desktop_start", "desktop", "desktop_start: x"),
+        ("build", "desktopBuild", "ssh exited 1"),
         ("start_failed", "task", "create_machine: start_failed"),
         ("die", "task", "hostbox mcp ended before it answered tools/call"),
     ]:
         done, calls, got, deleted = run(tmp_path / fail, fail=fail)
         assert done.returncode == 1 and (got["failed"], got["error"]) == (stage, error)
-        assert not {"total", "desktopTotal", "left"} & set(got), got
+        assert not {"desktopTotal", "left"} & set(got), got
+        done = stage in ("desktopBuild", "desktop")  # the first task was done before
+        first = done and round(sum(got[s] for s in STAGES[:4]), 2)
+        assert got.get("total") == (first if done else None)
         made = [f"m-{json.loads(c[19:])['name']}" for c in calls if "create_mach" in c]
         assert deleted == (["m-made"] if fail == "start_failed" else made)
         for said in "me@", "host.example", "hba_", "ssh -", "install.sh":

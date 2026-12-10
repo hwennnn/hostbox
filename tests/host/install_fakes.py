@@ -1,6 +1,10 @@
+import hashlib
+import io
 import json
 import os
 import shutil
+import tarfile
+import zipfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -21,8 +25,9 @@ FACTS = HostFacts(
 )  # fmt: skip
 READ_ONLY = {
     "getent", "nft --version", "xfs_quota -V", "docker --version", "docker version",
-    "docker image inspect", "docker info", "docker ps", "iptables -n -L", "iptables -S",
-    "sudo -n printenv PATH", "apt-get --version",
+    "docker image inspect", "docker image ls", "docker info", "docker ps",
+    "iptables -n -L", "iptables -S",
+    "sudo -n printenv PATH", "apt-get --version", "curl --version",
     "sh -c f=\"$1/.hostbox-dirty-check",  # its unit removes what it writes
 }  # fmt: skip
 LIVE = "sys/fs/cgroup/hostbox.slice"
@@ -42,6 +47,8 @@ POOL_STOPS = (
     "systemctl stop hostbox-pool.service",
 )
 LOOP = "sys/block/loop0/loop/backing_file"
+PROXY_FILE = b"FROM debian:trixie-slim\n"  # the installed proxy's one file
+PROXY = f"hostbox-egress:{hashlib.sha256(PROXY_FILE).hexdigest()[:12]}"
 
 
 class Machine:
@@ -69,7 +76,17 @@ class Machine:
             (home.parent / "hostbox").touch()
             proxy = home.parent.parent / "lib/python3.13/site-packages/hostbox/egress"
             proxy.mkdir(parents=True, exist_ok=True)
-            (proxy / "Dockerfile").write_text("FROM debian:trixie-slim\n")
+            (proxy / "Dockerfile").write_bytes(PROXY_FILE)
+            for wheel in Path(argv[argv.index("--find-links") + 1]).glob("hostbox-*"):
+                dist = proxy.parent.parent / f"{wheel.name.rsplit("-", 3)[0]}.dist-info"
+                dist.mkdir(exist_ok=True)
+                with suppress(FileExistsError), zipfile.ZipFile(wheel) as zipped:
+                    (dist / "RECORD").open("xb").close()
+                    (dist / "RECORD").write_bytes(zipped.read(f"{dist.name}/RECORD"))
+        elif argv[:3] == ("docker", "load", "-i") and argv[3].endswith("egress.tar"):
+            with tarfile.open(argv[3]) as archive:
+                [said] = json.load(archive.extractfile("manifest.json"))
+                self.images |= {*said["RepoTags"]}
         elif said.startswith("getent passwd") and argv[2] not in self.users:
             raise Failed("no such user")
         elif argv[0] == "useradd":
@@ -90,7 +107,9 @@ class Machine:
         elif said == "docker version --format {{.Server.Version}}":
             return f"{FACTS.docker_version}\n"
         elif said.startswith("docker image inspect") and argv[-1] not in self.images:
-            raise Failed("no such image")
+            raise Failed(f"docker failed: Error: No such image: {argv[-1]}")
+        elif said == f"docker image inspect --format {{{{.Id}}}} {PROXY}":
+            return f"sha256:{'e' * 64}\n"
         elif said.startswith("docker image inspect --format {{json .RepoTags}}"):
             return "[]\n"  # the stand-in tracks no tag of an image by its id
         elif argv[:4] == ("docker", "rm", "--force", "--volumes"):
@@ -212,6 +231,18 @@ def unmount(root):
             (root / folder).rmdir()
 
 
+def proxy_archive(path, tags=(PROXY,)):
+    """The proxy's image as `docker save` writes it, with no layer, under `tags`."""
+    config = b"{}"
+    blob = f"blobs/sha256/{hashlib.sha256(config).hexdigest()}"
+    said = json.dumps([{"Config": blob, "RepoTags": [*tags], "Layers": []}]).encode()
+    with tarfile.open(path, "w") as archive:
+        for name, data in ((blob, config), ("manifest.json", said)):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+
+
 def release_at(folder, version="0.1.0", image="aaaaaaaaaaaa", body=b"image"):
     (folder / "templates").mkdir(parents=True)
     (folder / "python").mkdir()
@@ -225,7 +256,14 @@ def release_at(folder, version="0.1.0", image="aaaaaaaaaaaa", body=b"image"):
             "sha256": sha256(folder / "templates/base.tar"),
         }
     }
-    manifest = {"version": version, "templates": templates}
+    proxy = folder / "templates/egress.tar"
+    proxy_archive(proxy)
+    dist = f"hostbox-{version}.dist-info"
+    with zipfile.ZipFile(folder / f"wheels/{dist[:-10]}-py3-none-any.whl", "w") as w:
+        w.writestr("hostbox/egress/Dockerfile", PROXY_FILE)  # the proxy's one file
+        w.writestr(f"{dist}/RECORD", f"{dist}/RECORD,,\n")
+    egress = {"file": "templates/egress.tar", "sha256": sha256(proxy), "tag": PROXY}
+    manifest = {"version": version, "templates": templates, "egress": egress}
     (folder / "manifest.json").write_text(json.dumps(manifest))
     return Release.at(folder)
 

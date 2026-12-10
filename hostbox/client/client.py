@@ -26,6 +26,8 @@ EXEC_MARGIN_SECONDS = 30
 EVENT_TIMEOUT = (45, 5)
 PING_TIMEOUT = (5, 5)
 TRANSFER_TIMEOUT = (300, 5)
+# The guest's hostbox-desktop stop gets the runtime's SCREEN_SECONDS.
+DESKTOP_STOP_SECONDS = 70
 # What h11, under httpx, takes as a header's value.
 HEADER_VALUE = re.compile(rb"(?:[^\x00\s]+(?:[ \t]+[^\x00\s]+)*)?")
 REFUSED_HEADER = "the token or a header has a character HTTP refuses"
@@ -535,7 +537,10 @@ class Client:
         self.request("DELETE", lease_path(machine, lease))
 
     def desktop(self, machine: str, body: dict) -> dict:
-        return self.request("POST", f"{machine_path(machine)}/desktop", body=body)
+        stopping = body.get("action") == "stop"
+        timeout = (DESKTOP_STOP_SECONDS + EXEC_MARGIN_SECONDS, 5) if stopping else None
+        path = f"{machine_path(machine)}/desktop"
+        return self.request("POST", path, body=body, timeout=timeout)
 
     def desktop_action(self, machine: str, body: dict) -> dict:
         path = f"{machine_path(machine)}/desktop/actions"

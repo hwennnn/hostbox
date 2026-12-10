@@ -53,6 +53,7 @@ PHASES: dict[str, Literal["starting", "ready", "exited"]] = {
     "booting": "starting",
     "loading": "starting",
     "paused": "starting",
+    "owned": "starting",
     "ready": "ready",
     "suspended": "starting",
 }
@@ -68,6 +69,7 @@ LOAD = {
 }
 SNAPSHOT = {"snapshot_type": "Full", "snapshot_path": "state", "mem_file_path": "mem"}
 COPY = ("cp", "--reflink=auto", "--sparse=auto")
+OWNED_CHUNK = 8 * 2**20
 PLACEHOLDER = re.compile(r"hostboxsec_[0-9a-f]{32}")
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -263,6 +265,55 @@ def _give(
             os.close(descriptor)
     finally:
         os.close(folder)
+
+
+def _guest_spans(maps: str, size: int) -> list[tuple[int, int]]:
+    """The VMM's mappings of the memory file a snapshot was loaded from: the mappings
+    of one file that add up to the guest's memory."""
+    files: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for line in maps.splitlines():
+        span, _, _, device, inode, *_ = line.split()
+        if inode != "0":
+            low, high = (int(end, 16) for end in span.split("-"))
+            files.setdefault((device, inode), []).append((low, high))
+    for spans in files.values():
+        if sum(high - low for low, high in spans) == size:
+            return spans
+    return []
+
+
+HELD_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+
+
+def _proc_text(process: int, name: str) -> str:
+    """A file of the process `process`, a held descriptor of its /proc folder: a
+    held folder never names another process, though its number may be used again."""
+    descriptor = os.open(name, os.O_RDONLY | os.O_CLOEXEC, dir_fd=process)
+    with open(descriptor, encoding="utf-8", errors="replace") as text:
+        return text.read()
+
+
+def _owned(process: int, spans: list[tuple[int, int]]) -> None:
+    """Writes each page of the spans back onto itself through the process's memory,
+    so each is the process's own and the guest faults on none of the file's."""
+    descriptor = os.open("mem", os.O_RDWR | os.O_CLOEXEC, dir_fd=process)
+    held = memoryview(bytearray(OWNED_CHUNK))
+    try:
+        for low, high in spans:
+            at = low
+            while at < high:
+                chunk = held[: min(OWNED_CHUNK, high - at)]
+                chunk = chunk[: os.preadv(descriptor, [chunk], at)]
+                if not chunk:
+                    raise OSError(f"no bytes at {at:#x}")
+                done = 0
+                while done < len(chunk):
+                    if not (wrote := os.pwrite(descriptor, chunk[done:], at + done)):
+                        raise OSError(f"no bytes written at {at + done:#x}")
+                    done += wrote
+                at += len(chunk)
+    finally:
+        os.close(descriptor)
 
 
 def _held_socket(jail: Path, name: str, uid: int) -> int:
@@ -1067,6 +1118,7 @@ class FirecrackerRuntime:
             return vm
         base.step("load")
         try:
+            await asyncio.to_thread(self._held_off, vm, True)
             await self._api(vm, "PUT", "/snapshot/load", LOAD)
         except _Refused as refused:
             await asyncio.to_thread(self._reclaim, vm)
@@ -1205,8 +1257,52 @@ class FirecrackerRuntime:
             (jail / name).unlink(missing_ok=True)
         durable.sync(jail)
 
+    def _held_off(self, vm: _Vm, held: bool) -> None:
+        """No packet reaches a restored guest's device until its memory is owned: a
+        device's write between the read and the write back of its page would be lost."""
+        if vm.net is not None:
+            for argv in net.held(vm.uid) if held else net.let_in(vm.uid):
+                _run(*argv)
+
+    def _own_memory(self, vm: _Vm) -> None:
+        size = vm.mem_mib * 2**20
+        try:
+            pids = (self._group(vm) / "cgroup.procs").read_text().split()
+        except FileNotFoundError:
+            return None
+        group = f"/{SLICE.name}/{vm.uid}"
+        for pid in pids:
+            try:
+                process = os.open(PROC / pid, HELD_FOLDER)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            try:  # The folder held, the process is checked as still the instance's.
+                if not _proc_text(process, "cgroup").rstrip("\n").endswith(group):
+                    continue
+                spans = _guest_spans(_proc_text(process, "maps"), size)
+                if spans:
+                    try:
+                        return _owned(process, spans)
+                    except OSError as error:
+                        logging.warning("%s: its memory is not owned (%s): it runs "
+                                        "on its image's pages, slower",
+                                        vm.machine_id, error)  # fmt: skip
+                        return None
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            finally:
+                os.close(process)
+        logging.warning("%s: no mapping of its memory image was found: it runs on "
+                        "its image's pages, slower", vm.machine_id)  # fmt: skip
+
     async def _resume(self, vm: _Vm) -> _Vm:
         base.step("resume")
+        # Once the network is let in or the vCPUs run, the guest may write its memory,
+        # and a copy would undo those writes: the record says it is owned first.
+        if vm.phase == "paused":
+            await asyncio.to_thread(self._own_memory, vm)
+            vm = await self._saved(replace(vm, phase="owned"))
+        await asyncio.to_thread(self._held_off, vm, False)
         await asyncio.to_thread(self._unlink_image, vm)
         self._reached("removal")
         await self._api(vm, "PATCH", "/vm", {"state": "Resumed"})
@@ -1367,7 +1463,7 @@ class FirecrackerRuntime:
             await asyncio.to_thread(self._reclaim, vm)
             vm = None
         vm = vm or await self._start(spec)
-        if vm.phase == "paused" and self._alive(vm):
+        if vm.phase in ("paused", "owned") and self._alive(vm):
             vm = await self._resume(vm)
         if vm.phase == "booting":
             vm = await self._wait_ready(vm)

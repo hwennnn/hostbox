@@ -3,6 +3,7 @@
 Skipped without Chrome. HOSTBOX_CHROME names the binary where it is not in
 the usual place: HOSTBOX_CHROME=/path/to/chrome uv run pytest tests/web."""
 
+import argparse
 import json
 import os
 import shutil
@@ -21,6 +22,9 @@ from websockets.sync.client import connect
 from hostbox.api import wire
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
+from hostbox.cli import connect as cli
+from hostbox.cli import desktop
+from hostbox.client.client import Client
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Budget
 from hostbox.runtime.fake import FakeRuntime
@@ -318,3 +322,21 @@ def test_a_phone_shows_the_datas_age_while_the_stream_is_up(page):
     page.until(f"{FRESH}.includes('live')")
     seen = page.js("document.getElementById('fresh').innerText").strip()
     assert seen.endswith("s") and seen[:-1].isdigit(), seen
+
+
+def test_open_and_desktop_open_sign_in_from_the_file_handed_to_the_browser(
+    page, monkeypatch
+):  # fmt: skip
+    running(page.owner, "desk", **{"Idempotency-Key": "a"})
+    handed = []
+    monkeypatch.setattr(cli, "removed_later", handed.append)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda u: page("Page.navigate", url=u))
+    client = Client(page.url, "hbo_t")
+    cli.open_page(client, argparse.Namespace(json=True))
+    page.until("!!document.getElementById('pool')")
+    assert page.js("location.href") == f"{page.url}/"
+    page("Network.clearBrowserCookies")
+    desktop.open_screen(client, argparse.Namespace(machine="desk", json=True))
+    page.until("!!document.getElementById('screen')")
+    assert page.js("location.href") == f"{page.url}/m/desk/screen"
+    assert [held.suffix for held in handed] == [".html", ".html"]

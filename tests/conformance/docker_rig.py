@@ -9,6 +9,22 @@ import pytest
 from hostbox.cli.template import build
 from hostbox.runtime.docker import DockerRuntime
 
+INSTALLED = ("etc/hostbox", "var/lib/hostbox", "opt/hostbox")
+
+
+def refuse_an_install(items, root: Path = Path("/")) -> None:
+    """A test on the engine would change a hostbox installed beside it: it lists the
+    templates a test builds, its holders outlive a test's teardown, and a `hostbox up`
+    from this checkout as root finds its folders and takes its lock."""
+    docker = any(m.name == "docker" for item in items for m in item.iter_markers())
+    left = next((path for path in INSTALLED if (root / path).exists()), None)
+    if docker and left:
+        raise pytest.UsageError(
+            f"/{left} exists, so hostbox is installed here, and the docker tests would "
+            "change it: run them on a host with no hostbox, as CI's docker job does, "
+            "or after sudo hostbox host uninstall --purge"
+        )
+
 
 class DockerUnderTest(DockerRuntime):
     def lose_every_instance(self):

@@ -75,7 +75,7 @@ SHELL = ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
 # lets the browser quit and write its profile (desktop.md); `exec` leaves no
 # shell of desktop's for the script's own signals to end.
 STOP_SCREEN = "D=/usr/local/bin/hostbox-desktop; [ ! -x $D ] || exec $D stop"
-SCREEN_SECONDS = 10
+SCREEN_SECONDS = 70
 GRACE = (
     ("desktop", STOP_SCREEN, SCREEN_SECONDS),
     ("agent", "kill -TERM -1", 1),

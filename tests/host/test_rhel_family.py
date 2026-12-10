@@ -1,5 +1,5 @@
 """On the RHEL family the installer installs with dnf, stops before any change where
-no engine answers, since the distribution packages none, and leaves `sudo hostbox`
+no engine answers and Docker's repository is not agreed to, and leaves `sudo hostbox`
 working where sudo's secure_path leaves out /usr/local/bin."""
 
 from dataclasses import replace
@@ -111,10 +111,10 @@ def test_rocky_with_docker_ce_installs_what_is_missing_with_dnf(
     assert not [call for call in machine.calls if call[0] == "apt-get"]
 
 
-def test_doctor_on_rocky_with_no_engine_names_dockers_repository():
+def test_doctor_on_rocky_with_no_engine_says_the_installer_installs_one():
     found = row(replace(READY, distribution="rocky 9.9", docker_version=""), "Docker")
     assert found.verdict is Verdict.WARN
-    assert found.said == f"the Docker runtime cannot run here: {SENT}"
+    assert found.said == "no engine answers; the installer installs one if needed"
 
 
 def test_an_unknown_system_missing_a_package_stops_before_any_change(

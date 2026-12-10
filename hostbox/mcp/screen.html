@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>screen · hostbox</title>
+<style>
+:root { --sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --bg: #09090b; --panel: #0f0f12; --raise: #141418; --chip: #18181c; --line: #1d1d22; --line2: #2a2a31; --ink: #d4d4d8; --ink2: #85858f; --ink3: #52525b; --strong: #fafafa; --green: #4ade80; --amber: #fbbf24; --red: #f87171; }
+@media (prefers-color-scheme: light) { :root {
+  --bg: #fafafa; --panel: #ffffff; --raise: #ffffff; --chip: #f4f4f5; --line: #ececee; --line2: #dcdce0; --ink: #3f3f46; --ink2: #71717a; --ink3: #a1a1aa; --strong: #09090b; --green: #16a34a; --amber: #b45309; --red: #dc2626; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 var(--sans); }
+.bar { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); flex: none; }
+.dot.g { background: var(--green); } .dot.a { background: var(--amber); } .dot.r { background: var(--red); }
+.dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+#name { color: var(--strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; font-weight: 500; } #said { flex: 1; color: var(--ink2); }
+.btn { height: 28px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--line2); background: var(--raise); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; flex: none; }
+.btn:hover { border-color: var(--ink3); } .btn:disabled { opacity: .5; cursor: default; }
+.btn:focus-visible { outline: 2px solid var(--ink3); outline-offset: 1px; }
+#link { margin: 0; padding: 8px 12px; color: var(--ink2); border-top: 0; border-bottom: 1px solid var(--line); }
+#url { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin-top: 6px; padding: 3px 8px; border-radius: 6px; background: var(--chip); color: var(--ink); font: 11.5px var(--mono); user-select: all; overflow-wrap: anywhere; }
+#frame { background: var(--raise); }
+#screen { display: block; width: 100%; height: auto; } #screen.dim { opacity: .4; }
+#screen:not([src]) { aspect-ratio: 16/10; background: var(--raise); visibility: hidden; }
+[hidden] { display: none !important; }
+#screen[hidden] { display: block !important; visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { .dot.pulse { animation: none; } }
+</style>
+</head>
+<body>
+<div class="bar"><span class="dot a pulse" id="dot"></span><b id="name"></b><span id="said" role="status">connecting</span><button class="btn" id="take" disabled title="Opens this screen in your browser, where you take control from the agent">Take control</button></div>
+<p id="link" hidden><span id="note"></span> <code id="url"></code></p>
+<div id="frame"><img id="screen" alt="The machine's screen, view only"></div>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

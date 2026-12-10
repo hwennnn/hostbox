@@ -8,9 +8,12 @@ from test_exec_contract import Rig, listening
 
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
-from hostbox.domain.capabilities import Capabilities
+from hostbox.client.client import Client
+from hostbox.daemon import host_from
+from hostbox.domain.capabilities import DOCKER, Capabilities
 from hostbox.domain.types import Budget, Template
 from hostbox.runtime.fake import FakeRuntime
+from hostbox.runtime.firecracker import OVERHEAD_MIB
 
 TEMPLATES = (
     Template(id="base", version="1", digest="sha256:b", desktop=False, min_mem_mib=256),
@@ -67,3 +70,16 @@ def test_a_host_that_allows_fewer_gives_what_it_allows(store, max_vcpus, budget_
         rig = Rig(up, runtime, store)
         body = {"templateId": "desktop", "desiredState": "stopped"}
         assert made(rig, body)["spec"]["vcpus"] == 1
+
+
+
+@pytest.mark.parametrize("overhead", [DOCKER.overhead_mib, OVERHEAD_MIB])
+def test_a_checkouts_default_pool_makes_one_default_desktop(store, overhead):
+    caps = Capabilities(True, False, False, False, overhead)
+    runtime = FakeRuntime(caps, store.meta.install_id, templates=TEMPLATES)
+    app = partial(create_app, store, runtime, host_from({}), "hbo_t")
+    with listening(app) as up:
+        client = Client(up.url, "hbo_t")
+        made = client.settle(client.create({"templateId": "desktop"}), 30)
+    assert made["state"] == "running"
+    assert made["spec"]["memMiB"] == 2048

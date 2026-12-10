@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,9 @@ METADATA = ("169.254.169.254", 80)
 HOSTBOXD = "hostboxd"
 DATA = "/var/lib/hostbox"
 LISTEN = "0A"
+LLMNR = 5355
+# systemd-resolved's own binary: a process's name it may set itself, its exe it may not
+RESOLVED = {f"{lib}/systemd/systemd-resolved" for lib in ("/usr/lib", "/lib")}
 DIRTY = ("bytes", "background_bytes", "ratio", "background_ratio")
 TABLE = ("nft", "list", "table", "inet", "hostbox")
 ENGINE_VERSION = ("docker", "version", "--format", "{{.Server.Version}}")
@@ -94,6 +98,7 @@ class HostFacts:
     hostboxd: str = ""
     firewall: str = ""
     firewall_wanted: str = ""
+    needrestart: str | None = None  # The mode needrestart's config gives, "?" unread
     nat_missing: str = ""
     guests_mib: int | None = 0
     claims: tuple[str, int, int, int] | None = None
@@ -193,6 +198,7 @@ def probe(
         dirty=tuple(int(_text(proc / f"sys/vm/dirty_{name}") or 0) for name in DIRTY),
         dirty_file=_text(root / "etc/sysctl.d/90-hostbox.conf"),
         dirty_held=held_writes(config),
+        needrestart=_needrestart(root / "etc/needrestart/needrestart.conf", run),
         ip_forward=_text(proc / "sys/net/ipv4/ip_forward").strip() == "1",
         nftables_flushes="flush ruleset" in _text(root / "etc/nftables.conf")
         and run(("systemctl", "is-enabled", "nftables.service")).strip() == "enabled",
@@ -212,6 +218,23 @@ def probe(
             if os.path.lexists(root / (path := f"{pins}/50-{name}.conf").lstrip("/"))
         ),
     )
+
+
+# needrestart's config is Perl, which reads conf.d/ itself, so Perl reads it here.
+# Under strict, a config that reads needrestart's own variables cannot compile here,
+# so its mode is "?", not a guess.
+NEEDRESTART = ("perl", "-e", 'our %nrconf; open(my $f, "<", $ARGV[0]) or exit; '
+               'my $code = do { local $/; <$f> }; eval "use strict; $code; 1" '
+               'or print "?" and exit; print "=" . ($nrconf{restart} // "")')
+
+
+def _needrestart(conf: Path, run: Callable[[Sequence[str]], str]) -> str | None:
+    """The restart mode needrestart's config gives, as needrestart reads it: None
+    with no needrestart, "" for its default, and "?" where Perl could not tell."""
+    if not conf.is_file():
+        return None
+    said = run((*NEEDRESTART, str(conf)))
+    return said[1:] if said.startswith("=") else "?"
 
 
 def _slice_live(slice_: Path) -> tuple[str, str]:
@@ -264,8 +287,9 @@ def guests_mib(slice_: Path) -> int | None:
 
 
 def _listening(proc: Path) -> tuple[int, ...]:
-    """TCP ports something listens on, but SSH, a DNS stub, hostboxd, and a port the
-    kernel picked, as Ubuntu's containerd has on loopback."""
+    """TCP ports something listens on, but SSH, a DNS stub, hostboxd, a port the
+    kernel picked, as Ubuntu's containerd has on loopback, and systemd-resolved's
+    LLMNR, as on a fresh Debian 12."""
     rows = (_text(proc / "net/tcp") + _text(proc / "net/tcp6")).splitlines()
     picked = _text(proc / "sys/net/ipv4/ip_local_port_range") or "32768 60999"
     low, high = map(int, picked.split())
@@ -274,7 +298,22 @@ def _listening(proc: Path) -> tuple[int, ...]:
         for row in (line.split() for line in rows)
         if row[3:4] == [LISTEN]
     }
-    return tuple(sorted(found - {22, 53, PORT} - set(range(low, high + 1))))
+    llmnr = {LLMNR} if LLMNR in found and _holders(proc, LLMNR) <= RESOLVED else set()
+    return tuple(sorted(found - {22, 53, PORT} - llmnr - set(range(low, high + 1))))
+
+
+def _holders(proc: Path, port: int) -> set[str]:
+    """The binary holding each listener on port, "" where none is found."""
+    sockets = {f"socket:[{row[9]}]": "" for row in _listeners_on(proc, port)}
+    for fd in proc.glob("[0-9]*/fd/*"):
+        try:
+            link = os.readlink(fd)
+        except OSError:
+            continue
+        if link in sockets:
+            with suppress(OSError):
+                sockets[link] = os.readlink(fd.parents[1] / "exe")
+    return set(sockets.values())
 
 
 def _config(text: str) -> dict:

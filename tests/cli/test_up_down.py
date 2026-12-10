@@ -416,7 +416,7 @@ def test_pool_counts_slots_and_machines(hostbox):
     hostbox("create", "--name", "s", "--stopped")
     body = json.loads(hostbox("pool", "--json").stdout)
     assert body["slots"] == {
-        "held": 1, "maxInstances": 4, "memReservedMiB": 256, "memBudgetMiB": 2048,
+        "held": 1, "maxInstances": 4, "memReservedMiB": 256, "memBudgetMiB": 2304,
         "vcpusReserved": 1, "vcpuBudget": 4,
     }  # fmt: skip
     assert body["machines"]["running"] == 1 and body["machines"]["stopped"] == 1
