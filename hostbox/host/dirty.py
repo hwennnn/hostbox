@@ -1,10 +1,12 @@
 """The dirty limits hostbox sets for the whole host, and what they replaced, which
 their file records in a comment, so an upgrade and a rollback carry it with them."""
 
+import os
 import re
 import secrets
 import shutil
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 
 from hostbox.host.box import Box, Failed
@@ -23,11 +25,12 @@ ROOM = 1152 * 2**20  # the write's 128 MiB, and 1 GiB beside it
 WRITE = "a buffered write of 128 MiB in a cgroup of 32 MiB, at 50 MiB/s through fsync,"
 CHECK = """f="$1/.hostbox-dirty-check-$2"
 timeout 45 systemd-run --wait --collect --unit="hostbox-dirty-check-$2" \\
-  -p RuntimeMaxSec=30 -p MemoryMax=32M -p MemorySwapMax=0 \\
+  -p RuntimeMaxSec=30 -p MemoryMax=32M -p MemorySwapMax=0 -p UMask=0077 \\
   -p "IOWriteBandwidthMax=$1 52428800" -p "ExecStopPost=rm -f $f" \\
   sh -c 'g="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
     grep -q "wbps=52428800" "$g/io.max" && grep -qx 33554432 "$g/memory.max" || exit 3
-    exec dd if=/dev/urandom of="$0" bs=1M count=128 conv=fsync status=none' "$f" 2>&1 |
+    exec dd if=/dev/urandom of="$0" bs=1M count=128 conv=excl,fsync status=none' "$f" \\
+  2>&1 |
   sed -n 's/^Finished with result: //p'"""
 FIX = "sudo hostbox host install --from RELEASE"
 UNMEASURED = f"whether this kernel needs them is not measured: {FIX} "
@@ -44,7 +47,11 @@ def paired(values: Sequence[int]) -> bool:
 def measure(box: Box, now, text: str, folder: str):
     """Whether the kernel holds a cgroup's buffered writes, by the cgroup's own kill
     count, or None and why; never from a write that ran under hostbox's pair."""
+    token = secrets.token_hex(4)
+    written = box.at(folder) / f".hostbox-dirty-check-{token}"
     try:
+        if os.path.lexists(written):  # not this run's: never written to or removed
+            return None, f"{written} is there already, so it is not measured"
         if shutil.disk_usage(box.at(folder)).free < ROOM:
             return None, "too little room to measure"
         if pair := paired(now):
@@ -60,12 +67,14 @@ def measure(box: Box, now, text: str, folder: str):
         if pair:
             box.run(command(before or KERNEL).split())
         before = running(box.root)
-        check = ("sh", "-c", CHECK, "sh", folder, secrets.token_hex(4))
+        check = ("sh", "-c", CHECK, "sh", folder, token)
         out = box.run(check).strip() if before and not paired(before) else ""
         under = (before, running(box.root))
     except Failed as why:
         return None, str(why)
-    finally:
+    finally:  # the unit's ExecStopPost may not run, as for a writer the kernel killed
+        with suppress(OSError):
+            written.unlink(missing_ok=True)
         if pair:
             box.run(command(now).split())
             box.run(("systemctl", "stop", f"{GUARD}.timer"))

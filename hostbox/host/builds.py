@@ -256,6 +256,20 @@ def made(data: Path, image: str) -> None:
             durable.write(data / "images.json", json.dumps(record).encode())
 
 
+def pulled(data: Path, image: str) -> None:
+    """The base an image of hostbox's own was built on, which its build pulled, by id,
+    first, so that a purge, which removes each child before its parent, removes it
+    last."""
+    with tagging(data):
+        if isinstance(record := held(data / "images.json"), str):
+            return unrecorded(record)
+        lists = [record.setdefault(key, []) for key in ("images", "pulled")]
+        if image not in lists[0]:
+            lists[0].insert(0, credit(record, [image])[0])
+        lists[1] += [image] * (image not in lists[1])
+        durable.write(data / "images.json", json.dumps(record).encode())
+
+
 COUNT, JSON = "{{len .RepoTags}}", "{{json .RepoTags}}"
 INSPECT = ("image", "inspect", "--format", "{{.Id}}")
 PARENT = '{{index . "Parent"}}'  # where `.Parent` fails on an image with none

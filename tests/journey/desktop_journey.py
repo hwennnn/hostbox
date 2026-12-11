@@ -105,6 +105,7 @@ def look(png: bytes) -> tuple[int, int, int]:
 
 class Journey:
     STEPS = STEPS
+    DISK = None  # GiB, or the host's default
 
     def __init__(self, machine: str, clients: dict, record):
         self.machine, self.clients, self.record = machine, clients, record
@@ -134,8 +135,10 @@ class Journey:
             raise Skip("no desktop template: sudo hostbox template build desktop")
         self.began = time.monotonic()
         try:
+            disk = {"persistentDiskGiB": self.DISK} if self.DISK else {}
             made = self.agent.tool("create_machine", name=self.machine,
-                                   templateId="desktop", failFast=True)  # fmt: skip
+                                   templateId="desktop", failFast=True,
+                                   **disk)  # fmt: skip
         except Refused as refused:
             # One that fails after its operation began made a machine, and one
             # refused before made none: a machine of that name is someone else's.
@@ -262,6 +265,8 @@ def main(kind=Journey):
     tokens = {s: os.environ[f"JOURNEY_{s.upper()}"] for s in ("own", "two", "all")}
     with open(os.environ.get("JOURNEY_RECORD", os.devnull), "a") as file:
         clients = {scope: Mcp(token) for scope, token in tokens.items()}
+        if getattr(kind, "WAITER", False):
+            clients["wait"] = Mcp(tokens["own"])
         record = lambda x: print(x, file=file, flush=True)  # noqa: E731
         sys.exit(0 if run(sys.argv[1], clients, record, kind) else 1)
 

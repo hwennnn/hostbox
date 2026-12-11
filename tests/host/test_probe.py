@@ -65,6 +65,7 @@ def test_probe_reads_the_facts_the_plan_needs(tmp_path, closed_port):
     assert (found.mem_total_mib, found.mem_available_mib) == (16384, 15300)
     assert found.cpus == os.process_cpu_count()
     assert found.disk_free_gib == shutil.disk_usage(tmp_path).free // 2**30
+    assert found.disk_free_mib // 1024 == found.disk_free_gib
     assert (found.kvm_failed, found.virt) == (VmCheck.DEVICE, "amazon")
 
     write(tmp_path, "dev/kvm", "")

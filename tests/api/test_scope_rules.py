@@ -65,7 +65,7 @@ SHARED = {"GET /v1/host", "GET /v1/pool", "GET /v1/templates"}
 ALL_ONLY = {"GET /v1/secrets", "GET /v1/audit"}
 OWNER_ONLY = {
     "GET /metrics", "GET /healthz", "GET /v1/admin/tokens", "GET /",
-    "GET /m/{id}/screen", "GET /web/{name}",
+    "GET /m/{id}", "GET /m/{id}/screen", "GET /web/{name}",
 }  # fmt: skip
 A_MACHINE_TOKEN_MAY = {
     f"GET {ONE}", f"GET {ONE}/metrics", f"GET {ONE}/files", f"POST {ONE}/exec",

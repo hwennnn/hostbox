@@ -141,7 +141,9 @@ class BrowserJourney(Journey):
         """One browser tool wakes a stopped machine and leads to desktop_start, and the
         page open before the stop is open after it. The stop comes at once after the
         suspend step's resume, when Chromium quits slowest."""
+        began = time.monotonic()
         self.on(self.agent, "stop_machine")
+        stopped = time.monotonic() - began
         try:
             raise AssertionError(f"with no screen a snapshot said {self.shot()}")
         except Refused as refused:
@@ -152,7 +154,8 @@ class BrowserJourney(Journey):
         self.on(self.agent, "desktop_start")
         url = self.until_up(self.shot)["url"]
         assert url == self.url, f"after the wake the tab reads {url!r}"
-        return (f"browser_snapshot woke it by start in {woke['waitedMs']} ms: "
+        return (f"stop_machine took {stopped:.2f}s; "
+                f"browser_snapshot woke it by start in {woke['waitedMs']} ms: "
                 f"desktop_not_running ({then}); desktop_start; browser_snapshot reads "
                 f"{url!r} again")  # fmt: skip
 

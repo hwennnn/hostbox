@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -117,7 +118,7 @@ def test_a_mount_over_the_pool_is_refused_and_never_unmounted(box, machine, rele
 def test_a_purge_refuses_data_a_newer_release_wrote(box, machine, release):
     """Its records may say what this release cannot read, so it removes nothing."""
     host.install(box, release, POOL)
-    with sqlite3.connect(machine.root / "var/lib/hostbox/hostbox.sqlite3") as db:
+    with closing(sqlite3.connect(box.at(host.DATABASE))) as db, db:
         db.execute("UPDATE meta SET schema_version = schema_version + 1")
     machine.calls = []
     with pytest.raises(Refused, match="newer release"):

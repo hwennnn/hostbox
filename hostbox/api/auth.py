@@ -20,8 +20,16 @@ from hostbox.domain import types as t
 from hostbox.domain.errors import HttpErrorCode as Http
 from hostbox.domain.types import TokenScope as Scope
 
-PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"), ("POST", "/v1/session"))
-PAGES = re.compile(r"/|/m/[^/]+/screen")
+AUTHORIZE, TOKEN, REGISTER = "/authorize", "/token", "/register"
+RESOURCE = "/.well-known/oauth-protected-resource"
+SERVER = "/.well-known/oauth-authorization-server"
+SIGN_IN = (
+    ("GET", RESOURCE), ("GET", f"{RESOURCE}/mcp"), ("GET", SERVER),
+    ("POST", REGISTER), ("GET", AUTHORIZE), ("POST", AUTHORIZE), ("POST", TOKEN),
+)
+PUBLIC = (("GET", "/healthz"), ("POST", "/v1/pair"), ("POST", "/v1/session"), *SIGN_IN)
+FORMS = (AUTHORIZE, TOKEN)
+PAGES = re.compile(r"/|/m/[^/]+(?:/screen)?")
 COOKIE = "hostbox_session"
 SESSION_SECONDS = 30 * 24 * 3600
 LINK, LINK_SECONDS = "hostbox_link", 12 * 3600
@@ -49,7 +57,8 @@ RULES = {
     **dict.fromkeys((
         "GET /healthz", "POST /v1/pair", "POST /v1/session", "GET /",
         "POST /v1/admin/pair", "GET /metrics", "POST /v1/admin/gc",
-        "POST /v1/machines/{id}/access", "GET /m/{id}/screen", "GET /web/{name}",
+        "POST /v1/machines/{id}/access", "GET /m/{id}", "GET /m/{id}/screen",
+        "GET /web/{name}",
     ), OWNER),
     **dict.fromkeys((
         "POST /v1/admin/tokens", "GET /v1/admin/tokens",
@@ -118,16 +127,25 @@ def check_host(connection: HTTPConnection) -> None:
         raise ApiError(Http.PERMISSION_DENIED, f"Host {host!r} is not allowed")
 
 
-def own_origin(request: Request) -> bool:
-    """The dashboard's own page, under the name it was reached by: loopback is
+def origin(connection: HTTPConnection) -> str:
+    """hostboxd's own origin, under the name it was reached by: loopback is
     plain http, and any other admitted name comes through tailscale serve,
     which ends TLS, so its page is https. A browser's Origin leaves out the
     scheme's default port."""
-    host = request.headers.get("host", "").lower()
-    local = host in request.app.state.loopback
+    host = connection.headers.get("host", "").lower()
+    local = host in connection.app.state.loopback
     scheme, default = ("http", ":80") if local else ("https", ":443")
-    own = f"{scheme}://{host.removesuffix(default)}"
-    return request.url.path != MCP and request.headers.get("origin") == own
+    return f"{scheme}://{host.removesuffix(default)}"
+
+
+def challenge(connection: HTTPConnection) -> str:
+    """What a 401 at /mcp answers in WWW-Authenticate: where the sign-in is."""
+    return f'Bearer resource_metadata="{origin(connection)}{RESOURCE}{MCP}"'
+
+
+def own_origin(request: Request) -> bool:
+    """The dashboard's own page, and the consent page."""
+    return request.url.path != MCP and request.headers.get("origin") == origin(request)
 
 
 def refuse_a_browser(request: Request) -> None:
@@ -150,6 +168,8 @@ def require_json(request: Request) -> None:
         return
     if request.method == "PUT" and UPLOAD.fullmatch(request.url.path):
         return
+    if request.method == "POST" and request.url.path in FORMS:
+        return  # OAuth's own form bodies, which their handlers parse
     kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if kind != "application/json":
         said = f"send a body with Content-Type: application/json, not {kind!r}"
@@ -443,7 +463,8 @@ def followed(request: Request) -> bool:
     spends the code in its fragment."""
     headers = request.headers
     return (
-        request.method == "GET" and PAGES.fullmatch(request.url.path)
+        request.method == "GET"
+        and (PAGES.fullmatch(request.url.path) or request.url.path == AUTHORIZE)
         and headers.get("sec-fetch-site", "none") not in NOT_FROM_A_PAGE
         and headers.get("sec-fetch-mode") == "navigate"
         and headers.get("sec-fetch-dest") == "document" and "origin" not in headers

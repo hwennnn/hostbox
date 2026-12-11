@@ -167,7 +167,10 @@ def run_stop(tmp_path, quits: bool, windows=(41, 42), close="", cap=60) -> list[
     stubs = {
         "id": "echo desktop",
         "pgrep": 'echo "pgrep $*" >>"$LOG"; case "$*" in *chromium*) '
-        + f'[ ! -e "$LOG.{'quit' if quits else 'gone'}" ] && echo 70 ;; '
+        + f'[ ! -e "$LOG.{'quit' if quits else 'gone'}" ] || exit 1; '
+        + f'[ -d {tmp_path}/proc ] || {{ echo 70; exit; }}; found=; '
+        + f'for d in {tmp_path}/proc/*/comm; do [ -e "$d" ] || continue; '
+        + 'd=${d%/comm}; echo "${d##*/}"; found=1; done; [ "$found" ] ;; '
         + "*Xvnc*) exit 1 ;; *) echo 70 ;; esac",
         "xdotool": 'echo "xdotool $*" >>"$LOG"; printf "%s\\n" '
         + " ".join(map(str, windows)),
@@ -184,6 +187,7 @@ def run_stop(tmp_path, quits: bool, windows=(41, 42), close="", cap=60) -> list[
     script = tmp_path / "hostbox-desktop"
     script.write_text(SCRIPT.replace("kill -", 'echo "kill $pid" >>"$LOG"; : -')
                       .replace("/proc/", f"{tmp_path}/proc/")
+                      .replace("run=/run/hostbox-desktop", f"run={tmp_path}")
                       .replace("began + 60", f"began + {cap}"))
     env = {"PATH": f"{bin}:/usr/bin:/bin", "LOG": str(log)}
     subprocess.run(["bash", str(script), "stop"], env=env, check=True, timeout=30)
@@ -198,21 +202,26 @@ def test_a_stop_closes_chromiums_windows_through_the_wm_and_waits_for_it(tmp_pat
     assert log[found - 1] == "timeout 5"
     assert log[found + 1 : quit + 1] == ["wmctrl -i -c 41", "wmctrl -i -c 42"]
     assert log.index("kill 70") > quit
-    assert any("pgrep" in line and "chromium" in line for line in log[quit + 1 :])
 
 
-def chromium_at_work(tmp_path, began: float, until: float, ticks_a_second: int):
-    """Chromium's one process, its CPU time in /proc/70/stat, until it exits, at
-    until or when the test makes `LOG.gone`."""
-    stat = tmp_path / "proc/70/stat"
+def chromium_at_work(tmp_path, began: float, until: float, ticks_a_second: int,
+                     pid=70, after=0.0, last=True):  # fmt: skip
+    """A Chromium process, its CPU time in /proc/PID/stat, from `after` until it
+    exits, at until or when the test makes `LOG.gone`; the last one makes it."""
+    stat = tmp_path / f"proc/{pid}/stat"
+    while time.monotonic() - began < after:
+        time.sleep(0.05)
     stat.parent.mkdir(parents=True)
+    (stat.parent / "comm").write_text("chromium\n")
     gone = tmp_path / "log.gone"
     while (spent := time.monotonic() - began) < until and not gone.exists():
-        (tmp_path / "stat").write_text(
-            f"70 (chromium) S{' 0' * 10} {int(spent * ticks_a_second)} 0 0\n")
-        os.replace(tmp_path / "stat", stat)
+        (tmp_path / f"stat{pid}").write_text(
+            f"{pid} (chromium) S{' 0' * 10} {int(spent * ticks_a_second)} 0 0\n")
+        os.replace(tmp_path / f"stat{pid}", stat)
         time.sleep(0.1)
-    gone.touch()
+    if last:
+        gone.touch()
+    shutil.rmtree(stat.parent)
 
 
 def test_slow_closes_and_a_chromium_that_stays_hold_the_stop_5_seconds_in_all(tmp_path):
@@ -245,6 +254,71 @@ def test_a_chromium_at_work_on_its_quit_holds_the_stop_until_it_ends(tmp_path):
     assert log.index("kill 70") > log.index("wmctrl -i -c 42")
 
 
+def test_the_wait_for_a_chromium_at_work_runs_no_command(tmp_path):
+    # Measured: in a resumed microVM a wait that ran pgrep, id, and sleep every 0.1 s
+    # took 40 to 70 % of a CPU from Chromium's quit, and the stop took 18 to 27 s.
+    began = time.monotonic()
+    work = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 3, 50))
+    work.start()
+    log = run_stop(tmp_path, quits=False)
+    work.join()
+    took = time.monotonic() - began
+    end = len(log) - log[::-1].index("pgrep -U desktop -x chromium")
+    waited = log[log.index("wmctrl -i -c 42") + 1 : end]
+    new = subprocess.run(["bash", "-c", "[ ${BASH_VERSINFO[0]} -lt 4 ]"]).returncode
+    forks = ("id",) + ("sleep",) * new  # bash 3 reads no fraction of a second
+    assert not [line for line in waited if line.startswith(forks)], waited
+    asked = [line for line in waited if line.startswith("pgrep")]
+    assert len(asked) <= took + 2, f"pgrep {len(asked)} times in {took:.1f} s"
+
+
+def test_a_child_born_during_the_quit_holds_the_stop_while_it_works(tmp_path):
+    began = time.monotonic()
+    first = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 2, 1),
+                             kwargs={"last": False})  # fmt: skip
+    child = threading.Thread(target=chromium_at_work, args=(
+        tmp_path, began, 9, 60), kwargs={"pid": 71, "after": 1})
+    first.start(), child.start()
+    run_stop(tmp_path, quits=False)
+    took = time.monotonic() - began
+    first.join(), child.join()
+    assert took >= 8.5, f"the stop ended {took:.1f} s in, the child still at work"
+
+
+def test_a_process_that_ends_with_cpu_behind_it_hides_no_work_of_the_others(tmp_path):
+    # Review: six processes of 10000 ticks each, each replaced by a new one, took
+    # their ticks from the sum, and the stop ended at 5 s while one still worked.
+    def stat(pid, ticks):
+        (tmp_path / f"proc/{pid}").mkdir(parents=True, exist_ok=True)
+        (tmp_path / f"proc/{pid}/comm").write_text("chromium\n")
+        (tmp_path / f"stat{pid}").write_text(
+            f"{pid} (chromium) S{' 0' * 10} {ticks} 0 0\n")
+        os.replace(tmp_path / f"stat{pid}", tmp_path / f"proc/{pid}/stat")
+
+    stat(70, 0)
+    for pid in range(71, 77):
+        stat(pid, 10000)
+    began = time.monotonic()
+
+    def work():
+        replaced = 0
+        while (spent := time.monotonic() - began) < 9:
+            stat(70, int(spent * 50))
+            while replaced < min(6, int(spent / 0.8)):
+                stat(81 + replaced, 0)
+                shutil.rmtree(tmp_path / f"proc/{71 + replaced}")
+                replaced += 1
+            time.sleep(0.05)
+        (tmp_path / "log.gone").touch()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    run_stop(tmp_path, quits=False)
+    took = time.monotonic() - began
+    worker.join()
+    assert took >= 8.5, f"the stop ended {took:.1f} s in, a process still at work"
+
+
 def test_a_chromium_at_work_for_good_holds_the_stop_to_the_cap(tmp_path):
     began = time.monotonic()
     work = threading.Thread(target=chromium_at_work, args=(tmp_path, began, 14, 50))
@@ -257,7 +331,7 @@ def test_a_chromium_at_work_for_good_holds_the_stop_to_the_cap(tmp_path):
 
 
 def test_the_runtime_gives_the_stop_the_quits_cap_and_xvncs_3_seconds():
-    cap = int(re.search(r"began \+ (\d+)\)\) \] \|\| return 0", SCRIPT)[1])
+    cap = int(re.search(r"began \+ (\d+)\)\) \] \|\| break", SCRIPT)[1])
     assert "for _ in $(seq 30); do pgrep -U \"$(id -u)\" -x Xvnc" in SCRIPT
     assert base.SCREEN_SECONDS >= cap + 3 + 5, (cap, base.SCREEN_SECONDS)
 

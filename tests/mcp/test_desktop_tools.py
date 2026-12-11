@@ -1,5 +1,7 @@
 import json
 import struct
+import threading
+import time
 from base64 import b64decode
 
 from hostbox.client.client import Client, HostboxError
@@ -109,3 +111,24 @@ def test_an_agent_asks_for_a_person_and_is_blind_while_they_hold_it(agent, hostb
 def test_desktop_start_says_a_screenshot_is_one_colour_until_the_browser_draws():
     said = next(tool.description for tool in TOOLS if tool.name == "desktop_start")
     assert "one colour until the browser draws" in said and "huge pages" in said
+
+
+def test_a_request_for_a_person_says_to_wait_for_it_to_clear(agent):
+    agent.tool("create_machine", name="d", templateId="desktop")
+    agent.tool("desktop_start", machine="d")
+    asked = agent.tool("desktop_request_human", machine="d", reason="a passkey")
+    # Before the person comes, as after they hand back: control alone tells nothing.
+    assert asked["controller"] == "agent" and asked["humanRequested"]
+    said = next(x.description for x in TOOLS if x.name == "desktop_request_human")
+    assert "until humanRequested is null" in said and "controller is agent" not in said
+    assert "desktop_status with wait_seconds" in said
+
+
+def test_desktop_status_waits_in_one_call_for_the_person(agent, hostbox):
+    agent.tool("create_machine", name="d", templateId="desktop")
+    agent.tool("desktop_start", machine="d")
+    agent.tool("desktop_request_human", machine="d", reason="a passkey")
+    began, clear = time.monotonic(), {"action": "clear_request"}
+    threading.Timer(0.5, owner(hostbox).desktop, ("d", clear)).start()
+    said = agent.tool("desktop_status", machine="d", wait_seconds=30)
+    assert said["humanRequested"] is None and 0.5 < time.monotonic() - began < 3

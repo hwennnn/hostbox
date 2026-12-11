@@ -537,8 +537,9 @@ class Client:
         self.request("DELETE", lease_path(machine, lease))
 
     def desktop(self, machine: str, body: dict) -> dict:
-        stopping = body.get("action") == "stop"
+        stopping, waits = body.get("action") == "stop", body.get("waitSeconds", 0)
         timeout = (DESKTOP_STOP_SECONDS + EXEC_MARGIN_SECONDS, 5) if stopping else None
+        timeout = (waits + EXEC_MARGIN_SECONDS, 5) if waits else timeout
         path = f"{machine_path(machine)}/desktop"
         return self.request("POST", path, body=body, timeout=timeout)
 

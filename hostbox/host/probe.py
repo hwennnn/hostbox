@@ -98,6 +98,7 @@ class HostFacts:
     hostboxd: str = ""
     firewall: str = ""
     firewall_wanted: str = ""
+    disk_free_mib: int | None = None
     needrestart: str | None = None  # The mode needrestart's config gives, "?" unread
     nat_missing: str = ""
     guests_mib: int | None = 0
@@ -147,11 +148,13 @@ def probe(
     holder = _port_holder(proc, port)
     client = run(CLIENT)  # podman-docker's answers `docker version` with podman's
     engine = "" if client.startswith("podman") else run(ENGINE_VERSION).strip()
+    free_mib = _free_mib(root / "var/lib/hostbox")
     return HostFacts(
         mem_total_mib=_mib(meminfo, "MemTotal"),
         mem_available_mib=_mib(meminfo, "MemAvailable"),
         cpus=os.process_cpu_count() or 1,
-        disk_free_gib=_free_gib(root / "var/lib/hostbox"),
+        disk_free_gib=free_mib // 1024,
+        disk_free_mib=free_mib,
         kvm_failed=_kvm_failed(root / "dev/kvm"),
         virt=run(("systemd-detect-virt", "--vm")).strip() or "none",
         system=run(("uname", "-s")).strip(),
@@ -397,10 +400,10 @@ def _mib(meminfo: str, field: str) -> int | None:
     return int(found[1]) // 1024 if found else None
 
 
-def _free_gib(path: Path) -> int:
+def _free_mib(path: Path) -> int:
     while not path.exists():
         path = path.parent
-    return shutil.disk_usage(path).free // 2**30
+    return shutil.disk_usage(path).free // 2**20
 
 
 def _pool_gib(root: Path) -> int:

@@ -35,7 +35,8 @@ def given(tmp_path, monkeypatch):
     def fstat(descriptor):
         found = real_fstat(descriptor)
         uid = dict(runtime.chowned).get(found.st_ino, found.st_uid)
-        return os.stat_result((*found[:4], uid, uid, *found[6:10]))
+        fields = (*found[:4], uid, uid, *found[6:10])
+        return os.stat_result(fields, {"st_blksize": found.st_blksize})
 
     async def api(*_):
         pass

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+from contextlib import suppress
 from typing import Annotated, Literal
 
 from fastapi import Request, Response
@@ -10,6 +11,7 @@ from pydantic import Field
 from hostbox.api import wire
 from hostbox.api.auth import CALLER, RULES, SESSION_KEY, WIDE, linked, refuse_to_act
 from hostbox.api.errors import ApiError
+from hostbox.api.exec import client_gone
 from hostbox.api.files import running, seated
 from hostbox.api.pair import digest
 from hostbox.domain import types as t
@@ -25,6 +27,8 @@ from hostbox.runtime.base import (
 )
 
 SECONDS = 30
+POLL = 5  # seconds between a wait's looks at the machine and the screen: no stir
+WAITS = 32  # on the host at once
 OUTPUT_CAP = 64 * 2**20
 STDERR_MOST = 8 * 2**10  # read for the log line, which shows its first 512 characters
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -190,6 +194,8 @@ async def desktop(request: Request, id: str) -> Response:
     body, state = wire.Desktop.parse(await request.body()), request.app.state
     if body.action == "request_human" and body.reason is None:
         raise ApiError(Http.BAD_REQUEST, "reason: say what the person should do")
+    if body.waitSeconds and body.action != "status":
+        raise ApiError(Http.BAD_REQUEST, "waitSeconds: a status waits, not a change")
     person = request.scope.get(SESSION_KEY, "owner") if CALLER.get() is None else None
     if body.action in ("takeover", "handback") and person is None:
         said = f"{body.action} is a person's, from the dashboard's viewer, not a token"
@@ -198,6 +204,8 @@ async def desktop(request: Request, id: str) -> Response:
         said = f"a watch link watches, takes control, and hands back; not {body.action}"
         raise ApiError(Http.PERMISSION_DENIED, said)
     machine = with_desktop(state, id)
+    if body.waitSeconds:  # None: its caller has gone, and reads nothing
+        return await waited(request, id, body, person) or Response(status_code=204)
     if body.action not in ("status", "start", "stop"):
         async with seated(state, machine):
             if (size := await screen(state, machine)) is None:
@@ -220,10 +228,146 @@ async def desktop(request: Request, id: str) -> Response:
             if code != 0:
                 raise did_not("stop", code)
         if size is None:
-            state.controls.pop(machine.id, None)
+            (gone := state.controls.pop(machine.id, None)) and gone.stir()
             return JSONResponse(shown(None, (None, None)))
         control = state.controls.of(machine.id, machine.instance_id)
         return JSONResponse(shown(control, size, person))
+
+
+async def shared_look(state, machine, control) -> tuple | None:
+    """The size of the screen, from one look in the guest under one seat that every
+    wait on this desktop shares; a look that fails leaves the last found as it was."""
+    async def look():
+        async with seated(state, machine):
+            size = await screen(state, machine)
+        control.size, control.sized = size, asyncio.get_running_loop().time()
+        return size
+
+    if (reading := control.reading) is None or reading.done():
+        reading = control.reading = asyncio.ensure_future(look())
+    control.readers += 1
+    try:
+        return await asyncio.shield(reading)
+    finally:
+        control.readers -= 1
+        if not control.readers:  # its seat goes with the last that waits on it,
+            if control.reading is reading:  # and no later reader joins it as it ends
+                control.reading = None
+            reading.cancel()
+
+
+async def screen_ended(state, machine, control) -> bool:
+    """A wait's look for a screen that has ended."""
+    with suppress(ApiError):
+        return await shared_look(state, machine, control) is None
+    return False
+
+
+STOPPED = None, (None, None)  # a screen that stopped: running false, no size
+
+
+async def answered(state, id, machine, control, person, gone) -> Response | None:
+    """A wait's answer: a stop or an end of its screen is said with no look, and
+    otherwise the size is the last look's where it is at most two slices old, or one
+    look that all the waits woken with it share. While that look is out, a stop, the
+    machine's stop, and the caller's going still answer within a slice."""
+    loop, first = asyncio.get_running_loop(), asyncio.FIRST_COMPLETED
+    look = stirred = None
+    size = control.size
+    try:
+        if loop.time() - control.sized > 2 * POLL:
+            look = asyncio.ensure_future(shared_look(state, machine, control))
+            while not look.done():
+                moved = control.moved  # taken before the state is read, as in a wait
+                if state.controls.get(machine.id) is not control:
+                    break
+                with_desktop(state, id)  # a machine that stopped answers its error
+                stirred = asyncio.ensure_future(moved.wait())
+                ends = (look, stirred, gone)
+                await asyncio.wait(ends, timeout=POLL, return_when=first)
+                stirred.cancel()
+                if gone.done():
+                    return None
+            if state.controls.get(machine.id) is not control:  # stopped as it looked
+                return JSONResponse(shown(*STOPPED))
+            size = look.result()
+        if state.controls.get(machine.id) is not control:  # its screen stopped
+            return JSONResponse(shown(*STOPPED))
+        if size is None:
+            (ended := state.controls.pop(machine.id, None)) and ended.stir()
+            return JSONResponse(shown(*STOPPED))
+        now = state.controls.of(machine.id, machine.instance_id)
+        return JSONResponse(shown(now, size, person))
+    finally:
+        held = [each for each in (look, stirred) if each]
+        for each in held:
+            each.cancel()  # the shared look's seat goes with its last reader
+        await asyncio.gather(*held, return_exceptions=True)
+
+
+async def waited(request: Request, id: str, body: wire.Desktop, person):
+    """Waits, holding no lock or transaction, while a person is asked for or holds
+    control, until either moves, the screen or the machine stops, the seconds pass,
+    or the caller goes, which answers None, as does its going while it answers."""
+    state, loop = request.app.state, asyncio.get_running_loop()
+    machine, end = with_desktop(state, id), loop.time() + body.waitSeconds
+    control = state.controls.of(machine.id, machine.instance_id)
+    gone = asyncio.ensure_future(client_gone(request))
+    try:
+        if (seen := (control.controller, control.asked)) == ("agent", None):
+            return await answered(state, id, machine, control, person, gone)
+        if sum(each.waiting for each in state.controls.values()) >= WAITS:
+            said = f"{WAITS} calls wait for a person on this host; try again in seconds"
+            raise ApiError(Http.CONCURRENCY_LIMIT, said, True)
+        control.waiting += 1
+        try:
+            if await waiting(state, id, control, seen, end, gone) is None:
+                return None
+        finally:
+            control.waiting -= 1
+        machine = with_desktop(state, id)
+        return await answered(state, id, machine, control, person, gone)
+    finally:
+        gone.cancel()
+
+
+async def waiting(state, id, control, seen, end, gone) -> bool | None:
+    """The wait itself: True once the control moves, the screen ends, a lapse or
+    the deadline comes, or the machine stops (its error); None if the caller goes."""
+    loop, first = asyncio.get_running_loop(), asyncio.FIRST_COMPLETED
+    look = stirred = None
+    try:
+        while True:
+            # The event is taken before the state is read: a stir after the read
+            # sets this one, so no change between the two is missed.
+            moved = control.moved
+            machine = with_desktop(state, id)  # each slice, a look pending or not
+            now = state.controls.of(machine.id, machine.instance_id)
+            if now is not control or (now.controller, now.asked) != seen:
+                return True
+            if (left := end - loop.time()) <= 0:
+                return True
+            if lapses := control.lapses():  # the waiter times a lapse itself
+                left = min(left, (lapses - state.controls.clock()).total_seconds())
+            if look is None and loop.time() >= control.looked + POLL:
+                control.looked = loop.time()  # a look a desktop, not a waiter
+                look = asyncio.ensure_future(screen_ended(state, machine, control))
+            stirred = asyncio.ensure_future(moved.wait())
+            waits = {stirred, gone, *([look] if look else [])}
+            slice_ = max(min(left, POLL), 0)
+            await asyncio.wait(waits, timeout=slice_, return_when=first)
+            stirred.cancel()
+            if gone.done():
+                return None
+            if look and look.done():
+                over, look = not look.cancelled() and look.result(), None
+                if over:
+                    return True
+    finally:
+        held = [each for each in (look, stirred) if each]
+        for each in held:
+            each.cancel()  # a look's seat goes with it, the waiter's cancel too
+        await asyncio.gather(*held, return_exceptions=True)
 
 
 async def ended(state, machine) -> bool:
@@ -263,6 +407,7 @@ async def changed(state, control, body: wire.Desktop, person, machine) -> None:
     else:
         asked = body.action == "request_human"
         control.asked = asked and {"reason": body.reason, "at": wire.stamp(now)} or None
+        control.stir()
 
 
 def shown(control, size: tuple, person: str | None = None) -> dict[str, object]:

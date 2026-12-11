@@ -9,7 +9,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from hostbox.api import wire
+from hostbox.api import desktop, wire
 from hostbox.api.auth import RULES, WIDE
 from hostbox.api.desktop import OFF, did_not, screen, script, unheld, with_desktop
 from hostbox.api.errors import ApiError
@@ -18,6 +18,7 @@ from hostbox.domain.errors import HttpErrorCode as Http
 
 SNAPSHOT_MOST = 320 * 2**10  # the broker cuts its text at 256 KiB, and 20 tabs
 USAGE, UNSERVED, STALE, COVERED, REFUSED, KILLED, CRASHED, ENDED = range(2, 10)
+LATE = 124  # each runtime's code for a command it ended at its deadline
 KEYS = ("Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowLeft", "ArrowUp",
         "ArrowRight", "ArrowDown", "Home", "End", "PageUp", "PageDown", "Space")
 NEEDS = {"click": {"ref"}, "type": {"ref", "text"}, "press": {"key"},
@@ -85,9 +86,22 @@ async def broker(state, machine, *args: str, stdin: bytes | None = None) -> byte
         raise starved(machine, out, code == ENDED)
     if code == CRASHED:
         raise ApiError(Http.OPERATION_CONFLICT, CRASH, False)
+    if code == LATE:
+        raise late(machine, args[0])
     if code != 0:
         raise did_not(f"browser {args[0]}", code)
     return out
+
+
+def late(machine, asked: str) -> ApiError:
+    """A guest just resumed, or on a loaded host, can take past the deadline to answer
+    its first call and seconds the next: a snapshot read nothing, an action may have
+    acted."""
+    said = f"the browser in {machine.name} did not answer within {desktop.SECONDS} s"
+    if asked == "snapshot":
+        return ApiError(Http.OPERATION_CONFLICT, f"{said}; call it again", True)
+    said += "; it may have acted: take a browser_snapshot to see before you call again"
+    return ApiError(Http.OPERATION_CONFLICT, said, False)
 
 
 def starved(machine, out: bytes, ended: bool = False) -> ApiError:

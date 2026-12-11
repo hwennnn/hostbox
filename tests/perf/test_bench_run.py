@@ -303,11 +303,12 @@ def test_a_firecracker_machine_is_held_by_its_record_and_its_disk(tmp_path):
         assert asyncio.run(held_by(view(), "m-a")) == 2
 
 
-def test_a_firecracker_memory_image_is_the_size_of_its_files(tmp_path):
+def test_a_firecracker_memory_image_is_the_blocks_its_files_hold(tmp_path):
     image = tmp_path / "installs" / "ours" / "images" / "m-a"
     image.mkdir(parents=True)
     (image / "mem").write_bytes(b"x" * 300)
     (image / "state").write_bytes(b"x" * 20)
     (image.parent / ".m-b").mkdir()
     listed = asyncio.run(runtime_view("firecracker", "ours", tmp_path)().list_images())
-    assert [(i.machine_id, i.size_bytes) for i in listed] == [("m-a", 320)]
+    held = sum(f.stat().st_blocks * 512 for f in image.iterdir())
+    assert [(i.machine_id, i.size_bytes) for i in listed] == [("m-a", held)]

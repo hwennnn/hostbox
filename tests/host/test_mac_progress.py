@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from argparse import Namespace
 from itertools import pairwise
@@ -13,7 +14,7 @@ from hostbox.host.mac import GIB, Vm, template
 from hostbox.host.signed import kept
 from hostbox.host.steps import Steps
 
-BOUND, SILENT = 0.15, 0.8
+BOUND, SILENT, TICK, GIVE_UP = 0.15, 0.8, 0.02, 20
 DIGEST = hashlib.sha256(b"release").hexdigest()
 LISTED = ("message", "mounts", "portForwards", "ssh")
 KEY = hashlib.sha256(mac.IMAGE["location"].encode()).hexdigest()
@@ -22,11 +23,14 @@ import os, pathlib, sys, time
 argv, home = sys.argv[1:], pathlib.Path(os.environ["HOME"])
 made, silent, err = home / "made", float(os.environ["SILENT"]), sys.stderr
 def quiet(grow=None):
-    deadline = time.monotonic() + silent
-    while time.monotonic() < deadline:
+    now = lambda: float((home / "clock").read_text())
+    deadline, give_up = now() + silent, time.monotonic() + float(os.environ["GIVE_UP"])
+    while now() < deadline:
         if grow:
             with grow.open("ab") as file:
                 file.write(bytes(2**20))
+        if time.monotonic() > give_up:
+            sys.exit("no step watched this wait")
         time.sleep(0.05)
 if argv == ["--version"]:
     print("limactl version 2.2.1")
@@ -59,16 +63,42 @@ elif argv[-2:] == ["host", "status"]:
 """
 
 
-class Stamped:
-    """stderr, each line with the moment it was written."""
+class Lockstep:
+    """The install's clock, which moves a tick each time a step's watch looks at
+    it and at no other time, so a stretch is long by what the install waits on
+    and not by how the host schedules it. A wait no step watches never ends."""
 
-    def __init__(self):
-        self.lines, self.partial = [], ""
+    def __init__(self, path):
+        self.now, self.path = 0.0, path
+        self.moved(0.0)
+
+    def moved(self, by):
+        self.now += by
+        (new := self.path.with_suffix(".new")).write_text(repr(self.now))
+        new.replace(self.path)
+
+    def __call__(self):
+        if threading.current_thread() is not threading.main_thread():
+            self.moved(TICK)
+        return self.now
+
+    def wait(self, seconds):
+        until, give_up = self.now + seconds, time.monotonic() + GIVE_UP
+        while self.now < until:
+            assert time.monotonic() < give_up, "no step watched this wait"
+            time.sleep(0.005)
+
+
+class Stamped:
+    """stderr, each line with the moment on the install's clock it was written."""
+
+    def __init__(self, clock):
+        self.lines, self.partial, self.clock = [], "", clock
 
     def write(self, text):
         self.partial += text
         *done, self.partial = self.partial.split("\n")
-        self.lines += [(time.monotonic(), line) for line in done]
+        self.lines += [(self.clock.now, line) for line in done]
         return len(text)
 
     def flush(self):
@@ -86,28 +116,29 @@ def test_no_stretch_of_a_mac_install_is_silent_for_long(tmp_path, monkeypatch):
     for name, value in (
         ("PATH", f"{bin}{os.pathsep}{os.environ['PATH']}"), ("HOME", str(tmp_path)),
         ("SILENT", str(SILENT)), ("KEY", KEY), ("DIGEST", DIGEST),
-        ("LISTED", json.dumps(vm)),
+        ("LISTED", json.dumps(vm)), ("GIVE_UP", str(GIVE_UP)),
     ):  # fmt: skip
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(mac, "STEPS", Steps(tick=0.02, still=BOUND))
-    monkeypatch.setattr(cli, "kept", lambda *a: time.sleep(SILENT) or kept(*a))
-    monkeypatch.setattr(sys, "stderr", err := Stamped())
+    clock = Lockstep(tmp_path / "clock")
+    monkeypatch.setattr(mac, "STEPS", Steps(clock, tick=TICK, still=BOUND))
+    monkeypatch.setattr(cli, "kept", lambda *a: clock.wait(SILENT) or kept(*a))
+    monkeypatch.setattr(sys, "stderr", err := Stamped(clock))
     tarball = tmp_path / "hostbox-0.1.0-linux-arm64.tar.gz"
     tarball.write_bytes(b"release")
     flags = dict(force=False, adopt=False, resize=False, expose=False, yes=False,
                  require_vm=False, runtime=None, pool_gib=None, dirty_limits=None,
                  pool_mem_mib=None, source=tarball, sha256=DIGEST,
                  measure_dirty_limits=False)  # fmt: skip
-    began = time.monotonic()
     assert cli.install(
         None, Namespace(**flags), facts=lambda: cli.Facts(8, 16 * GIB, "arm64", "15.1",
-        False), run=strict, taken=lambda: None, ready=lambda: time.sleep(SILENT),
+        False), run=strict, taken=lambda: None, ready=lambda: clock.wait(SILENT),
         save=lambda *_: None,
     ) == 0, err.lines  # fmt: skip
-    times = [began, *(at for at, _ in err.lines), time.monotonic()]
+    times = [0.0, *(at for at, _ in err.lines), clock.now]
     gaps = [later - sooner for sooner, later in pairwise(times)]
     said = [line for _, line in err.lines]
-    assert max(gaps) < BOUND + 0.3, said
+    assert clock.now > 6 * SILENT, said
+    assert max(gaps) < BOUND + 2 * TICK, said
     assert any(" MiB of 591 MiB fetched" in line for line in said), said
     inside = "hostbox: still loading the base image, "
     assert any(line.startswith(inside) for line in said), said

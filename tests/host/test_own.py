@@ -5,6 +5,7 @@ import subprocess
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from install_fakes import FACTS, release_at, tree
@@ -103,7 +104,7 @@ def writer(database, install_id):
     argv = [sys.executable, "-c", HOLDS, str(database), install_id]
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as held:
         held.stdout.readline()
-        yield
+        yield held
 
 
 def refused_untouched(machine, operation, *given):
@@ -225,6 +226,61 @@ def test_a_proven_database_proves_its_sqlite_sidecars(box, machine, release, new
     assert tree(machine.root) == before
     host.rollback(box)
     assert not shm.exists()
+
+
+def crashed(tmp_path, left):
+    """A store whose WAL holds `new`, committed by a writer killed before it closed."""
+    database, shm = tmp_path / "hostbox.sqlite3", tmp_path / "hostbox.sqlite3-shm"
+    host.seed(database, "old")
+    if left != "no WAL":
+        with writer(database, "new") as held:
+            held.kill()
+        shm.unlink()
+        "folder" in left and shm.mkdir()
+    return database
+
+
+@pytest.mark.parametrize("left", ["no WAL", "no -shm", "folder", "folder, removed"])
+def test_a_crashed_writers_commits_are_read_and_no_file_changes(tmp_path, left):
+    database, before = crashed(tmp_path, left), tree(tmp_path)
+    if left == "folder, removed":
+        host.database_id(database)
+        Path(f"{database}-shm").rmdir()
+    assert host.database_id(database) == ("old" if left == "no WAL" else "new")
+    assert tree(tmp_path) == before
+
+
+def test_a_writer_that_crashes_as_the_read_begins_keeps_its_wal(tmp_path, monkeypatch):
+    # Review: with no WAL seen, a writer that committed and crashed before the read
+    # took its lock had its WAL folded in and removed by the read's close.
+    database, seen = tmp_path / "hostbox.sqlite3", {}
+    host.seed(database, "old")
+    connect = sqlite3.connect
+
+    class Late(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "BEGIN" and not seen:
+                with writer(database, "new") as held:
+                    held.kill()
+                seen.update(tree(tmp_path))
+            return super().execute(sql, *args)
+
+    late = lambda *a, **k: connect(*a, **k, factory=Late)  # noqa: E731
+    monkeypatch.setattr(sqlite3, "connect", late)
+    assert host.database_id(database) == "new"
+    assert seen and tree(tmp_path) == seen
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_a_wal_that_is_not_a_file_is_refused(tmp_path, kind):
+    """Its commits are the store's truth, so the main file alone is not read."""
+    wal = Path(f"{(database := crashed(tmp_path, 'no -shm'))}-wal")
+    wal.unlink()
+    wal.mkdir() if kind == "folder" else wal.symlink_to(tmp_path / "gone")
+    before = tree(tmp_path)
+    with pytest.raises(sqlite3.OperationalError, match="-wal is not a file"):
+        host.snapshot(database).__enter__()
+    assert tree(tmp_path) == before and (wal.is_dir() or wal.is_symlink())
 
 
 def test_a_rollback_takes_the_exec_ids_an_older_release_cannot_prove(

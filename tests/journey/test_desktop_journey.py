@@ -157,3 +157,15 @@ def test_the_record_of_a_create_is_on_disk_before_the_journey_is_killed(tmp_path
     journey.send_signal(signal.SIGTERM)
     assert journey.wait(10) == -signal.SIGTERM
     assert record.read_text() == "made machine:m_1\n"
+
+
+def test_journey_sh_names_the_machine_by_its_journey_after_earlier_steps(tmp_path):
+    script = (Path(__file__).parents[2] / "scripts/journey.sh").read_text()
+    shell = "".join(re.search(rf"\n({f}\(\) .*?\n\}}\n)", script, re.S)[1]
+                    for f in ("step", "desktop"))  # fmt: skip
+    stubs = (f"home={tmp_path} desktop=browser name=jr-web n=1 target=h own= all=\n"
+             "now() { echo 0; }\ntokens() { :; }\ntrack() { :; }\nhb() { :; }\n"
+             "token_of() { :; }\npython3() { echo \"machine $2\" >&2; }\n")
+    run = subprocess.run(["sh", "-c", shell + stubs + "step token tokens\ndesktop"],
+                         capture_output=True, text=True)  # fmt: skip
+    assert run.stderr == "machine jr-web-1\n", run.stdout + run.stderr

@@ -347,6 +347,7 @@ def started_runtime(
         holding=(lambda template_id: True) if installed else None, uids=uids,
         made=lambda: builds.tagging(dirs().data, False, RuntimeUnavailable),
         proxy_built=lambda *seen: builds.proxy_image(dirs().data, *seen),
+        proxy_pulled=lambda image: builds.pulled(dirs().data, image),
         before=frozenset(found.get("images", ())), named=named,
         execs=dirs().run / "execs",
     )  # fmt: skip

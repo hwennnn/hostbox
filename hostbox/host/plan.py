@@ -313,7 +313,7 @@ def isolation_statement(
         limits = LIMITS[disk_limit]
         return SHARED_KERNEL_STATEMENT.format(limits=limits, **vars(wall))
     lines = [VM_STATEMENT]
-    if nested:
+    if nested or apple_vm:
         lines.append(NESTED_LINE)
     if apple_vm:
         lines.append(SIXTY_LINE)
@@ -328,6 +328,6 @@ def isolation(
 ) -> dict[str, object]:
     return {
         "boundary": wall.boundary,
-        "nested": nested,
+        "nested": nested or apple_vm,
         "statement": isolation_statement(wall, nested, disk_limit, apple_vm),
     }

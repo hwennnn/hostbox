@@ -14,6 +14,7 @@ from hostbox.api.auth import (
     PUBLIC,
     admit,
     admitted,
+    challenge,
     jar,
     note_use,
     owner_token,
@@ -26,6 +27,7 @@ from hostbox.api.journal import Logged
 from hostbox.api.limits import FAILED, BodyCap, Limits, Release, unended
 from hostbox.api.lookup import FOUND
 from hostbox.api.mcp import Lapsing, serve
+from hostbox.api.oauth import OAUTH
 from hostbox.api.pair import Pairing
 from hostbox.api.ports import PORT, SCREEN, port_stream, vnc_stream
 from hostbox.api.routes import ROUTES, refresh_templates, ulid
@@ -140,14 +142,14 @@ def create_app(
     app.state.sampler, app.state.firewall = sampler, firewall
     app.state.host, app.state.now = host, now
     app.state.loopback, app.state.names = admitted(port, host.allowed_hosts)
-    app.state.pairing, app.state.token = Pairing(), token
+    app.state.pairing, app.state.token, app.state.grants = Pairing(), token, {}
     app.state.cookie, app.state.link = jar(store.meta.install_id)
     app.state.token_file, app.state.token_seen = token_file, None
     app.state.templates, app.state.templates_at = (), 0.0
     app.state.seats, app.state.running = Seats(), {}
     app.state.tickets, app.state.controls, app.state.links = {}, Controls(), {}
     app.state.limits, app.state.batches = (limits := Limits()), Batches(app)
-    for method, path, handler in (*ROUTES, *RUNS):
+    for method, path, handler in (*ROUTES, *RUNS, *OAUTH):
         app.add_api_route(path, handler, methods=[method])
     app.add_api_websocket_route(PORT, port_stream)
     app.add_api_websocket_route(SCREEN, vnc_stream)
@@ -202,7 +204,7 @@ def create_app(
         if unended(request):
             response.headers["Connection"] = "close"
         if response.status_code == 401 and request.url.path == MCP:
-            response.headers["WWW-Authenticate"] = "Bearer"
+            response.headers["WWW-Authenticate"] = challenge(request)
         return response
 
     app.add_middleware(Lapsing, store=store)

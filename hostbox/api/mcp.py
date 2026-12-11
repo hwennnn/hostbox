@@ -1,16 +1,30 @@
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import HTTPConnection
 
-from hostbox.api.auth import CALLER, ENDED, HOLDER, MCP, TOKEN_POLL_SECONDS, token_ended
+from hostbox.api.auth import (
+    CALLER,
+    ENDED,
+    HOLDER,
+    MCP,
+    TOKEN_POLL_SECONDS,
+    challenge,
+    token_ended,
+)
+from hostbox.api.desktop import WAITS
 from hostbox.api.errors import ApiError
 from hostbox.api.exec import client_gone
 from hostbox.api.limits import WITHIN
 from hostbox.domain.errors import HttpErrorCode as Http
 
 MIRRORED = ("mcp-protocol-version", "mcp-method", "mcp-name")
+WAITING = ThreadPoolExecutor(2 * WAITS, "mcp-wait")  # those past WAITS are refused
 
 
 class Leaves(list):
@@ -43,9 +57,11 @@ async def serve(request: Request) -> Response:
         within["Host"] = host
     leaves, scope = Leaves(), (token.scope.value, token.machine_id)
     mirrored = {k: request.headers[k] for k in MIRRORED if k in request.headers}
-    work = asyncio.ensure_future(run_in_threadpool(
-        request.app.state.mcp, url, value, within, *scope, mirrored, body, leaves
-    ))  # fmt: skip
+    call = request.app.state.mcp, url, value, within, *scope, mirrored, body, leaves
+    if waits(body):  # on threads of their own, so a wait never holds another's
+        work = asyncio.get_running_loop().run_in_executor(WAITING, *call)
+    else:
+        work = asyncio.ensure_future(run_in_threadpool(*call))
     gone = asyncio.ensure_future(client_gone(request))
     try:
         await asyncio.wait((work, gone), return_when=asyncio.FIRST_COMPLETED)
@@ -61,6 +77,15 @@ async def serve(request: Request) -> Response:
     if answer is None:
         return Response(status_code=202)
     return JSONResponse(answer, status)
+
+
+def waits(body: bytes) -> bool:
+    """A desktop_status call that waits for a person."""
+    with suppress(ValueError, AttributeError, TypeError):
+        params = json.loads(body).get("params") or {}
+        waited = (params.get("arguments") or {}).get("wait_seconds")
+        return params.get("name") == "desktop_status" and bool(waited)
+    return False
 
 
 class Lapsing:
@@ -99,5 +124,6 @@ class Lapsing:
             return None
         id = scope["state"]["id"]
         response = ApiError(Http.INVALID_KEY, ENDED).render(id)
-        response.headers.update({"X-Request-Id": id, "WWW-Authenticate": "Bearer"})
+        asked = challenge(HTTPConnection(scope))
+        response.headers.update({"X-Request-Id": id, "WWW-Authenticate": asked})
         await response(scope, receive, send)

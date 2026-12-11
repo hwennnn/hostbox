@@ -360,7 +360,7 @@ def test_on_a_phone_the_counts_keep_a_dot_between_run_and_err(owner):
 
 
 def test_a_machine_that_asks_for_a_person_comes_first_and_links_its_screen(owner):
-    running(owner, "alpha")
+    alpha = running(owner, "alpha")
     made = owner.post("/v1/machines", json={"name": "zed", "templateId": "big"}).json()
     while owner.get(f"/v1/operations/{made['id']}").json()["state"] != "succeeded":
         pass
@@ -370,9 +370,10 @@ def test_a_machine_that_asks_for_a_person_comes_first_and_links_its_screen(owner
     asked = owner.post(desk, json={"action": "request_human", "reason": reason})
     assert asked.json()["humanRequested"]["reason"] == reason
     page = owner.get("/").text
-    assert list(rows(page, "machine").values())[0].startswith('<td class="name">zed')
+    first = list(rows(page, "machine").values())[0]
+    assert first.startswith(f'<td class="name"><a href="/m/{zed}">zed')
     line = re.search(r'<tr class="errline asking"[^>]*>(.*?)</tr>', page).group(1)
-    assert "Asks for a person" in line and f'href="/m/{zed}/screen"' in line
+    assert "Asks for a person" in line and f'<a href="/m/{zed}">open zed</a>' in line
     assert "&lt;b&gt;a passkey&lt;/b&gt; " + "x" * 239 in line and "<b>a" not in line
     assert re.search(r">\d+s</span> ago", line)
     needs = page.split('id="needs"')[1].split("</aside>")[0]
@@ -381,4 +382,5 @@ def test_a_machine_that_asks_for_a_person_comes_first_and_links_its_screen(owner
     owner.post(desk, json={"action": "clear_request"})
     page = owner.get("/").text
     assert "Asks for a person" not in page and "asks for a person" not in page
-    assert list(rows(page, "machine").values())[0].startswith('<td class="name">alpha')
+    first = list(rows(page, "machine").values())[0]
+    assert first.startswith(f'<td class="name"><a href="/m/{alpha}">alpha')

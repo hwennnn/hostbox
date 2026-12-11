@@ -1,10 +1,8 @@
-import shutil
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
-from os.path import isfile, islink
+from contextlib import contextmanager
+from os.path import islink
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from hostbox import durable
 from hostbox.host import own
@@ -44,28 +42,13 @@ def adopting(box: Box) -> None:
 @contextmanager
 def reading(path: Path) -> Iterator[sqlite3.Connection]:
     try:
-        with snapshot(path) as data:
+        with own.snapshot(path) as data:
             yield data
     except sqlite3.Error as why:
         raise Failed(
             f"cannot read whether this host has run a guest from {path}: {why}; "
             "this is a bug in hostbox, so report this line"
         ) from why
-
-
-@contextmanager
-def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
-    wal, shm = f"{path}-wal", f"{path}-shm"
-    with TemporaryDirectory() as folder:
-        place = f"{path.as_uri()}?mode=ro&readonly_shm=1"
-        if not (isfile(wal) and isfile(shm)):
-            place = (copy := Path(folder) / path.name).as_uri()
-            # A connection opened now only moves frames out of the WAL: copy it first.
-            for part, twin in ((wal, f"{copy}-wal"), (str(path), copy)):
-                if isfile(part):
-                    shutil.copyfile(part, twin)
-        with closing(sqlite3.connect(place, uri=True)) as data:
-            yield data
 
 
 def save(box: Box, version: str, result: bytes) -> None:

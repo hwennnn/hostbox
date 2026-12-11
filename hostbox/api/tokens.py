@@ -26,7 +26,8 @@ def shown(tx, token: t.Token) -> dict[str, object]:
 
 
 def mint(
-    tx, body: wire.NewToken, now: datetime, made_by: t.TokenId | None = None
+    tx, body: wire.NewToken, now: datetime, made_by: t.TokenId | None = None,
+    until: datetime | None = None,
 ) -> tuple[t.Token, str]:
     value = f"hba_{secrets.token_urlsafe(32)}"
     days, machine = body.expiresInDays, body.machineId
@@ -37,8 +38,8 @@ def mint(
         id=t.TokenId(f"tok_{ulid()}"), name=body.name, scope=body.scope,
         machine_id=machine and find(tx, machine).id, max_machines=body.maxMachines,
         sha256=hashlib.sha256(value.encode()).hexdigest(), created=now,
-        expires=days and now + timedelta(days=days), last_used=None, revoked=None,
-        made_by=made_by,
+        expires=until or days and now + timedelta(days=days), last_used=None,
+        revoked=None, made_by=made_by,
     )  # fmt: skip
     tx.insert_token(token)
     return token, value

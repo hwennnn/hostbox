@@ -61,6 +61,12 @@ def context() -> bytes:
     return out.getvalue()
 
 
+def base(here: Path = HERE) -> str:
+    """The image the Dockerfile builds on, pinned by its digest."""
+    file = (here / "Dockerfile").read_text()
+    return re.match(r"FROM (\S+@sha256:[0-9a-f]{64})\n", file)[1]
+
+
 def tag(here: Path = HERE) -> str:
     digest = hashlib.sha256(b"".join(path.read_bytes() for path in files(here)))
     return f"{IMAGE}:{digest.hexdigest()[:12]}"

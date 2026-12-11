@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from hostbox import durable
+from hostbox.host.own import snapshot
 
 GC = "sudo hostbox admin gc --disks --snapshots"
 ORPHANS = "leave their disks as orphans"
@@ -26,8 +27,8 @@ class Undone:
     revoked: dict[str, str] = field(default_factory=dict)
 
 
-def tables(path: Path, flags: str) -> dict[str, dict[str, dict]]:
-    with closing(sqlite3.connect(f"file:{path}?mode=ro{flags}", uri=True)) as data:
+def tables(path: Path) -> dict[str, dict[str, dict]]:
+    with snapshot(path) as data:
         data.row_factory = sqlite3.Row
         rows = {k: data.execute(f"SELECT * FROM {k}") for k in KEYS}
         return {k: {r[id]: dict(r) for r in rows[k]} for k, id in KEYS.items()}
@@ -48,11 +49,7 @@ def moved(now: dict, then: dict) -> str:
 
 
 def undone(database: Path, backup: Path) -> Undone:
-    """Read so that nothing is made beside a file, where SQLite would otherwise make a
-    WAL and leave it: the backup always, and the database when it has no WAL."""
-    wal = Path(f"{database}-wal").exists()
-    now = tables(database, "" if wal else "&immutable=1")
-    then = tables(backup, "&immutable=1")
+    now, then = tables(database), tables(backup)
     live, was = (
         {k: m for k, m in rows["machines"].items() if m["state"] != "deleted"}
         for rows in (now, then)

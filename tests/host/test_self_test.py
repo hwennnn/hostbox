@@ -68,7 +68,7 @@ def run(release, command="install"):
 
 
 def retain_execs(box, tmp_path):
-    with sqlite3.connect(box.at(host.DATABASE)) as db:
+    with closing(sqlite3.connect(box.at(host.DATABASE))) as db, db:
         db.execute("ATTACH DATABASE ? AS api", (str(tmp_path / "api.sqlite3"),))
         db.execute("INSERT OR REPLACE INTO execs SELECT * FROM api.execs")
         db.execute("INSERT OR REPLACE INTO machines SELECT * FROM api.machines")
@@ -555,3 +555,53 @@ def test_adopted_execs_dated_ahead_prove_nothing_until_one_runs_here(box):
     with closing(sqlite3.connect(database)) as data, data:
         data.execute(exec_row, ("ex_mine", _encode(datetime(2000, 1, 1, tzinfo=UTC))))
     assert cli.proof.ran_guest(box)
+
+
+def a_store(box, exit_code):
+    database = box.at(host.DATABASE)
+    database.parent.mkdir(parents=True)
+    box.at(host.INSTALL_ID).parent.mkdir(parents=True)
+    store = Store(database)
+    box.at(host.INSTALL_ID).write_text(f"{store.meta.install_id}\n")
+    with (writer := sqlite3.connect(database)):
+        row = "INSERT INTO execs VALUES ('ex_mine', 'm_gone', 'true', ?, 0, 1, ?)"
+        writer.execute(row, (exit_code, _encode(datetime.now(UTC))))
+    store.close()
+    return database, store.meta.install_id, writer
+
+
+@pytest.mark.parametrize("reader", ["evidence", "install id"])
+def test_the_store_is_read_as_its_last_writer_closes(box, monkeypatch, reader):
+    database, install_id, writer = a_store(box, exit_code=0)
+    opening = sqlite3.connect
+
+    def closing_as_it_opens(*args, **kwargs):
+        writer.close()  # hostboxd stopping folds the WAL in and removes it
+        return opening(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", closing_as_it_opens)
+    assert (cli.proof.ran_guest(box) if reader == "evidence"
+            else host.database_id(database) == install_id)
+    assert not Path(f"{database}-shm").exists()
+
+
+@pytest.mark.parametrize("wal", [True, False])
+def test_a_writer_during_the_read_is_not_seen(box, monkeypatch, wal):
+    (database, _, held), tried = a_store(box, exit_code=1), []
+    wal or held.close()
+
+    def write():  # another install's id and a command that succeeded, at once
+        tried.append(True)
+        with closing(sqlite3.connect(database, timeout=0)) as other:
+            other.executescript("""BEGIN; UPDATE meta SET install_id = 'other';
+            UPDATE execs SET exit_code = 0; COMMIT; PRAGMA wal_checkpoint(TRUNCATE)""")
+
+    def tracing(data, *args):  # between the reader's two statements
+        data.set_trace_callback(lambda sql: tried or "rowid >" not in sql or write())
+        return looked(data, *args)
+
+    looked = evidence.ran_guest
+    monkeypatch.setattr(evidence, "ran_guest", tracing)
+    assert not cli.proof.ran_guest(box) and tried  # or a writer it locks out
+    write()  # and nothing holds the store after it
+    held.close()

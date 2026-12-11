@@ -16,7 +16,7 @@ from test_torn_image import kept, resume
 from hostbox.runtime import firecracker as fc
 
 MIB = 2**20
-SPANS = [(0x100000000, 0x108000000), (0x200000000, 0x208000000)]
+SPANS = [(0x100000000, 0x108000000, 0), (0x200000000, 0x208000000, 0x8000000)]
 MAPS = """aaaa0000-aaab0000 r-xp 00000000 fe:01 77 /firecracker
 aaab0000-aaab2000 rw-p 00010000 fe:01 77 /firecracker
 100000000-108000000 rw-p 00000000 07:00 131 /mem (deleted)
@@ -65,7 +65,7 @@ def test_a_resume_owns_the_guests_memory_with_its_network_held_before_it_runs(
     told, ran = [], fc._run
     stood_in(runtime, monkeypatch, tmp_path, MAPS)
     monkeypatch.setattr(fc, "_run", lambda *argv: told.append(argv[3:]) or ran(*argv))
-    monkeypatch.setattr(fc, "_owned", lambda _, spans: told.append(("owned", spans)))
+    monkeypatch.setattr(fc, "_owned", lambda _, s, _i: told.append(("owned", s)))
 
     async def api(vm, method, path, body):
         told.append((method, path))
@@ -92,9 +92,21 @@ def test_a_resume_with_no_mapping_found_goes_on_and_says_so(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="writes another process's memory")
-def test_writing_a_mapping_back_keeps_its_bytes_and_makes_them_its_own(tmp_path):
+def test_writing_a_mapping_back_keeps_its_bytes_and_makes_them_its_own(
+    tmp_path, monkeypatch
+):
+    """A hole of a suspend's image is written as zeros and never read: a read of it
+    would fill the page cache with pages of zeros only to copy them."""
     image = tmp_path / "mem"
-    image.write_bytes(os.urandom(4 * MIB))
+    image.write_bytes(os.urandom(MIB) + bytes(2 * MIB) + os.urandom(MIB))
+    descriptor = os.open(image, os.O_RDWR)
+    try:
+        assert fc._sparse(descriptor) == 2 * MIB
+    finally:
+        os.close(descriptor)
+    read, preadv = [], os.preadv
+    monkeypatch.setattr(fc.os, "preadv", lambda fd, views, at: read.append(at) or
+                        preadv(fd, views, at))  # fmt: skip
     child = subprocess.Popen(
         [sys.executable, "-I", "-c", HOLDER, str(image)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -106,9 +118,11 @@ def test_writing_a_mapping_back_keeps_its_bytes_and_makes_them_its_own(tmp_path)
         assert len(spans) == 1
         process = os.open(f"/proc/{child.pid}", os.O_RDONLY | os.O_DIRECTORY)
         try:
-            fc._owned(process, spans)
+            fc._owned(process, spans, image)
         finally:
             os.close(process)
+        low = spans[0][0]
+        assert read and not [at for at in read if low + MIB <= at < low + 3 * MIB]
         smaps = Path(f"/proc/{child.pid}/smaps").read_text()
         block = smaps[smaps.index(f"{spans[0][0]:x}-") :]
         assert re.search(r"^Anonymous:\s+4096 kB", block, re.M), block[:600]
@@ -164,7 +178,7 @@ def test_a_short_write_back_goes_on_until_every_byte_is_written(tmp_path, monkey
         (at, bytes(data[:3]))) or pwrite(fd, data[:3], at))  # fmt: skip
     process = os.open(tmp_path / "proc" / "7", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fc._owned(process, [(0, 20)])
+        fc._owned(process, [(0, 20, 0)])
     finally:
         os.close(process)
     assert b"".join(data for _, data in sorted(wrote)) == memory

@@ -1,4 +1,5 @@
 import asyncio
+import ctypes
 import errno
 import fcntl
 import fnmatch
@@ -73,6 +74,7 @@ OWNED_CHUNK = 8 * 2**20
 PLACEHOLDER = re.compile(r"hostboxsec_[0-9a-f]{32}")
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+PUNCH_HOLE = 0x01 | 0x02  # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 # O_PATH is Linux's, where a microVM runs. Elsewhere no socket opens, and none is there.
 NODE = getattr(os, "O_PATH", os.O_NONBLOCK) | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -229,10 +231,12 @@ def _hosts(root: Path) -> tuple[str, ...] | None:
     return egress.listed(said) if regular and len(said) <= egress.HOSTS_MOST else None
 
 
-def _open_file(name: str, folder: int, refusal: Exception, single: bool) -> int:
+def _open_file(
+    name: str, folder: int, refusal: Exception, single: bool, flags: int = READ
+) -> int:
     """Never through a symlink. A single file has no other name to change it by."""
     try:
-        descriptor = os.open(name, READ, dir_fd=folder)
+        descriptor = os.open(name, flags, dir_fd=folder)
     except OSError as error:
         if error.errno not in (errno.ELOOP, errno.ENOENT):
             raise
@@ -267,19 +271,74 @@ def _give(
         os.close(folder)
 
 
-def _guest_spans(maps: str, size: int) -> list[tuple[int, int]]:
+def _punch(descriptor: int, at: int, length: int) -> None:
+    fallocate = getattr(durable.LIBC, "fallocate", None)
+    if fallocate is None:
+        raise OSError(errno.EOPNOTSUPP, "no fallocate here")
+    fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+    if fallocate(descriptor, PUNCH_HOLE, at, length):
+        raise OSError(ctypes.get_errno(), f"a hole at {at:#x} was not punched")
+
+
+def _sparse(descriptor: int) -> int:
+    """Punches out each run of the file's blocks that hold only zeros, and returns the
+    bytes it punched. A hole reads as the zeros it replaced, so a pass cut anywhere
+    leaves every byte as it was, and another pass punches what it did not reach."""
+    found = os.fstat(descriptor)
+    block, punched, run, at = found.st_blksize, 0, None, 0
+    held, zero = bytearray(OWNED_CHUNK // block * block), bytes(block)
+    while at < found.st_size:
+        if not (got := os.preadv(descriptor, [held], at)):
+            break
+        for k in range(0, got, block):
+            if held.startswith(zero if got - k >= block else zero[: got - k], k):
+                run = at + k if run is None else run
+            elif run is not None:
+                _punch(descriptor, run, at + k - run)
+                punched, run = punched + at + k - run, None
+        at += got
+    if run is not None:
+        _punch(descriptor, run, at - run)
+        punched += at - run
+    return punched
+
+
+def _guest_spans(maps: str, size: int) -> list[tuple[int, int, int]]:
     """The VMM's mappings of the memory file a snapshot was loaded from: the mappings
-    of one file that add up to the guest's memory."""
-    files: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    of one file that add up to the guest's memory, each with its offset in the file."""
+    files: dict[tuple[str, str], list[tuple[int, int, int]]] = {}
     for line in maps.splitlines():
-        span, _, _, device, inode, *_ = line.split()
+        span, _, offset, device, inode, *_ = line.split()
         if inode != "0":
             low, high = (int(end, 16) for end in span.split("-"))
-            files.setdefault((device, inode), []).append((low, high))
+            files.setdefault((device, inode), []).append((low, high, int(offset, 16)))
     for spans in files.values():
-        if sum(high - low for low, high in spans) == size:
+        if sum(high - low for low, high, _ in spans) == size:
             return spans
     return []
+
+
+def _holes(image: Path, offset: int, length: int) -> list[tuple[int, int]]:
+    """The holes of the image in `length` bytes from `offset`, from that offset. With
+    none found each page is read and written back."""
+    found, at = [], 0
+    with suppress(OSError):
+        descriptor = os.open(image, READ)
+        try:
+            while at < length:
+                hole = os.lseek(descriptor, offset + at, os.SEEK_HOLE) - offset
+                if hole >= length:
+                    break
+                try:
+                    at = os.lseek(descriptor, offset + hole, os.SEEK_DATA) - offset
+                except OSError as why:  # ENXIO: no data after the hole
+                    if why.errno != errno.ENXIO:
+                        break  # where this hole ends is unknown: read it
+                    at = length
+                found.append((hole, at := min(at, length)))
+        finally:
+            os.close(descriptor)
+    return found
 
 
 HELD_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
@@ -293,27 +352,41 @@ def _proc_text(process: int, name: str) -> str:
         return text.read()
 
 
-def _owned(process: int, spans: list[tuple[int, int]]) -> None:
+def _owned(
+    process: int, spans: list[tuple[int, int, int]], image: Path | None = None
+) -> None:
     """Writes each page of the spans back onto itself through the process's memory,
-    so each is the process's own and the guest faults on none of the file's."""
+    so each is the process's own and the guest faults on none of the file's. A hole
+    of the image is written as zeros unread: its read would fill the page cache with
+    pages of zeros only to copy them."""
     descriptor = os.open("mem", os.O_RDWR | os.O_CLOEXEC, dir_fd=process)
-    held = memoryview(bytearray(OWNED_CHUNK))
+    held, zeros = memoryview(bytearray(OWNED_CHUNK)), memoryview(bytes(OWNED_CHUNK))
     try:
-        for low, high in spans:
+        for low, high, offset in spans:
+            holes = _holes(image, offset, high - low) if image else []
             at = low
-            while at < high:
-                chunk = held[: min(OWNED_CHUNK, high - at)]
-                chunk = chunk[: os.preadv(descriptor, [chunk], at)]
-                if not chunk:
-                    raise OSError(f"no bytes at {at:#x}")
-                done = 0
-                while done < len(chunk):
-                    if not (wrote := os.pwrite(descriptor, chunk[done:], at + done)):
-                        raise OSError(f"no bytes written at {at + done:#x}")
-                    done += wrote
-                at += len(chunk)
+            for hole, end in [*holes, (high - low, high - low)]:
+                _written_back(descriptor, held, at, low + hole)
+                _written_back(descriptor, zeros, low + hole, at := low + end)
     finally:
         os.close(descriptor)
+
+
+def _written_back(descriptor: int, held: memoryview, at: int, high: int) -> None:
+    """Each page from `at` to `high` read into `held` and written back, or with
+    `held` read-only, its zeros written."""
+    while at < high:
+        chunk = held[: min(OWNED_CHUNK, high - at)]
+        if not held.readonly:
+            chunk = chunk[: os.preadv(descriptor, [chunk], at)]
+            if not chunk:
+                raise OSError(f"no bytes at {at:#x}")
+        done = 0
+        while done < len(chunk):
+            if not (wrote := os.pwrite(descriptor, chunk[done:], at + done)):
+                raise OSError(f"no bytes written at {at + done:#x}")
+            done += wrote
+        at += len(chunk)
 
 
 def _held_socket(jail: Path, name: str, uid: int) -> int:
@@ -1265,7 +1338,7 @@ class FirecrackerRuntime:
                 _run(*argv)
 
     def _own_memory(self, vm: _Vm) -> None:
-        size = vm.mem_mib * 2**20
+        size, image = vm.mem_mib * 2**20, self.images / vm.machine_id / "mem"
         try:
             pids = (self._group(vm) / "cgroup.procs").read_text().split()
         except FileNotFoundError:
@@ -1282,7 +1355,7 @@ class FirecrackerRuntime:
                 spans = _guest_spans(_proc_text(process, "maps"), size)
                 if spans:
                     try:
-                        return _owned(process, spans)
+                        return _owned(process, spans, image)
                     except OSError as error:
                         logging.warning("%s: its memory is not owned (%s): it runs "
                                         "on its image's pages, slower",
@@ -1576,6 +1649,14 @@ class FirecrackerRuntime:
             for name in await asyncio.to_thread(self._strays)
         ]
 
+    def _punched(self, vm: _Vm, descriptor: int) -> None:
+        """Firecracker writes the pages the guest never touched, as zeros."""
+        try:
+            _sparse(descriptor)
+        except OSError as error:
+            logging.warning("%s: its memory image keeps blocks of zeros (%s)",
+                            vm.machine_id, error)  # fmt: skip
+
     def _keep_image(self, vm: _Vm) -> None:
         temporary = self.images / f".{vm.machine_id}"
         shutil.rmtree(temporary, ignore_errors=True)
@@ -1585,8 +1666,10 @@ class FirecrackerRuntime:
             for name in ("state", "mem"):
                 os.rename(self._jail(vm) / name, temporary / name)
                 bad = base.RuntimeUnavailable(f"{vm.instance_id}: a bad {name}")
-                descriptor = _open_file(name, folder, bad, single=True)
+                descriptor = _open_file(name, folder, bad, True, READ | os.O_RDWR)
                 try:  # whatever the pinned Firecracker's default for its own sync
+                    if name == "mem":
+                        self._punched(vm, descriptor)
                     os.fsync(descriptor)
                 finally:
                     os.close(descriptor)
@@ -1633,7 +1716,7 @@ class FirecrackerRuntime:
         found = []
         for image in _listed(self.images, "[!.]*"):
             with suppress(FileNotFoundError):
-                size = sum(file.lstat().st_size for file in image.iterdir())
+                size = sum(file.lstat().st_blocks * 512 for file in image.iterdir())
                 with os.fdopen(os.open(image / "run", READ)) as file:
                     run = file.read()
                 found.append(base.ImageInfo(image.name, run, size))

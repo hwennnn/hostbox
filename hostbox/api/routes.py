@@ -31,7 +31,13 @@ from hostbox.api.auth import (
     sees,
 )
 from hostbox.api.browser import browser_action, browser_snapshot
-from hostbox.api.dashboard import dashboard, open_session, screen_page, script
+from hostbox.api.dashboard import (
+    dashboard,
+    machine_page,
+    open_session,
+    screen_page,
+    script,
+)
 from hostbox.api.desktop import desktop, desktop_action, screenshot
 from hostbox.api.egress import machine_egress
 from hostbox.api.errors import ApiError
@@ -311,6 +317,25 @@ def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
             raise ApiError(Http.SPEC_NOT_ALLOWED, message)
 
 
+DEFAULT_DISK_GIB = wire.Create.model_fields["persistentDiskGiB"].default
+
+
+def held_gib(state, tx) -> int:
+    held = sum(m.disk_gib for m in tx.live_machines())
+    freed = state.reconciler.freed
+    return held + sum(s.disk_gib for s in tx.snapshots() if s.id not in freed)
+
+
+def default_disk_gib(state, tx) -> int:
+    """The default, or what the budget can still give where disks are limited, but
+    never under 1 GiB, so that a refusal names the smallest disk."""
+    budget = state.host.disk_budget_gib
+    if state.runtime.capabilities().disk_limit:
+        taken = held_gib(state, tx) * 2**30 + state.reconciler.template_bytes
+        budget = (budget * 2**30 - taken) // 2**30
+    return max(min(DEFAULT_DISK_GIB, budget), 1)
+
+
 def refuse_full_disk(state, tx, adding_gib: int) -> None:
     used, budget = state.reconciler.disk_use_bytes, state.host.disk_budget_gib
     roots = state.reconciler.template_bytes
@@ -322,15 +347,13 @@ def refuse_full_disk(state, tx, adding_gib: int) -> None:
         raise ApiError(Http.QUOTA_EXCEEDED, f"the disk budget is spent: {taken}")
     if not state.runtime.capabilities().disk_limit:
         return
-    held = sum(m.disk_gib for m in tx.live_machines())
-    freed = state.reconciler.freed
-    held += sum(s.disk_gib for s in tx.snapshots() if s.id not in freed)
+    held = held_gib(state, tx)
     if held * 2**30 + roots + adding_gib * 2**30 > budget * 2**30:
         them = f", template roots take {roots / 2**30:.1f} GiB{ROOTS}" * bool(roots)
         raise ApiError(Http.QUOTA_EXCEEDED, (
             f"the disk budget is spent: disks and snapshots hold {held} GiB of "
             f"{budget} GiB{them}, and this needs {adding_gib} GiB more; delete a "
-            "machine or a snapshot, or ask for a smaller disk"
+            "machine or a snapshot" + ", or ask for a smaller disk" * (adding_gib > 1)
         ))  # fmt: skip
 
 
@@ -378,12 +401,12 @@ def asked_ref(state, body: wire.Create) -> str | None:
     return None
 
 
-def disk_size(source: t.Snapshot | None, body: wire.Create) -> int:
+def disk_size(state, tx, source: t.Snapshot | None, body: wire.Create) -> int:
     asked = body.persistentDiskGiB
+    if "persistentDiskGiB" not in body.model_fields_set:
+        return source.disk_gib if source else default_disk_gib(state, tx)
     if source is None:
         return asked
-    if "persistentDiskGiB" not in body.model_fields_set:
-        return source.disk_gib
     if asked < source.disk_gib:
         said = f"snapshot {source.name} needs at least {source.disk_gib}"
         raise ApiError(Http.BAD_REQUEST, f"persistentDiskGiB: {asked}; {said}")
@@ -468,7 +491,7 @@ async def create_machine(request: Request) -> Response:
             raise ApiError(Http.BAD_REQUEST, said)
         machine = replace(
             draft(template, body, now, most_vcpus(state.host)),
-            disk_gib=disk_size(source, body),
+            disk_gib=disk_size(state, tx, source, body),
             snapshot_id=source and source.id,
             token_id=caller_id(),
         )
@@ -838,6 +861,7 @@ ROUTES = (
     ("POST", "/v1/pair", pair),
     ("POST", "/v1/session", open_session),
     ("GET", "/", dashboard),
+    ("GET", "/m/{id}", machine_page),
     ("GET", "/m/{id}/screen", screen_page),
     ("GET", "/web/{name}", script),
     ("POST", "/v1/admin/tokens", create_token),

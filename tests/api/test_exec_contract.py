@@ -111,13 +111,12 @@ class Rig:
 
 
 class Listening:
-    def __init__(self, make):
+    def __init__(self, make, **more):
         held = socket.create_server(("127.0.0.1", 0))
         port = held.getsockname()[1]
         self.app = app = make(port=port)
-        config = uvicorn.Config(
-            app, log_level="critical", timeout_graceful_shutdown=0, http=Lingering
-        )
+        more = {"log_level": "critical", "http": Lingering, **more}
+        config = uvicorn.Config(app, timeout_graceful_shutdown=0, **more)
         self.server = uvicorn.Server(config)
         self.thread = Thread(target=self.server.run, args=([held],), daemon=True)
         self.thread.start()
@@ -141,8 +140,8 @@ class Listening:
 
 
 @contextmanager
-def listening(make):
-    server = Listening(make)
+def listening(make, **more):
+    server = Listening(make, **more)
     try:
         yield server
     finally:

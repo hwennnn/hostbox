@@ -204,7 +204,7 @@ def test_no_lock_a_listing_waits_on_is_held_through_a_build(gone):
         asyncio.run(world.request("DELETE", f"/containers/{found.proxy}"))
     else:
         world.proxy["Config"]["Image"] = "hostbox-egress:older"
-    world.images = {"hostbox-egress:older"}
+    world.images = {"hostbox-egress:older", docker.egress.base()}
 
     async def slow(method, path, body=None, **options):
         if method == "POST" and path.startswith("/build?"):

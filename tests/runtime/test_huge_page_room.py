@@ -142,6 +142,18 @@ def test_with_swap_a_kernel_without_swappiness_reclaims_nothing(
     assert sum("swappiness" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_a_kernel_without_memory_reclaim_says_so_once_and_asks_nothing(
+    host, caplog
+):  # Linux 5.15, as Ubuntu 22.04 runs, has no memory.reclaim to write.
+    (host / "memory.reclaim").unlink()
+    with caplog.at_level(logging.INFO):
+        assert [huge_pages.make_room(2048) for _ in range(3)] == [0, 0, 0]
+    assert not (host / "memory.reclaim").exists()
+    said = [r for r in caplog.records if "huge pages" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING]
+    assert "memory.reclaim (Linux 5.19)" in said[0].getMessage()
+
+
 def test_reclaims_that_gain_nothing_back_off_doubling_to_an_hour(host):
     assert [huge_pages.make_room(2048) for _ in range(10)] == [2048] + [0] * 9
     for pause in (60, 120, 240, 480, 960, 1920, 3600, 3600):

@@ -296,11 +296,16 @@ def test_a_browser_that_ended_says_so_and_a_start_brings_it_back(fake, monkeypat
     assert started == [["1280", "800"]] * 3
 
 
-def test_a_call_past_its_deadline_says_so_in_the_log_its_refusal_points_to(
-    fake, monkeypatch, caplog
+@pytest.mark.parametrize("asked,retryable", [
+    (("GET", PAGE, None), True),
+    (("POST", ACT, {"type": "click", "ref": "e1"}), False),
+])  # fmt: skip
+def test_a_call_past_its_deadline_is_retryable_only_where_it_acted_on_nothing(
+    fake, monkeypatch, caplog, asked, retryable
 ):
-    """A guest too slow to answer, as a microVM just resumed under load is, writes no
-    stderr before the runtime ends it, so the log line must come from hostboxd."""
+    """A microVM just resumed on a loaded host can take past 30 s to answer its first
+    call and seconds the next; a click that ran past it may have clicked. The guest
+    writes no stderr before the runtime ends it, so the log line is hostboxd's."""
     state = fake.server.app.state
     state.templates = [replace(state.templates[0], desktop=True)]
     fake.client.desktop("t", {"action": "start"})
@@ -314,9 +319,12 @@ def test_a_call_past_its_deadline_says_so_in_the_log_its_refusal_points_to(
         return await real(instance, spec)
 
     monkeypatch.setattr(fake.runtime, "exec", slow)
+    method, path, body = asked
     with pytest.raises(HostboxError) as no:
-        fake.client.request("GET", PAGE)
-    assert "hostboxd's log has more" in no.value.error["message"]
+        fake.client.request(method, path, body=body)
+    error = no.value.error
+    assert (error["code"], error["retryable"]) == ("operation_conflict", retryable)
+    assert "did not answer within 30 s" in error["message"]
+    assert retryable or "browser_snapshot" in error["message"]
     lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    said = "hostbox-desktop browser ran past its 30 s"
-    assert any(said in line for line in lines), lines
+    assert any("hostbox-desktop browser ran past its 30 s" in x for x in lines), lines

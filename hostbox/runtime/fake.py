@@ -259,6 +259,9 @@ class _Memory:
     clock_behind: float = 0.0
     clock_stopped_at: float | None = None
 
+    def __getstate__(self) -> dict[str, object]:
+        return self.__dict__ | {"viewers": []}  # a viewer's connection dies with it
+
 
 @dataclass
 class _Instance:

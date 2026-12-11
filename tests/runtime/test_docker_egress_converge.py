@@ -45,7 +45,8 @@ class World:
         self.networks = {n["Name"]: n for n in (machine("a", 0), machine("b", 1))}
         self.networks["stray"] = {"Id": "stray", "Name": "stray", "Labels": {}}
         self.joined: dict[str, dict[str, str]] = {name: {} for name in self.networks}
-        self.images, self.fail, self.failed, self.starts = set(), fail, False, 0
+        self.images, self.fail, self.failed = {egress.base()}, fail, False
+        self.starts = 0
         self.proxy, self.held, self.calls = None, None, []
         self.inspected = {g["Id"]: g for g in (guest("a"), guest("b"))}
         self.guests = [{"Id": g["Id"], "State": "running",
@@ -81,7 +82,8 @@ class World:
                 joined.pop("p", None)
             return 204, None
         if bare.startswith("/images/"):
-            return (200, {}) if bare.split("/")[2] in self.images else (404, {})
+            name = bare.split("/")[2]
+            return (200, {"Id": name}) if name in self.images else (404, {})
         if bare == "/build":
             self.images.add(egress.tag())
             return 200, {}

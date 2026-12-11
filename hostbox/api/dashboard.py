@@ -89,6 +89,21 @@ async def dashboard(request: Request) -> Response:
     return HTMLResponse(shown, headers=KEPT_IN)
 
 
+async def machine_page(request: Request, id: str) -> Response:
+    state, now = request.app.state, datetime.now(UTC)
+    host = wire.host(state)
+    if not request.state.signed_in:
+        return HTMLResponse(page.signin(host["hostname"]), headers=KEPT_IN)
+    with state.store.read() as tx:
+        machine = tx.machine_by_ref(id)
+        if machine is None:
+            raise ApiError(Http.NOT_FOUND, f"no machine {id!r}")
+        shown = at_work(state, tx, machine, tx.lease_ends(), now)
+    headers = {**KEPT_IN, "Content-Security-Policy": page.FRAMING}
+    drawn = page.machine_page(host, pool(state), version("hostbox"), shown, now)
+    return HTMLResponse(drawn, headers=headers)
+
+
 async def screen_page(request: Request, id: str) -> Response:
     """The viewer. Its policy lets its script reach this origin and this
     machine's screen, and run nothing but hostboxd's own scripts."""
@@ -102,7 +117,8 @@ async def screen_page(request: Request, id: str) -> Response:
     host = request.headers["host"].lower()
     scheme = "ws" if host in state.loopback else "wss"
     allowed = page.watching(f"{scheme}://{host}/v1/machines/{machine.id}/vnc")
-    shown = page.screen(machine.name, machine.id)
+    framed = request.query_params.get("framed") == "1"
+    shown = page.screen(machine.name, machine.id, framed)
     return HTMLResponse(shown, headers={**KEPT_IN, "Content-Security-Policy": allowed})
 
 

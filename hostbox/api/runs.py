@@ -89,7 +89,7 @@ class Runs(wire.Exec):
     templateId: str = "base"
     vcpus: int | None = Field(None, ge=1)
     memMiB: int | None = Field(None, ge=256)
-    persistentDiskGiB: int = Field(5, ge=1, le=100)
+    persistentDiskGiB: int | None = Field(None, ge=1, le=100)
     priority: t.Priority = t.Priority.BATCH
     egress: wire.Egress | None = None
     inputs: list[Envs] = Field(min_length=1, max_length=1000)

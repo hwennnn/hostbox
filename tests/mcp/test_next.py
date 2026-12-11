@@ -117,3 +117,14 @@ def test_a_browser_that_ended_says_to_start_the_desktop_again():
         refused = made_here("operation_conflict", said, False)
         step = next_step("browser_snapshot", refused, offered())
         assert "desktop_start" in step and "browser_tab" not in step, step
+
+
+def test_a_browser_call_past_its_deadline_says_call_again_or_look_first():
+    late = "the browser in m did not answer within 30 s"
+    step = next_step("browser_snapshot", made_here("operation_conflict", late, True),
+                     offered())  # fmt: skip
+    assert step.startswith("Call browser_snapshot again") and "get_" not in step, step
+    step = next_step("browser_click", made_here("operation_conflict", late, False),
+                     offered())  # fmt: skip
+    assert step.index("browser_snapshot") < step.index("browser_click"), step
+    assert "get_machine" not in step, step

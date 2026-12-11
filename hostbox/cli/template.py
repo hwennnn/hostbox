@@ -117,13 +117,21 @@ def image(
     dockerfile: Path | None = None,
     context: Path | None = None,
     base: str | None = None,
+    pulls: str = "",
 ) -> str:
+    """`pulls` names the pinned base of an image of hostbox's own, which hostbox
+    pulls itself where the engine lacks it, and on an install records as pulled as
+    soon as the pull ends, where the engine held no image of its id before."""
     file = dockerfile or TEMPLATES / folder / "Dockerfile"
     # BuildKit runs no container of the engine's, and takes --force-rm as a no-op.
     argv = ["build", "--force-rm", "-t", tag, "--label", label, "-f", str(file)]
     argv += ["--build-arg", f"{ARG}={base}"] if base else []
     listed = docker("images", "-a", "-q", "--no-trunc").stdout.split()
     data, install = dirs().data, (RELEASE / "manifest.json").is_file()
+    if pulls and not image_id(pulls):
+        docker("pull", "--quiet", pulls)
+        if install and (pulled := image_id(pulls)) and pulled not in listed:
+            builds.pulled(data, pulled)
     theirs = builds.before(data, label, listed) if install else set(listed)
     known = image_id(base or BASE)  # the base hostbox passes, known without output
     try:
@@ -309,8 +317,9 @@ def untag(*tags: str) -> None:
 
 def tools(context: Path = TEMPLATES, tag: str = "hostbox-export-tools") -> str:
     # From the whole folder, for base's snapshot.sh, so no local base is needed.
-    label = "hostbox.tools=export"
-    return image("export", tag, label, context / "export/Dockerfile", context)
+    label, file = "hostbox.tools=export", context / "export/Dockerfile"
+    base = re.match(r"FROM (\S+)\n", file.read_text())
+    return image("export", tag, label, file, context, pulls=base[1] if base else "")
 
 
 def volume_name(ref: str) -> str:

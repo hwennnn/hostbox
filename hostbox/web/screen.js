@@ -27,7 +27,7 @@ export const told = (state, name, reason = "") => ({
 // Who holds control, as this page knows it: the words that lead, then the rest.
 // typing, away, and cut are this page holding control with the screen focused, not focused, and not live.
 export const holding = (line, since) => ({
-  agent: [`The agent has control${since && ` since ${since}`}.`, "You are watching; nothing you type is sent."],
+  agent: [since ? `The agent has had control since ${since}.` : "The agent has control.", "You are watching; nothing you type is sent."],
   none: ["No one has control: the screen is not running.", ""],
   taking: ["Taking control.", "Nothing you type is sent yet."],
   unsure: ["Not in control. Nothing you type is sent.", "hostbox could not confirm the agent stopped. Press Take control to try again."],

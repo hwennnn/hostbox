@@ -82,7 +82,7 @@ class Folders:
             if image.is_symlink():
                 continue
             with suppress(FileNotFoundError):
-                size = sum(file.lstat().st_size for file in image.iterdir())
+                size = sum(file.lstat().st_blocks * 512 for file in image.iterdir())
                 found.append(base.ImageInfo(image.name, "", size))
         return found
 

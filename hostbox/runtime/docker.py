@@ -124,6 +124,15 @@ POLICY_SECONDS = 10  # a send holds the lock every sender waits for
 # A stalled helper holds its lane until its engine call times out, 30 s, and the rest
 # go on, while hundreds of guests after an upgrade put 4 helpers on the engine at once.
 HELPERS = 4
+def pull_error(reply: bytes) -> str:
+    """What the engine said last of a pull it answered in documents, as an error."""
+    for line in reversed(reply.splitlines()):
+        with suppress(ValueError):
+            if isinstance(said := json.loads(line), dict):
+                return str(said.get("error") or said.get("message") or "")[:200]
+    return ""
+
+
 REBUILD_AFTER = 10  # seconds a failed proxy build answers for, under one 15 s pass
 # A listing renews the guests' leases, so it waits on no build of the proxy image.
 LISTING = contextvars.ContextVar("listing", default=False)
@@ -619,6 +628,7 @@ class DockerRuntime:
         named: Callable[[], set[tuple[str, str]]] = set,
         execs: Path | None = None,
         proxy_built: Callable[[str, list[str] | None, list[str]], None] | None = None,
+        proxy_pulled: Callable[[str], None] | None = None,
     ) -> None:
         """`grant` reads a secret as the proxy takes it, `authority` is the file
         that keeps the install's certificate authority, and `allowed` reads a
@@ -629,9 +639,11 @@ class DockerRuntime:
         A version in `before` was on the engine before this install, and is held
         only while `named` says a machine or snapshot names it. `execs` keeps each
         exec's engine id under its token, for a later hostboxd to ask after.
-        `proxy_built` records the proxy image this hostboxd builds, for the purge."""
+        `proxy_built` records the proxy image this hostboxd builds, for the purge,
+        and `proxy_pulled` the base it pulls for that build."""
         self.install_id, self.holding, self.made = install_id, holding, made
         self.proxy_built, self.proxy_noted = proxy_built, False
+        self.proxy_pulled = proxy_pulled
         self.unbuilt = (0.0, "")  # until when a failed build answers, and its words
         self.execs = execs
         self.before, self.named = before, named
@@ -1913,21 +1925,21 @@ class DockerRuntime:
             if (await request("GET", f"/images/{image}/json"))[0] == 404:
                 if time.monotonic() < self.unbuilt[0]:
                     raise _Unbuilt(self.unbuilt[1])
-                if self.proxy_built:  # what the engine held is kept before the build
+                ids = []
+                if self.proxy_built:
                     listed = (await request("GET", "/images/json?all=1"))[1]
                     ids = [x["Id"] for x in listed]
-                    await asyncio.to_thread(self.proxy_built, image, ids, [])
+                pinned = await self._base(image, ids)
+                if self.proxy_built:  # what the engine held is kept before the build
+                    held = [*ids, pinned]  # the base is the pull's, never the build's
+                    await asyncio.to_thread(self.proxy_built, image, held, [])
                 built = f"/build?t={quote(image)}&labels={quote(egress.IMAGE_LABELS)}"
                 with suppress(ValueError, base.RuntimeUnavailable):  # in documents
                     await request("POST", built, egress.context(), timeout=600)
                 if (await request("GET", f"/images/{image}/json"))[0] == 404:
                     if self.proxy_built:  # no build, so no listing to claim by
                         await asyncio.to_thread(self.proxy_built, image, None, [])
-                    said = f"the proxy image {image} did not build"
-                    if not self.unbuilt[1]:
-                        logging.warning(UNBUILT.format(said))
-                    self.unbuilt = (time.monotonic() + REBUILD_AFTER, said)
-                    raise _Unbuilt(said)
+                    raise self._unbuilt(f"the proxy image {image} did not build")
                 if self.unbuilt[1]:
                     logging.info("the proxy image %s built", image)
                 self.proxy_noted, self.unbuilt = False, (0.0, "")
@@ -1935,6 +1947,39 @@ class DockerRuntime:
                 chain, rooted = await self._chain(image)
                 await asyncio.to_thread(self.proxy_built, image, None, chain, rooted)
                 self.proxy_noted = True
+
+    def _unbuilt(self, said: str) -> _Unbuilt:
+        if not self.unbuilt[1]:
+            logging.warning(UNBUILT.format(said))
+        self.unbuilt = (time.monotonic() + REBUILD_AFTER, said)
+        return _Unbuilt(said)
+
+    async def _base(self, image: str, listed: list[str]) -> str:
+        """The id of the image the proxy's Dockerfile pins, which hostbox pulls itself
+        where the engine lacks it, and records as pulled as soon as the pull ends,
+        unless the listing taken just before held that id."""
+        request, ref = self.engine.request, egress.base()
+        found, said = await request("GET", f"/images/{ref}/json")
+        if found == 200:
+            return (said or {}).get("Id", "")
+        name, digest = ref.split("@")
+        name = re.sub(r":[^:/]*$", "", name)
+        pull = f"/images/create?fromImage={quote(name)}&tag={quote(digest)}"
+        # A pull the engine refused stops here, even where the base answers after it:
+        # then the owner pulled it meanwhile, and hostbox neither builds nor claims it.
+        try:
+            _, (_, reply) = await request("POST", pull, bare=True, timeout=600)
+            why = pull_error(reply)
+        except base.RuntimeUnavailable as error:
+            why = str(error)
+        if not why:
+            found, said = await request("GET", f"/images/{ref}/json")
+        if why or found != 200:
+            said = f"the proxy image {image} did not build: its base {ref} did not pull"
+            raise self._unbuilt(f"{said}: {why or 'the engine has none'}")
+        if self.proxy_pulled and said["Id"] not in listed:
+            await asyncio.to_thread(self.proxy_pulled, said["Id"])
+        return said["Id"]
 
     async def _image_or_rebuild(self, image: str) -> None:
         """For a listing, and under any lock a listing waits for: builds nothing and

@@ -174,8 +174,10 @@ def test_the_pool_shows_who_asks_for_a_person_and_links_its_screen(page):  # noq
     assert reason in page.js("document.querySelector('tr.asking').textContent")
     shot(page, "pool-asks")
     page.click("tr.asking a")
-    page.until("location.pathname.endsWith('/screen')")
-    assert page.js("location.pathname") == f"/m/{desk.split('/')[3]}/screen"
+    page.until("location.pathname.startsWith('/m/')")
+    assert page.js("location.pathname") == f"/m/{desk.split('/')[3]}"
+    framed = "document.querySelector('iframe').contentDocument"
+    page.until(f"{framed}?.getElementById('asked')?.textContent.includes('passkey')")
 
 
 def since(tab, desk: str) -> str:
@@ -227,7 +229,7 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     opened(page, "desk")
     page.until(f"{SAID} === 'connected' && {ASKED}.textContent !== ''")
     took = since(page, desk)
-    assert page.js(HOLDS) == f"The agent has control since {took}. {WATCHING}"
+    assert page.js(HOLDS) == f"The agent has had control since {took}. {WATCHING}"
     assert page.js(f"{ASKED}.textContent") == f"Asks for a person: {reason}"
     assert page.js(f"{TAKE}.textContent") == "Take control" and not page.js(HELD)
     box = page.js(RECT)
@@ -307,7 +309,7 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     page.click("#take")
     page.until(HELD)
     page.click("#take")
-    page.until(f"{HOLDS}.startsWith('The agent has control since')")
+    page.until(f"{HOLDS}.startsWith('The agent has had control since')")
     assert page.js(f"{TAKE}.textContent") == "Take control" and not page.js(HELD)
     assert typed(page, "z") == b""
     status = page.owner.post(desk, json={"action": "status"}).json()
@@ -318,3 +320,24 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     assert page.js(HOLDS) == "No one has control: the screen is not running."
     assert page.js(f"{ASKED}.hidden")
     shot(page, "control-stopped")
+
+
+def test_the_machine_page_frames_the_viewer_signed_in_once(page):  # noqa: F811
+    machine = made(page, "desk")
+    page.owner.post(f"/v1/machines/{machine}/desktop", json={"action": "start"})
+    opened(page, "desk")
+    page.until(f"{SAID} === 'connected'")
+    page("Page.navigate", url=f"{page.url}/m/desk")
+    framed = "document.querySelector('iframe').contentDocument"
+    page.until(f"{framed}?.getElementById('said')?.textContent === 'connected'")
+    painted = ",".join(map(str, [*PAINTED[:3], 255]))
+    page.until(f"{PIXEL.replace('document.', framed + '.')}.join() === '{painted}'")
+    assert page.js(f"{framed}.getElementById('take').disabled") is False
+    shot(page, "machine-page")
+    assert page.js(f"{framed}.querySelector('.line a')") is None
+    edge = "getBoundingClientRect().bottom"
+    line = f"document.querySelector('iframe').{edge.replace('bottom', 'top')}"
+    line += f" + {framed}.querySelector('.line').{edge}"
+    assert page.js(line) == page.js(f"document.querySelector('.side .ph').{edge}")
+    page.js("document.querySelector('.line a').click()")
+    page.until("location.pathname === '/' && !!document.getElementById('pool')")

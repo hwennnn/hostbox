@@ -7,7 +7,7 @@ import pytest
 from hostbox.cli.doctor import text
 from hostbox.cli.host import noted
 from hostbox.domain.capabilities import DOCKER
-from hostbox.host.checks import Verdict, report
+from hostbox.host.checks import Finding, Verdict, report
 from hostbox.host.plan import VmCheck
 from hostbox.host.probe import HOSTBOXD, HostFacts, probe
 from hostbox.runtime.uid_claims import configured
@@ -212,6 +212,19 @@ def test_the_disk_check_stops_where_the_self_test_would_fail():
     assert enough.pool.max_instances == 22
 
 
+def test_a_disk_too_small_says_how_much_more_to_free_and_where():
+    short = replace(READY, disk_free_gib=14, disk_free_mib=15111, dedicated=True)
+    where = "on the filesystem that holds /var/lib/hostbox"
+    assert row(short, "Disk") == Finding("Disk", Verdict.STOP, (
+        f"14.7 GiB free for /var/lib/hostbox; needs 15 GiB: free 0.3 GiB more {where}"
+    ))  # fmt: skip
+    shared = row(replace(short, dedicated=False), "Disk").said
+    assert shared.endswith(f"needs 18 GiB: free 3.3 GiB more {where}")
+    whole = replace(short, dedicated=False, disk_free_gib=17, disk_free_mib=17 << 10)
+    whole = row(whole, "Disk")
+    assert whole.said.endswith(f"needs 18 GiB: free 1 GiB more {where}")
+
+
 def test_the_pool_shows_on_a_host_that_only_lacks_root():
     found = report(replace(READY, uid="1000"))
     assert not found.ready
@@ -356,6 +369,15 @@ def test_doctor_on_a_firecracker_install_there_does_not_say_shared_kernel():
         report(replace(installed, runtime="docker")).isolation["boundary"]
         == "shared_kernel"
     )
+
+
+def test_apples_hypervisor_is_a_virtual_machine_where_systemd_does_not_know_it():
+    # systemd 249, as Ubuntu 22.04 has, answers systemd-detect-virt with none there.
+    unnamed = replace(APPLE, virt="none")
+    for facts in (unnamed, replace(unnamed, install_id="i-1", runtime="firecracker")):
+        assert report(facts).isolation["nested"] is True
+    on_fc = report(replace(unnamed, install_id="i-1", runtime="firecracker"))
+    assert "Guests run nested" in on_fc.isolation["statement"]
 
 
 def test_a_dedicated_host_is_sized_from_its_whole_free_disk():

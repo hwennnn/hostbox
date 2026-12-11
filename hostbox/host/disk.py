@@ -59,8 +59,11 @@ def pool_room(box: Box, facts: HostFacts) -> HostFacts:
     if owned_pool(box):
         return replace(facts, pool_gib=box.at(POOL_IMAGE).stat().st_size // 2**30)
     if left.is_file() and not facts.data_mounted:
-        free = facts.disk_free_gib + left.stat().st_size // 2**30
-        return replace(facts, disk_free_gib=free)
+        # The decision counts the image's whole GiB, so the MiB said with it do too.
+        size, mib = left.stat().st_size // 2**30, facts.disk_free_mib
+        free = facts.disk_free_gib + size
+        mib = None if mib is None else mib + size * 1024
+        return replace(facts, disk_free_gib=free, disk_free_mib=mib)
     return facts
 
 

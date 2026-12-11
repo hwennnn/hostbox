@@ -4,7 +4,7 @@ set -u
 
 usage() {
     cat <<'EOF'
-usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--owner] [--desktop | --browser | --keep NAME | --check NAME] SSH-TARGET
+usage: scripts/journey.sh [--ssh-config FILE] [--port N] [--owner] [--desktop | --browser | --takeover | --keep NAME | --check NAME] SSH-TARGET
 Drives the host as its owner does, over SSH, in a client home of its own: one line
 a step, ok or FAILED, with its time; it stops at the first failure, after cleaning up.
   connect     hostbox connect ssh://SSH-TARGET
@@ -24,6 +24,9 @@ agent's desktop journey on hostbox mcp alone: tests/journey/desktop_journey.py, 
 steps print their own lines and the time from create to the first click landing.
 --browser does so with tests/journey/browser_journey.py, the browser by reference; it
 opens desktop_view's loopback link only when SSH-TARGET is this computer.
+--takeover does so with tests/journey/takeover_journey.py: the agent asks for a person,
+who opens desktop_view's link here, takes control, types a password and 120 timed
+keys, and hands back, and the agent sends the form; each step prints its times.
 It removes only what it made, by the name it recorded, and its last line says what it
 made and removed. Its paired token is the one live token, unused just after connect,
 that its first call with that token marks used.
@@ -45,6 +48,7 @@ while [ $# -gt 1 ]; do
     --owner) owner=--owner && shift && continue ;;
     --desktop) desktop=desktop name=jr-desk && shift && continue ;;
     --browser) desktop=browser name=jr-web && shift && continue ;;
+    --takeover) desktop=takeover name=jr-take && shift && continue ;;
     --ssh-config) config=$2 ;;
     --port) port=$2 ;;
     --keep) keep=$2 ;;
@@ -75,13 +79,13 @@ exec 4>&1
 
 now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 step() {
-    name=$1 began=$(now)
+    what=$1 began=$(now)
     shift
     "$@" >"$home/said" 2>&1
     rc=$?
     took=$(awk "BEGIN { printf \"%6.2f\", $(now) - $began }")
-    [ "$rc" = 0 ] && echo "ok      ${took}s  $name" && return
-    echo "FAILED  ${took}s  $name: $(tr '\n' ' ' <"$home/said" | cut -c1-400)"
+    [ "$rc" = 0 ] && echo "ok      ${took}s  $what" && return
+    echo "FAILED  ${took}s  $what: $(tr '\n' ' ' <"$home/said" | cut -c1-400)"
     status=1 && exit 1
 }
 hb() { hostbox "$@"; }

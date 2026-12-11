@@ -4,7 +4,7 @@ from hostbox import durable as durable_module
 from hostbox.daemon import started_runtime
 from hostbox.domain.capabilities import Capabilities
 from hostbox.runtime import base
-from hostbox.runtime.fake import COUNTER, FakeRuntime
+from hostbox.runtime.fake import COUNTER, SCREEN, FakeRuntime
 
 CAPS = Capabilities(True, False, False, False, 0)
 SPEC = base.InstanceSpec(
@@ -81,5 +81,22 @@ def test_a_call_that_changes_nothing_writes_no_state(tmp_path, monkeypatch):
         assert len(wrote) == made
         await runtime.destroy_instance("i-a")
         assert len(wrote) == made + 1
+
+    asyncio.run(scenario())
+
+
+def test_a_kept_fake_opens_a_viewer_and_keeps_no_connection(tmp_path):
+    """Its state was pickled with the viewer's socket in it: every viewer a 500."""
+
+    async def scenario():
+        runtime = FakeRuntime(CAPS, "ours", state_dir=tmp_path)
+        await runtime.ensure_disk("m-a", 1, None)
+        await runtime.ensure_instance(SPEC)
+        runtime._host.instances["i-a"].memory.tmp[SCREEN] = b"4 3"
+        reader, writer = await runtime.open_stream("i-a", base.VNC)
+        assert await reader.readexactly(12) == b"RFB 003.008\n"
+        again = FakeRuntime(CAPS, "ours", state_dir=tmp_path)
+        assert again._host.instances["i-a"].memory.viewers == []
+        writer.close()
 
     asyncio.run(scenario())

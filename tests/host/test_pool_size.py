@@ -113,12 +113,39 @@ def test_the_list_says_the_plan_counts_swap(box):
     assert "does not count" not in said
 
 
+@pytest.mark.parametrize("image_mib", [768, 3 * 1024 + 768])
+def test_freeing_what_the_stop_says_is_enough_beside_an_unfinished_pool(box, image_mib):
+    # Review: a 768 MiB image added MiB to what was said but no GiB to the decision,
+    # so freeing a little more than "0.2 GiB" still failed, then said "free 0 GiB".
+    from hostbox.host.checks import _disk
+
+    left = box.at(disk.FRESH)
+    left.parent.mkdir(parents=True, exist_ok=True)
+    with left.open("wb") as file:
+        file.truncate(image_mib * 2**20)
+    stops = 0
+    for free in range(10 * 1024, 15 * 1024, 37):
+        facts = replace(PLAIN, dedicated=True, pool_gib=0, data_mounted=False,
+                        disk_free_gib=free // 1024, disk_free_mib=free)  # fmt: skip
+        verdict, said = _disk(disk.pool_room(box, facts))
+        if verdict.name != "STOP":
+            continue
+        stops += 1
+        short = float(said.split("free ")[-1].split(" GiB")[0])
+        assert short > 0, said
+        more = free + int(short * 1024 + 0.5)
+        facts = replace(facts, disk_free_gib=more // 1024, disk_free_mib=more)
+        assert _disk(disk.pool_room(box, facts))[0].name != "STOP", (free, said)
+    assert stops > 10
+
+
 def test_the_list_counts_what_an_unfinished_pool_gives_back(box, machine, release):
     left = box.at(disk.FRESH)
     left.parent.mkdir(parents=True, exist_ok=True)
     with left.open("wb") as file:
         file.truncate(36 * 2**30)
-    seen, busy = [], replace(BUSY, disk_free_gib=24)
+    seen, busy = [], replace(BUSY, disk_free_gib=24, disk_free_mib=24 * 1024 + 9)
+    assert disk.pool_room(box, busy).disk_free_mib == 60 * 1024 + 9
     with pytest.raises(Refused, match="nothing is changed"):
         host.install(box, release, busy, Options(pool_gib=36), seen.extend)
     assert "Takes 36 GiB of the 60 GiB free" in "\n".join(seen)

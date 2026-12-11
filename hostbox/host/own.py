@@ -7,9 +7,9 @@ import stat
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from fnmatch import fnmatchcase
-from os.path import isfile, islink, lexists
+from os.path import getsize, isfile, islink, lexists
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory, mkstemp
+from tempfile import mkstemp
 
 from hostbox.host.box import Box, put, read, temporary
 from hostbox.host.plan import Refused
@@ -77,29 +77,53 @@ def saying(left: str) -> Iterator[None]:
         raise Refused(f"{why}; {left}") from None
 
 
-def stored_id(place: str, sql: str) -> str | None:
+def database_id(path: Path, sql: str = "SELECT install_id FROM meta") -> str | None:
+    if any(map(islink, (path, f"{path}-wal", f"{path}-shm"))):
+        return None
     try:
-        with closing(sqlite3.connect(place, uri=True)) as data:
+        with snapshot(path) as data:
             found = data.execute(sql).fetchone()
     except sqlite3.DatabaseError:
         return None
     return found[0] if found else None
 
 
-def database_id(path: Path, sql: str = "SELECT install_id FROM meta") -> str | None:
+@contextmanager
+def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+    """One read transaction under SQLite's own locks, so a writer that starts, commits,
+    or closes during it changes nothing it sees, and no file changes."""
+    try:
+        data = reader(path)
+    except sqlite3.OperationalError:  # the last writer folded the WAL in, or one came
+        data = reader(path)
+    with closing(data):
+        yield data
+
+
+def reader(path: Path) -> sqlite3.Connection:
+    """Joins a live WAL without writing its index. Otherwise no writer holds the store,
+    or one crashed: this locks writers out, reads the WAL into heap memory, never opens
+    `-shm`, and folds nothing in; with no WAL, the close removes the one it made."""
     wal, shm = f"{path}-wal", f"{path}-shm"
-    if any(map(islink, (path, wal, shm))):
-        return None
-    if isfile(wal) and isfile(shm):
-        # Joins SQLite's locks and writes nothing, but only with both files there.
-        return stored_id(f"{path.as_uri()}?mode=ro&readonly_shm=1", sql)
-    with TemporaryDirectory() as folder:
-        copy = f"{folder}/{path.name}"
-        # A connection starting now only moves frames out of the WAL, so copy it first.
-        for part, twin in ((wal, f"{copy}-wal"), (str(path), copy)):
-            if isfile(part):
-                shutil.copyfile(part, twin)
-        return stored_id(Path(copy).as_uri(), sql)
+    if islink(wal) or (lexists(wal) and not isfile(wal)):
+        why = f"{wal} is not a file, so the commits it may hold cannot be read"
+        raise sqlite3.OperationalError(why)
+    live = all(isfile(part) and not islink(part) for part in (wal, shm))
+    mode, first = "ro&readonly_shm=1", ()
+    if not live:
+        mode, first = "rw", ("PRAGMA query_only=ON", "PRAGMA locking_mode=EXCLUSIVE")
+    had = lexists(wal), lexists(shm)
+    data = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, autocommit=True)
+    try:
+        for sql in (*first, "BEGIN", "SELECT count(*) FROM sqlite_master"):
+            data.execute(sql).fetchone()
+        if not live:  # decided under the lock, so a writer that came and went counts
+            came = (lexists(shm) and not had[1]) or (isfile(wal) and getsize(wal) > 0)
+            data.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, had[0] or came)
+    except sqlite3.Error:
+        data.close()
+        raise
+    return data
 
 
 def installed_version(box: Box) -> str | None:

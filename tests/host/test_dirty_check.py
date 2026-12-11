@@ -263,3 +263,59 @@ def test_an_unmounted_pool_is_mounted_first(box, machine, release, tmp_path, new
     host.install(replace(box, run=mounts), given, unmounted, ASKED)
     check = next(i for i, call in enumerate(machine.calls) if call[:2] == ("sh", "-c"))
     assert machine.calls.index(("systemctl", "enable", "--now", POOL)) < check
+
+
+@pytest.mark.parametrize("ends", [KILLED, "timeout\n", "", Failed("sh: killed")])
+def test_the_installer_removes_the_file_however_the_writer_ends(box, machine, ends):
+    folder, kernel = box.at("/pool"), Kernel(machine, HOSTS)
+    folder.mkdir()
+    (beside := folder / ".hostbox-dirty-check-0000beef").write_text("another's")
+
+    def writes(argv):  # a writer killed with 31 MB written, its ExecStopPost not run
+        if tuple(argv[:2]) != ("sh", "-c"):
+            return kernel(argv)
+        (folder / f".hostbox-dirty-check-{argv[5]}").write_bytes(bytes(31 << 20))
+        if isinstance(ends, Exception):
+            raise ends
+        return ends
+
+    dirty.measure(replace(box, run=writes), HOSTS, "", "/pool")
+    assert list(folder.iterdir()) == [beside] and beside.read_text() == "another's"
+
+
+EXCL_DD = """for a; do case $a in of=*) o=${a#of=};; conv=excl*) x=1;; esac; done
+[ "$x" ] && { [ -e "$o" ] || [ -L "$o" ]; } && exit 1  # as O_CREAT|O_EXCL refuses
+printf written >"$o"
+"""
+UNIT = """echo "$@" >>"$0.args"
+while [ "$1" != sh ]; do shift; done
+"$@" && r=success || r=exit-code; echo "Finished with result: $r"
+"""
+
+
+def test_the_unit_makes_the_file_afresh_and_never_writes_through_a_name(tmp_path):
+    bin_, folder = tmp_path / "bin", tmp_path / "pool"
+    bin_.mkdir(), folder.mkdir()
+    stand_ins = {"timeout": 'shift; exec "$@"', "grep": "exit 0", "cut": "echo /x"}
+    for name, body in {**stand_ins, "dd": EXCL_DD, "systemd-run": UNIT}.items():
+        (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_ / name).chmod(0o755)
+    (victim := tmp_path / "victim").write_text("kept")
+    (folder / ".hostbox-dirty-check-feed0001").symlink_to(victim)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin"}
+    for token, result in (("feed0001", "exit-code\n"), ("feed0002", "success\n")):
+        argv = ("sh", "-c", dirty.CHECK, "sh", str(folder), token)
+        run = subprocess.run(argv, env=env, text=True, capture_output=True, check=True)
+        assert run.stdout == result and victim.read_text() == "kept"
+    assert "UMask=0077" in (bin_ / "systemd-run.args").read_text()
+
+
+def test_a_name_already_there_is_neither_written_nor_removed(box, machine, monkeypatch):
+    folder, kernel = box.at("/pool"), Kernel(machine, HOSTS)
+    folder.mkdir()
+    monkeypatch.setattr(dirty.secrets, "token_hex", lambda _: "1234abcd")
+    (there := folder / ".hostbox-dirty-check-1234abcd").write_text("existing")
+    held, said = dirty.measure(replace(box, run=kernel), HOSTS, "", "/pool")
+    assert held is None and "is there already" in said
+    assert there.read_text() == "existing"
+    assert not [call for call in machine.calls if tuple(call[:2]) == ("sh", "-c")]

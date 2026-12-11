@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -119,7 +120,7 @@ def test_a_pool_that_holds_another_install_is_refused_once_the_purge_mounts_it(
     """What the purge mounts is checked as what was mounted already would be."""
     host.install(box, release, POOL)
     host.uninstall(box, lambda: None, "host")
-    with sqlite3.connect(machine.root / "var/lib/hostbox/hostbox.sqlite3") as db:
+    with closing(sqlite3.connect(box.at(host.DATABASE))) as db, db:
         other = "11111111-1111-1111-1111-111111111111"
         db.execute("UPDATE meta SET install_id = ?", (other,))
     unmount(machine.root)

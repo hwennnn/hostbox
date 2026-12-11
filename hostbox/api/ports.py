@@ -5,7 +5,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import Request, WebSocket
+from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
@@ -158,5 +158,6 @@ async def relay(websocket: WebSocket, id: str, target, protocol: str) -> None:
             pump.cancel()
         await asyncio.gather(*pumps, return_exceptions=True)
         writer.close()
-        with suppress(RuntimeError, OSError):
+        # A viewer that closed or was cut off first: there is nothing left to close.
+        with suppress(RuntimeError, OSError, WebSocketDisconnect):
             await websocket.close()

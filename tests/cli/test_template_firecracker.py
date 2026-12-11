@@ -5,6 +5,7 @@ against its manifest, with no checkout."""
 import asyncio
 import hashlib
 import json
+import re
 import subprocess
 import tarfile
 import uuid
@@ -351,3 +352,82 @@ def test_a_build_on_firecracker_keeps_the_roots_hosts_beside_it(host, monkeypatc
     assert found.egress_hosts == ("pypi.org",)
     beside = box.at(f"{TEMPLATES}/dev-{found.digest.removeprefix('sha256:')}.hosts")
     assert beside.stat().st_mode & 0o777 == 0o644
+
+
+TRIXIE = "sha256:" + "d" * 64  # the id of the export tools' base, once pulled
+TOOLS = (REPO / "templates/export/Dockerfile").read_text()
+TOOLS_BASE = re.match(r"FROM (\S+)\n", TOOLS)[1]
+
+
+def pulling(docker, owner_pulls=False, fails=0):
+    """An engine whose build of the export tools pulls their base when it lacks it,
+    and fails the first `fails` times after that pull; with `owner_pulls`, the owner
+    pulls that base just after the engine lists its images for that build, which
+    follows the template's own."""
+
+    def engine(*argv, text=True, step=None):
+        if argv[:2] == ("images", "-a"):  # every id, as the engine lists them
+            ids = "".join(f"{image}\n" for image in {*docker.tags.values()})
+            if owner_pulls and any(call[0] == "build" for call in docker.calls):
+                docker.tags[TOOLS_BASE] = TRIXIE
+            return subprocess.CompletedProcess(argv, 0, ids, "")
+        if argv == ("pull", "--quiet", TOOLS_BASE):
+            docker.tags[TOOLS_BASE] = TRIXIE  # as a pull by digest names it
+        if argv[0] == "build" and "export/Dockerfile" in argv[argv.index("-f") + 1]:
+            docker.tags.setdefault(TOOLS_BASE, TRIXIE)
+            if engine.fails:
+                engine.fails -= 1
+                said = "E: Unable to locate package e2fsprogs"
+                raise subprocess.CalledProcessError(100, ("docker", *argv), "", said)
+        return docker(*argv, text=text, step=step)
+
+    engine.fails = fails
+    return engine
+
+
+def recorded(box):
+    return json.loads((box.at(DATA) / "images.json").read_text())
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_the_export_tools_base_is_recorded_as_pulled_only_where_the_build_pulled_it(
+    host, monkeypatch, before
+):
+    """The export tools are hostbox's own image on a pinned base, as the proxy is: a
+    base hostbox pulled for them goes with a purge, and one the engine held before
+    stays."""
+    _, docker, box, _, _ = host
+    if before:
+        docker.tags["debian:trixie-slim"] = TRIXIE  # the owner's, by another reference
+    monkeypatch.setattr(template, "docker", pulling(docker))
+    for _ in range(2):  # a rebuild pulls nothing, and records it once
+        assert main(["template", "build", "desktop"]) == 0
+    record = recorded(box)
+    if before:
+        assert TRIXIE not in record["images"] and not record.get("pulled")
+    else:
+        assert record["pulled"] == [TRIXIE] and record["images"].count(TRIXIE) == 1
+        assert record["images"][0] == TRIXIE  # removed last, after what it is under
+        assert TRIXIE not in record.get("made", [])
+
+
+def test_a_base_the_owner_pulls_while_hostbox_lists_is_not_taken(host, monkeypatch):
+    """The owner pulls the pinned base after the engine's listing and before the
+    build: hostbox finds it there, pulls nothing, and so claims nothing."""
+    _, docker, box, _, _ = host
+    engine = pulling(docker, owner_pulls=True)
+    monkeypatch.setattr(template, "docker", engine)
+    assert main(["template", "build", "desktop"]) == 0
+    assert TRIXIE not in recorded(box)["images"] and not recorded(box).get("pulled")
+
+
+def test_a_base_pulled_for_a_build_that_fails_is_recorded(host, monkeypatch):
+    """The pull is recorded as it ends, before the build: a build that fails after
+    it leaves the record, which the retry, finding the base held, keeps."""
+    _, docker, box, _, _ = host
+    monkeypatch.setattr(template, "docker", pulling(docker, fails=1))
+    assert main(["template", "build", "desktop"]) != 0
+    assert recorded(box)["pulled"] == [TRIXIE]
+    assert main(["template", "build", "desktop"]) == 0
+    record = recorded(box)
+    assert record["pulled"] == [TRIXIE] and record["images"][0] == TRIXIE

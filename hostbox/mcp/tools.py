@@ -308,6 +308,8 @@ ACTION = {
 def on_desktop(action: str):
     def call(client: Client, arguments: dict) -> dict:
         body = without(arguments, "machine", "wait_seconds") | {"action": action}
+        if action == "status" and arguments.get("wait_seconds"):  # an older host: none
+            body["waitSeconds"] = arguments["wait_seconds"]
         return client.desktop(arguments["machine"], body)
 
     return call
@@ -456,7 +458,8 @@ CREATE = SETTINGS | {
     ),
     "memMiB": arg("integer", "Default 512. At most limits.maxMachineMemMiB."),
     "persistentDiskGiB": arg(
-        "integer", "Size of /data, 1 to 100. Default 5, or at least the snapshot's."
+        "integer", "Size of /data, 1 to 100. Default 5, or what the disk budget "
+        "still holds if less; from a snapshot, at least the snapshot's."
     ),
     "desiredState": arg(
         "string", "stopped makes the disk and does not start it.",
@@ -1057,8 +1060,12 @@ TOOLS = (
         "desktop_status",
         "See whether a machine's screen runs, its size, and who holds its controls. "
         "Use it before desktop_screenshot. Returns the desktop object; read running "
-        "and controller. It only reads.",
-        on_desktop("status"), {"machine": MACHINE}, ("machine",),
+        "and controller. It only reads. With wait_seconds, while a person is asked "
+        "for or holds the controls, it answers once controller or humanRequested "
+        "changes, the screen or the machine stops, or the seconds pass.",
+        on_desktop("status"), {"machine": MACHINE, "wait_seconds": arg("integer",
+            "Seconds to wait for the person; 0, the default, answers at once.",
+            minimum=0, maximum=60)}, ("machine",),
     ),
     Tool(
         "desktop_start",
@@ -1084,8 +1091,10 @@ TOOLS = (
         "desktop_request_human",
         "Ask the person for a step you cannot do on a machine's screen, such as a "
         "passkey, a CAPTCHA, or a password. The dashboard shows the reason; no one is "
-        "notified. Returns the desktop object; read humanRequested, and poll "
-        "desktop_status until controller is agent again.",
+        "notified; send them desktop_view's link. Returns the desktop object. Then "
+        "call desktop_status with wait_seconds 60 until humanRequested is null, "
+        "which the person's hand-back makes it: each call answers once they take "
+        "over, hand back, or let control lapse; controller reads agent till then.",
         on_desktop("request_human"),
         {"machine": MACHINE, "reason": arg("string", "What the person should do.",
                                            minLength=1, maxLength=256)},
@@ -1427,6 +1436,11 @@ def next_step(tool: str, error: dict, tools: Collection[str]) -> str:
     elif code == "operation_conflict" and "tab crashed" in error["message"]:
         steps = "Close the tab with {browser_tab}, then open its page again with "
         steps += "{browser_navigate}."
+    elif code == "operation_conflict" and "did not answer within" in error["message"]:
+        steps = "Call {tool} again: a guest answers faster once it is warm."
+        if not error["retryable"]:
+            steps = "Call {browser_snapshot} to see whether it acted, then call {tool} "
+            steps += "again if it did not."
     elif code == "operation_conflict" and any(s in error["message"] for s in STALE):
         which = "a tab's id" if tool == "browser_tab" else "a ref"
         steps = "Call {browser_snapshot}, then call {tool} again with " + which

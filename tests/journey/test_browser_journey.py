@@ -1,4 +1,5 @@
 import json
+import re
 from functools import partial
 from types import SimpleNamespace as Client
 
@@ -136,6 +137,7 @@ def test_an_agent_reads_the_page_by_ref_acts_on_it_and_wakes_it(capsys, monkeypa
     assert "Call browser_snapshot" in said["stale:"]
     woke = "woke it by start in 812 ms: desktop_not_running (Call desktop_start"
     assert woke in said["wake:"] and "'http://127.0.0.1:4242/' again" in said["wake:"]
+    assert re.search(r"wake: stop_machine took \d+\.\d\ds; browser_", said["wake:"])
     after = guest.calls[len(guest.calls) - guest.calls[::-1].index("stop_machine") :]
     after = after[: after.index("desktop_view")]  # the wake's calls
     assert after[:2] == ["browser_snapshot", "desktop_start"], after

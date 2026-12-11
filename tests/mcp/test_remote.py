@@ -100,7 +100,8 @@ def test_an_owner_token_is_refused(hostbox):
 def test_no_token_is_asked_for_one(hostbox):
     answer = remote(hostbox).post("/mcp", json={})
     assert refusal(answer) == (401, "missing_key")
-    assert answer.headers["WWW-Authenticate"] == "Bearer"
+    said = 'Bearer resource_metadata="http://{}/.well-known/oauth-protected-resource/mcp"'
+    assert answer.headers["WWW-Authenticate"] == said.format(hostbox.url[7:])
 
 
 def test_a_pairing_code_is_not_a_credential(hostbox):

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from hostbox.api.app import create_app
 from hostbox.api.host import Host
+from hostbox.api.oauth import OAUTH
 from hostbox.api.routes import ROUTES
 from hostbox.api.runs import RUNS
 from hostbox.domain.capabilities import Capabilities
@@ -489,10 +490,12 @@ def names(response):
 def test_route_table_is_what_the_app_serves(client):
     routes = client.app.routes
     served = {(m, r.path) for r in routes for m in getattr(r, "methods", ())}
-    assert served == {(method, path) for method, path, _ in (*ROUTES, *RUNS)}
-    assert {f"{method} {path}" for method, path in served} == {
+    assert served == {(method, path) for method, path, _ in (*ROUTES, *RUNS, *OAUTH)}
+    signing_in = {f"{method} {path}" for method, path, _ in OAUTH}
+    assert {f"{method} {path}" for method, path in served} - signing_in == {
         "GET /healthz", "POST /v1/admin/pair", "POST /v1/pair",
-        "POST /v1/session", "GET /", "GET /m/{id}/screen", "GET /web/{name}",
+        "POST /v1/session", "GET /", "GET /m/{id}", "GET /m/{id}/screen",
+        "GET /web/{name}",
         "GET /v1/host", "GET /v1/templates",
         "GET /v1/operations", "POST /v1/runs", "GET /v1/runs/{id}",
         "DELETE /v1/runs/{id}", "GET /v1/runs/{id}/events",
@@ -540,7 +543,7 @@ def test_only_healthz_and_pair_go_without_a_token(client):
             }  # fmt: skip
         elif path in ("/v1/pair", "/v1/session"):
             assert code(response) == (400, "bad_request")
-        elif path in ("/", "/m/{id}/screen"):
+        elif path in ("/", "/m/{id}", "/m/{id}/screen"):
             assert "hostbox pair" in response.text
         else:
             assert code(response) == (401, "missing_key")

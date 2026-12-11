@@ -481,6 +481,12 @@ class Transaction:
                  AND (expires IS NULL OR expires > ?2)"""
         return self._conn.execute(sql, (id, _encode(at))).fetchone() is not None
 
+    def reissue_token(self, id: t.TokenId, sha256: str, expires: datetime) -> None:
+        """A new value and end for a live token, as an OAuth refresh makes."""
+        sql = """UPDATE tokens SET sha256 = ?, expires = ?
+                 WHERE id = ? AND revoked IS NULL"""
+        self._conn.execute(sql, (sha256, _encode(expires), id))
+
     def revoke_token(self, id: t.TokenId, at: datetime) -> None:
         sql = "UPDATE tokens SET revoked = coalesce(revoked, ?) WHERE id = ?"
         self._conn.execute(sql, (_encode(at), id))

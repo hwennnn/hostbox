@@ -87,6 +87,7 @@ from hostbox.host.own import (
     remove_temporaries,
     remove_tree,
     saying,
+    snapshot,
     spare,
     unmarked,
     unpin,
@@ -184,10 +185,6 @@ class Done:
     url: str | None
     changed: tuple[str, ...]
     facts: HostFacts
-
-
-def reading(path: Path) -> closing[sqlite3.Connection]:
-    return closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True))
 
 
 def seed(path: Path, install_id: str) -> None:
@@ -841,7 +838,7 @@ def check_upgrade(
 
 def named_templates(database: Path) -> set[tuple[str, str]]:
     columns = "SELECT template_id, template_version FROM"
-    with reading(database) as data:
+    with snapshot(database) as data:
         found = data.execute(f"{columns} machines WHERE state <> 'deleted'").fetchall()
         tables = "SELECT 1 FROM sqlite_master WHERE name = 'snapshots'"
         if data.execute(tables).fetchone():

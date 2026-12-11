@@ -63,16 +63,25 @@ def create_body(args) -> dict:
     )  # fmt: skip
 
 
-def report(client: Client, args, answer: dict) -> None:
+def report(client: Client, args, answer: dict) -> dict:
     final = answer if getattr(args, "no_wait", False) else client.settle(answer)
     if "machineId" in final:
         show(args, final, inert(f"{final['type']} {final['id']} {final['state']}"))
     else:
         show(args, final, inert(f"{final['name']} {final['state']}"))
+    return final
 
 
 def create(client: Client, args) -> None:
-    report(client, args, client.create(create_body(args)))
+    final = report(client, args, client.create(create_body(args)))
+    if args.disk_gib is not None or args.snapshot is not None:
+        return
+    if args.no_wait:  # the accepted machine holds its size already
+        final = client.machine(final["machineId"])
+    disk = final.get("spec", {}).get("persistentDiskGiB", 5)
+    if disk < 5:
+        print(f"hostbox: its disk is {disk} GiB, under the default 5 GiB, since that "
+              "is what the disk budget still holds", file=sys.stderr)  # fmt: skip
 
 
 def table(given: list[tuple[str, ...]]) -> str:

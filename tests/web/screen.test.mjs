@@ -132,7 +132,7 @@ test("keys and clicks reach the guest only once this page holds control on its c
   await t.settle();
   await t.framed(t.sockets[0]);
   assert.deepEqual([take.textContent, take.disabled, t.access()], ["Take control", false, [true]]);
-  assert.match(holds.textContent, /^The agent has control since \d\d:\d\d\. You are watching; nothing you type is sent\.$/);
+  assert.match(holds.textContent, /^The agent has had control since \d\d:\d\d\. You are watching; nothing you type is sent\.$/);
   t.press();
   t.reply.takeover = [503, { error: { code: "host_unavailable", message: UNSURE } }];
   take.on.click();
@@ -189,7 +189,7 @@ test("hand back swaps to a view-only connection first, and a lapse says why", as
   assert.deepEqual([t.sockets.length, t.access(), t.sockets[1].closed], [3, [true, false, true], undefined]);
   await t.framed(t.sockets[2]);
   assert.ok(t.sockets[1].closed);
-  assert.match(holds.textContent, /^The agent has control/);
+  assert.match(holds.textContent, /^The agent has (had )?control/);
   t.reply.status = { ...AGENT, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
   await t.run("look");
   assert.deepEqual([t.page.asked.hidden, t.page.asked.textContent], [false, "Asks for a person: Pass the CAPTCHA"]);
@@ -252,7 +252,7 @@ test("a hand-back that fails says so and offers it again, and sends nothing", as
   t.reply.handback = [200, AGENT];
   t.page.take.on.click();
   await t.settle();
-  assert.match(t.page.holds.textContent, /^The agent has control/);
+  assert.match(t.page.holds.textContent, /^The agent has (had )?control/);
 });
 
 test("a button let go outside the screen is let go in the guest", async () => {
@@ -277,10 +277,10 @@ test("a screen that is not running has no one in control, and unsure can hand ba
   t.page.back.on.click();
   await t.settle();
   assert.ok(t.asked.some(([, body]) => body.action === "handback"));
-  assert.match(t.page.holds.textContent, /^The agent has control/);
+  assert.match(t.page.holds.textContent, /^The agent has (had )?control/);
   t.reply.status = { ...AGENT, running: false, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
   t.sockets[0].onclose();
-  assert.match(t.page.holds.textContent, /^The agent has control/, "reconnecting is not stopped");
+  assert.match(t.page.holds.textContent, /^The agent has (had )?control/, "reconnecting is not stopped");
   await t.run("watch");
   t.sockets.at(-1).onclose();
   await t.settle();

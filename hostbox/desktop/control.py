@@ -25,16 +25,32 @@ class Control:
     ending: int = 0  # Takeovers still ending the agent's input in the guest.
     ended: Event = field(default_factory=Event)
     epoch: int = 0
+    moved: Event = field(default_factory=Event)  # Set as holder, asked, or quiet move.
+    waiting: int = 0  # Calls waiting for it to move.
+    looked: float = 0.0  # When a waiter last asked the guest whether the screen runs.
+    size: tuple | None = None  # The size the last look found, for a wait's answer,
+    sized: float = float("-inf")  # and when that look ended.
+    reading: object = None  # The one look in the guest that the waits share,
+    readers: int = 0  # and how many wait on it: none left, it is cancelled.
 
     def __post_init__(self) -> None:
         self.idle.set()
         self.ended.set()
 
+    def stir(self) -> None:
+        self.moved.set()
+        self.moved = Event()
+
+    def lapses(self) -> datetime | None:
+        if self.holder and not self.viewers[self.holder]:
+            return self.quiet + LAPSE
+        return None
+
     def settle(self, now: datetime) -> "Control":
-        quiet = self.quiet and self.quiet + LAPSE
-        if self.holder and not self.viewers[self.holder] and quiet <= now:
+        if (quiet := self.lapses()) and quiet <= now:
             self.controller, self.holder, self.passing = "agent", None, False
             self.since, self.epoch = quiet, self.epoch + 1
+            self.stir()
         return self
 
     def take(self, session: str, now: datetime) -> int:
@@ -42,6 +58,7 @@ class Control:
             self.since = now
         self.controller, self.holder, self.passing = "human", session, False
         self.quiet, self.epoch = now, self.epoch + 1
+        self.stir()
         return self.epoch
 
     def ready(self, epoch: int) -> None:
@@ -51,6 +68,7 @@ class Control:
         if self.settle(now).holder == session:
             self.controller, self.holder, self.passing = "agent", None, False
             self.since, self.epoch, self.asked = now, self.epoch + 1, None
+            self.stir()
 
     def may_act(self, session: str, now: datetime) -> bool:
         return self.settle(now).passing and self.holder == session
@@ -62,6 +80,7 @@ class Control:
         self.settle(now).viewers[session] -= 1
         if not self.viewers[session] and session == self.holder:
             self.quiet = now
+            self.stir()
 
 
 class Controls(dict[str, Control]):

@@ -196,6 +196,7 @@ class Desktop(Body):
     width: int = Field(1280, ge=320, le=3840)
     height: int = Field(800, ge=240, le=2160)
     reason: str | None = Field(None, min_length=1, max_length=256)
+    waitSeconds: int = Field(0, ge=0, le=60)
 
 
 class Drain(Body):

@@ -11,6 +11,7 @@ POLICY = (
     "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
     "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 )
+FRAMING = f"{POLICY}; frame-src 'self'"
 SCRIPTS = {name: (HERE / name).read_text() for name in ("screen.js", "rfb.js")}
 BOUNDARY = {"vm": "virtual machine", "shared_kernel": "shared kernel"}
 HELD = {"owner": "Run this on the computer that holds it; until then its owner "
@@ -31,13 +32,20 @@ def shell(hostname: str, body: str, about: str = "", counts: str = "") -> str:
 
 
 def watching(socket: str = "") -> str:
-    """The viewer's policy: only hostboxd's own scripts, and only its screen."""
+    """The viewer's policy: only hostboxd's own scripts, and only its screen,
+    framed by no page but hostboxd's own machine page."""
     policy = POLICY.replace("script-src 'unsafe-inline'", "script-src 'self'")
+    policy = policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
     return policy.replace("connect-src 'self'", f"connect-src 'self' {socket}".strip())
 
 
-def screen(name: str, id: str) -> str:
-    return T["screen"].format(name=escape(name), id=escape(id), css=CSS)
+def screen(name: str, id: str, framed: bool = False) -> str:
+    """The viewer; framed in its machine page, whose strip already names it."""
+    crumb = "" if framed else T["crumb"].format(name=escape(name))
+    return T["screen"].format(
+        name=escape(name), id=escape(id), css=CSS, crumb=crumb,
+        framed=" inset" * framed,
+    )  # fmt: skip
 
 
 def signin(hostname: str) -> str:
@@ -248,28 +256,62 @@ def machine_row(m: dict, now: datetime) -> str:
     )  # fmt: skip
     asks = m.get("asks") and T["asks"].format(
         find=find, id=escape(m["id"]), reason=escape(m["asks"]["reason"]),
-        ago=when(m["asks"]["at"], now),
+        ago=when(m["asks"]["at"], now), name=escape(name),
     )  # fmt: skip
     return row + (asks or "") + error_line(m, find, now)
 
 
 def error_line(m: dict, find: str, now: datetime) -> str:
+    if not m["lastError"]:
+        return ""
+    past, said = error_said(m, now)
+    return T["broken"].format(find=find, past=" past" * past, said=said)
+
+
+def error_said(m: dict, now: datetime) -> tuple[bool, str]:
     """Why it last left running, and the next step; on a machine running since,
     that it started again, in grey, as a thing of the past."""
     error, name = m["lastError"], escape(m["name"])
-    if not error:
-        return ""
     then = {"error": f"run <code>hostbox rm {name}</code>",
             "stopped": f"run <code>hostbox start {name}</code>"}.get(m["state"])
     past = m["state"] == "running" and error["code"] != "disk_over_limit"
     if past:
         began = m["runStartedAt"] and f' {when(m["runStartedAt"], now)} ago'
         then = f"started again{began or ''}, and running now"
-    ago = error["at"] and f' <span class="muted">{when(error["at"], now)} ago</span>'
-    return T["broken"].format(
-        find=find, past=" past" * past, code=escape(error["code"]),
-        said=escape(error["message"]) + (ago or "") + (then and f" · {then}" or ""),
+    at = error["at"] and when(error["at"], now)
+    ago = at and f' <span class="muted ago">{at} ago</span>'
+    said = escape(error["message"]) + (ago or "") + (then and f" · {then}" or "")
+    return past, f'<code>{escape(error["code"])}</code> {said}'
+
+
+def machine_page(host: dict, pool: dict, release: str, m: dict, now: datetime) -> str:
+    """One machine: why it failed, if it has not run since, first; then its
+    screen, which is the viewer itself, so its takeover and hand-back are the
+    only controls; or, with no desktop, what it is."""
+    name, spec, template = escape(m["name"]), m["spec"], m["template"]
+    past, error = error_said(m, now) if m["lastError"] else (False, "")
+    if error:
+        error = T["failed"].format(past=" past" * past, error=error)
+    desktop = m["capabilities"]["desktop"]
+    facts = (
+        kv("state", state(m)) + kv("template", escape(template["id"]))
+        + ("" if desktop else kv("desktop", "none"))
+        + kv("version", escape(template["version"] or "–"))
+        + kv("memory", f'{spec["memMiB"]} MiB') + kv("vCPU", spec["vcpus"])
+        + kv("disk", f'{spec["persistentDiskGiB"]} GiB')
+        + kv("egress", escape(m["egress"]["mode"])) + kv("made by", escape(m["by"]))
+        + kv("made", when(m["createdAt"], now, ago=" ago"))
     )  # fmt: skip
+    if desktop:
+        asks = " asks" * bool(m.get("asks"))
+        first = T["framed"].format(id=escape(m["id"]), name=name, asks=asks)
+        side = T["facts"].format(facts=facts)
+    else:
+        first, side = T["facts"].format(facts=facts), ""
+    first, side = (error + first, side) if error and not past else (first, side + error)
+    side = side and f'<aside class="side">{side}</aside>'
+    body = T["one"].format(name=name, first=first, side=side, solo=" solo" * (not side))
+    return shell(host["hostname"], body, about(host, release), counts(pool))
 
 
 def token_row(t: dict, machines: dict, made: list, now: datetime) -> str:
@@ -298,16 +340,20 @@ def token_row(t: dict, machines: dict, made: list, now: datetime) -> str:
     )  # fmt: skip
 
 
-def pool(
-    host: dict, pool: dict, tokens: list, machines: list, release: str, now: datetime
-) -> str:
-    isolation, mcp = host["isolation"], host.get("mcp") or {}
-    about = T["about"].format(
+def about(host: dict, release: str) -> str:
+    isolation = host["isolation"]
+    return T["about"].format(
         statement=escape(isolation["statement"]),
         runtime=escape(host["runtime"]["kind"]),
         word=BOUNDARY.get(isolation["boundary"], escape(isolation["boundary"])),
         release=escape(release),
     )  # fmt: skip
+
+
+def pool(
+    host: dict, pool: dict, tokens: list, machines: list, release: str, now: datetime
+) -> str:
+    mcp = host.get("mcp") or {}
     resume = act("Resume", "POST /v1/admin/drain", "btn", body='{"resume": true}')
     banner = T["draining"].format(resume=resume) if host["draining"] else ""
     up = plural(pool["machines"]["running"], "running machine")
@@ -335,4 +381,4 @@ def pool(
             said="No tokens yet.", command="hostbox token create NAME"),
     )  # fmt: skip
     fresh = '<span class="live" id="fresh"></span>'
-    return shell(host["hostname"], body, about, counts(pool) + fresh)
+    return shell(host["hostname"], body, about(host, release), counts(pool) + fresh)

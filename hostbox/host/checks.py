@@ -360,11 +360,16 @@ def _room(f: HostFacts) -> int:
 
 def _disk(f: HostFacts) -> tuple[Verdict, str]:
     if not f.pool_gib:
-        least = min_disk_free_gib(f.dedicated)
-        return _must(
-            f.disk_free_gib >= least,
-            f"{f.disk_free_gib} GiB free for /var/lib/hostbox",
-            f"needs {least} GiB",
+        least, mib = min_disk_free_gib(f.dedicated), f.disk_free_mib
+        if f.disk_free_gib >= least or mib is None:
+            free = f"{f.disk_free_gib} GiB free for /var/lib/hostbox"
+            return _must(f.disk_free_gib >= least, free, f"needs {least} GiB")
+        # In tenths, the free space down and what is short up, so freeing it is enough.
+        short = -(-(least * 1024 - mib) * 10 // 1024) / 10
+        where = "on the filesystem that holds /var/lib/hostbox"
+        return Verdict.STOP, (
+            f"{mib * 10 // 1024 / 10:g} GiB free for /var/lib/hostbox; "
+            f"needs {least} GiB: free {short:g} GiB more {where}"
         )
     pool, budget = f"hostbox's pool of {f.pool_gib} GiB", budget_in(f.pool_gib)
     if budget < DEFAULT_MACHINE_DISK_GIB:
@@ -602,7 +607,8 @@ def _isolation(f: HostFacts) -> dict[str, object] | None:
         return isolation(VirtualMachine(), f.virt != "none", apple_vm=True)
     wall = pick_runtime(f.kvm_failed, False, f.virt, apple_vm=f.apple_vm)
     limited = f.quota_mount or bool(pool_made(f))
-    return isolation(wall, f.virt != "none", disk_limit=limited)
+    nested = f.virt != "none" or f.apple_vm  # systemd 249 does not know Apple's
+    return isolation(wall, nested, disk_limit=limited)
 
 
 def report(

@@ -31,6 +31,7 @@ class Held:
     pause: float = 0.0
     asked: deque[tuple[float, int]] = field(default_factory=deque)
     no_swappiness: bool = False
+    no_reclaim: bool = False
 
 
 _held = Held()
@@ -100,6 +101,12 @@ def make_room(mem_mib: int) -> int:
     reclaims what they lack, the last. A boot that finds another reclaiming boots on
     what the host has. Returns the MiB asked, and 0 on any refusal."""
     if os.environ.get(OFF) == "0" or setting() not in ("always", "madvise"):
+        return 0
+    if not RECLAIM.exists():
+        if not _held.no_reclaim:
+            _held.no_reclaim = True
+            logging.warning("no room made for huge pages: the kernel has no "
+                            "memory.reclaim (Linux 5.19)")  # fmt: skip
         return 0
     if not _room.acquire(blocking=False):
         logging.info("another boot is making room for huge pages: not waiting")

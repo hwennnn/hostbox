@@ -19,7 +19,8 @@ def test_the_screen_page_and_its_scripts_need_the_dashboard_session(owner):  # n
     shown = owner.get("/m/desk/screen")
     assert '<canvas id="screen"' in shown.text and "desk" in shown.text
     assert '<script type="module" src="/web/screen.js">' in shown.text
-    assert '<a href="/">pool</a>' in shown.text and 'role="status"' in shown.text
+    assert '<a href="/" target="_top">pool</a>' in shown.text
+    assert 'role="status"' in shown.text
     assert 'role="img" aria-label="desk screen, view only"' in shown.text
     told = shown.headers["content-security-policy"].split("; ")
     policy = dict(part.split(" ", 1) for part in told)
