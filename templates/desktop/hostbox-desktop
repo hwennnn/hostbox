@@ -113,8 +113,10 @@ start_browser() {
     # --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
     # helper, and a machine allows neither (docs/spec/desktop.md). The broker gives
     # Chromium its debugging channel on two pipes only it holds, not a port.
+    # --disable-gpu: a machine has no GPU, and Mesa's software one costs a microVM 72 MiB
+    # of reads at each first start and gives no page WebGL.
     setsid python3 -I "$broker" serve chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
-        --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
+        --no-default-browser-check --password-store=basic --disable-dev-shm-usage --disable-gpu \
         --start-maximized --hide-crash-restore-bubble "${open[@]}" </dev/null >"$home/chromium.log" 2>&1 &
     if [ -e "$run/restored" ]; then  # The broker ends with Chromium.
         setsid sh -c 'sleep 60; kill -0 "$1" 2>/dev/null && rm -f "$2"' - "$!" "$run/restored" \

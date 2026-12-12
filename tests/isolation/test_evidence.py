@@ -328,7 +328,10 @@ def test_the_cpu_control_shows_harm_when_the_manager_ran_beyond_one_cpu(alone, s
 
 def on(kind, found):
     return Mock(disk_limit=True, crowd=4, **{
-        "client.host.return_value": {"runtime": {"kind": kind}},
+        "client.host.return_value": {
+            "runtime": {"kind": kind}, "pool": {"maxInstances": 16},
+            "capabilities": {"diskLimit": False},
+        },
         "contain.return_value": Report(found), "strike.return_value": found,
     })  # fmt: skip
 

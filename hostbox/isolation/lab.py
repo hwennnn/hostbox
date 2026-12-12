@@ -19,6 +19,8 @@ NEIGHBOUR_WORK = (
 )
 SPENT = "cat /sys/fs/cgroup/cpu.stat; head -n 1 /proc/stat"
 CPU_ROSE, STEAL_MOVED = 1.3, 0.1
+DISK_GIB = 1
+ROOMLESS = "no room for its machines: "
 
 
 class DidNotRun(Exception):
@@ -28,6 +30,35 @@ class DidNotRun(Exception):
 class NoRoom(Exception):
     """The disk budget or a machine limit refused the row's machines before any of its
     checks ran: the install's state, which says nothing about the wall."""
+
+
+def crowd_room(client: Client, crowd: int) -> str | None:
+    """Why the pool cannot hold a crowded row's machines, read before it makes one:
+    a neighbour, an attacker, the crowd, and a third once the spin ends, each in a slot
+    and on a disk the budget holds beside what disks, snapshots, and on Firecracker
+    every template root but base's already take, the suite's copy of base among them,
+    as a create counts them. None when it can."""
+    host, need = client.host(), crowd + 3
+    who = f"its {need} machines, a neighbour, an attacker, a crowd of {crowd}"
+    who += ", and a third"
+    if need > (slots := host["pool"]["maxInstances"]):
+        return f"{who}, need {need} slots, and the pool holds {slots}"
+    if not host["capabilities"]["diskLimit"]:
+        return None
+    # The pool's count is everyone's, as the create's own; a token lists only its own.
+    disk = client.request("GET", "/v1/pool")["disk"]
+    held, budget = disk["heldGiB"], host["limits"]["diskBudgetGiB"]
+    roots = 0
+    if host["runtime"]["kind"] == "firecracker":
+        listed = client.request("GET", "/v1/templates")["templates"]
+        roots = sum(x["bytes"] or 0 for x in listed if x["id"] != "base") / 2**30
+    if (free := budget - held - roots) >= need * DISK_GIB:
+        return None
+    return (
+        f"{who}, need {need * DISK_GIB} GiB, and the disk budget of {budget} GiB has "
+        f"{free:.1f} GiB free: disks and snapshots hold {held} GiB, and template "
+        f"roots {roots:.1f} GiB"
+    )
 
 
 def finished(ran: dict) -> dict:
@@ -150,7 +181,7 @@ class Lab:
             try:
                 self.client.settle(self.client.create({
                     "name": name, "templateId": self.template, "memMiB": mem_mib,
-                    "vcpus": vcpus, "persistentDiskGiB": 1,
+                    "vcpus": vcpus, "persistentDiskGiB": DISK_GIB,
                 } | ({"egress": self.egress} if self.egress else {})
                   | ({"secrets": self.secrets} if self.secrets else {})))  # fmt: skip
             except HostboxError as why:  # a rate or a full queue is retryable

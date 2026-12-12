@@ -9,7 +9,8 @@
 #     holder the suite made, and that /run/netns is mounted as it was. ARGS go to pytest, as -k disk_fill does. Its last line
 #     from pytest counts the rows held, failed, unproven, and skipped, and the controls
 #     harmed, failed, unshown, and skipped. HOSTBOX_ISOLATION_STRICT=1 fails the step on
-#     an unproven row or an unshown control, as for a release's evidence.
+#     an unproven row, an unshown control, or a row skipped for want of room, as for a
+#     release's evidence.
 #   doctor: hostbox doctor --isolation, as the owner runs it, against the install. A
 #     verdict of unproven passes the step, unless HOSTBOX_ISOLATION_STRICT=1.
 #   booted: hostboxd is running, and the pool is mounted as the installer mounts it.
@@ -56,10 +57,9 @@ suite)
         tar -xzf out/release/hostbox-*.tar.gz -C out --strip-components=1 --wildcards '*/uv'
         out/uv sync --locked --quiet
     fi
-    slots=$(sudo sed -n 's/^max_instances = //p' /etc/hostbox/config.toml)
+    # Row 7 itself skips, naming what it needs, where the pool's slots or disk budget
+    # cannot hold its crowd, as hostbox doctor --isolation does.
     crowd=$(nproc)
-    [ "$slots" -ge $((crowd + 3)) ] || fail "the pool holds $slots machines, and row 7 needs \
-$((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumber the CPUs"
     pool= netns=$(findmnt -n /run/netns) || true
     if [ "$runtime" = docker ]; then
         # The controls' own hostboxd limits disks on a pool of its own, and never on the
@@ -71,7 +71,14 @@ $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumbe
         sudo mkdir -p "$pool"
         sudo mount -o prjquota,nosuid,nodev "$device" "$pool"
     fi
-    sudo env "PATH=$bin:$PATH" HOME=/root PYTHONDONTWRITEBYTECODE=1 \
+    # The rigs call debugfs, ip, and nft, which a non-root user's PATH on Debian lacks,
+    # and keep a control's jails off /tmp, which Debian 13 mounts nodev.
+    rigs=$(sudo mktemp -d /var/tmp/hostbox-isolation.XXXXXXXX) && [ -n "$rigs" ] ||
+        fail "no folder for the rigs could be made under /var/tmp"
+    trap 'sudo rm -rf "$rigs"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+    sudo env "PATH=$bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH" HOME=/root TMPDIR=$rigs \
+        PYTHONDONTWRITEBYTECODE=1 \
         HOSTBOX_ISOLATION_INSTALLED=1 HOSTBOX_ISOLATION_CONTROLS=1 HOSTBOX_ISOLATION_POOL=$pool \
         "HOSTBOX_ISOLATION_LAB={\"crowd\": $crowd}" \
         "HOSTBOX_ISOLATION_STRICT=${HOSTBOX_ISOLATION_STRICT:-}" \
@@ -93,8 +100,12 @@ $((crowd + 3)): a neighbour, a third, and an attacker with a crowd that outnumbe
         left=$(sudo find /var/lib/hostbox/templates -name 'isolation-*')
     fi
     [ -z "$left" ] || fail "the suite left on the host: $left"
-    [ "$(findmnt -n /run/netns)" = "$netns" ] ||
-        fail "the suite left /run/netns as $(findmnt -n /run/netns || echo unmounted), not ${netns:-unmounted}"
+    now=$(findmnt -n /run/netns) || true
+    # On a fresh boot the installed hostboxd's first namespace mounts it, and records the boot.
+    # One mount, so none the suite made stacks on hostboxd's.
+    [ "$now" = "$netns" ] || { [ -z "$netns" ] && [ "$(printf '%s\n' "$now" | wc -l)" -eq 1 ] &&
+        sudo grep -qxF "$(cat /proc/sys/kernel/random/boot_id)" /var/lib/hostbox/netns-mount; } ||
+        fail "the suite left /run/netns as ${now:-unmounted}, not ${netns:-unmounted}"
     exit "${status:-0}"
     ;;
 doctor)

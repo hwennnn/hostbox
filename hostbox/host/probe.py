@@ -10,9 +10,10 @@ import sys
 import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from hostbox.egress.docker import NAME as PROXY
 from hostbox.host.box import environment
 from hostbox.host.down import why_down
 from hostbox.host.own import POOL_IMAGE, POOL_UNIT
@@ -33,6 +34,7 @@ DIRTY = ("bytes", "background_bytes", "ratio", "background_ratio")
 TABLE = ("nft", "list", "table", "inet", "hostbox")
 ENGINE_VERSION = ("docker", "version", "--format", "{{.Server.Version}}")
 CLIENT = ("docker", "--version")
+INSPECT_PID = ("docker", "inspect", "--format", "{{.State.Pid}}")
 ENGINE_UNIT = ("systemctl", "show", "--property=LoadState", "--value", "docker.service")
 SNAP_UNIT = ENGINE_UNIT[:-1] + ("snap.docker.dockerd.service",)  # Docker's snap
 ENGINE_ROOT = ("docker", "info", "--format", "{{.DockerRootDir}}")
@@ -102,6 +104,7 @@ class HostFacts:
     needrestart: str | None = None  # The mode needrestart's config gives, "?" unread
     nat_missing: str = ""
     guests_mib: int | None = 0
+    own_mib: int = 0
     claims: tuple[str, int, int, int] | None = None
     hostboxd_uid: str = ""
     slice_live: tuple[str, str] = ("", "")
@@ -145,6 +148,8 @@ def probe(
     guests = guests_mib(root / "sys/fs/cgroup" / GUEST_SLICE)
     config = _config(_text(root / "etc/hostbox/config.toml"))
     uid, install_id = run(("id", "-u")).strip(), _text(root / "etc/hostbox/install_id")
+    docker = config.get("runtime") == "docker"
+    own = _own_mib(root, run, install_id.strip() if docker else "")
     holder = _port_holder(proc, port)
     client = run(CLIENT)  # podman-docker's answers `docker version` with podman's
     engine = "" if client.startswith("podman") else run(ENGINE_VERSION).strip()
@@ -210,6 +215,7 @@ def probe(
         firewall_wanted=install_id and run((*SCRATCH, f"{root}{FIREWALL_PATH}")),
         nat_missing=install_id.strip() and _nat_missing(root, run, install_id.strip()),
         guests_mib=guests,
+        own_mib=own,
         claims=_claims(root, root / "run/hostbox"),
         hostboxd_uid=_uid_of(holder, _listeners_on(proc, port)),
         slice_live=_slice_live(root / "sys/fs/cgroup" / GUEST_SLICE),
@@ -287,6 +293,34 @@ def guests_mib(slice_: Path) -> int | None:
     except (OSError, ValueError, KeyError):
         return None
     return max(current - cache, 0) // 2**20
+
+
+def _own_mib(root: Path, run: Callable[[Sequence[str]], str], docker_id: str) -> int:
+    """What hostboxd and, on Docker, the egress proxy hold that `MemAvailable` lacks,
+    each read as the slice is, and 0 where it cannot be read."""
+    cgroups = [root / "sys/fs/cgroup/system.slice/hostboxd.service"]
+    pid = docker_id and run((*INSPECT_PID, f"{PROXY}-{docker_id}")).strip()
+    if pid and pid != "0":
+        line = _text(root / "proc" / pid / "cgroup").strip()
+        cgroups += [root / "sys/fs/cgroup" / line.partition("::/")[2]] * bool(line)
+    return sum(guests_mib(path) or 0 for path in cgroups)
+
+
+def sampled(facts: HostFacts, meminfo: str) -> HostFacts:
+    """The facts with memory as `/proc/meminfo` read earlier gave it, as install.sh
+    reads it before its unpack: the install's own writes would leave less. Only its
+    `MemAvailable` is taken, only where no guest holds memory, whose use now would be
+    added back to a reading from before it, and only from a reading of this host's
+    `MemTotal` that is no more than it; anything else keeps what the probe read."""
+    total, available = _mib(meminfo, "MemTotal"), _mib(meminfo, "MemAvailable")
+    if (
+        facts.guests_mib != 0 or facts.mem_total_mib is None
+        or total is None or available is None
+        or abs(total - facts.mem_total_mib) > facts.mem_total_mib // 100
+        or available > total
+    ):  # fmt: skip
+        return facts
+    return replace(facts, mem_available_mib=available)
 
 
 def _listening(proc: Path) -> tuple[int, ...]:

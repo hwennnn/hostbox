@@ -69,7 +69,10 @@ def test_pool_counts_match_store(store):
     assert answer["invariantViolations"] == 0
     assert answer["outsidePool"] == {"snapshots": 0, "failed": []}
     assert answer["disk"].pop("measuredAt") <= answer["lastReconcileAt"]
-    assert answer["disk"] == {"usedGiB": 0, "templatesGiB": 0, "budgetGiB": 20}
+    # Five machines on the default 5 GiB disk, queued ones too, as a create admits.
+    assert answer["disk"] == {
+        "usedGiB": 0, "heldGiB": 25, "templatesGiB": 0, "budgetGiB": 20,
+    }  # fmt: skip
     assert answer["draining"] is False
     assert answer["lastReconcileAt"].endswith("Z")
     assert answer["lastLoadRun"] is None

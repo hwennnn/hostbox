@@ -111,14 +111,37 @@ chmod +x "$2/uv" "$2/venv/bin/hostbox"
 """
 
 
+def stand_ins(tmp_path, tar, cat="#!/bin/sh\necho 'MemAvailable: 1024 kB'\n"):
+    (tmp_path / "bin").mkdir()
+    for name, text in (("tar", tar), ("cat", cat)):
+        (tmp_path / "bin" / name).write_text(text)
+        (tmp_path / "bin" / name).chmod(0o755)
+
+
+def test_install_sh_hands_over_the_memory_it_read_before_its_unpack(tmp_path):
+    tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
+    tarball.write_bytes(b"release")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
+    log = tmp_path / "log"
+    tar = STUB_TAR.replace('"$@"', '"$HOSTBOX_MEMINFO"') % (tmp_path / "handed")
+    cat = f'#!/bin/sh\necho "cat $*" >>{log}\necho read\n'
+    stand_ins(tmp_path, f"#!/bin/sh\necho tar >>{log}\n{tar[10:]}", cat)
+    given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
+             "platform": "Linux"}  # fmt: skip
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-c", without_the_preflight(**given)], env=env)
+    assert done.returncode == 0
+    assert log.read_text().splitlines() == ["cat /proc/meminfo", "tar"]
+    assert (tmp_path / "handed").read_text() == "read\n"
+
+
 def test_install_sh_hands_the_tarball_and_its_checked_hash_over(tmp_path):
     tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "bin/tar").write_text(STUB_TAR % (tmp_path / "handed"))
-    (tmp_path / "bin/tar").chmod(0o755)
+    stand_ins(tmp_path, STUB_TAR % (tmp_path / "handed"))
     stamp = sha256(sums.read_bytes())
     given = {"SHA256": stamp, "tarball": tarball, "sums": sums, "platform": "Linux"}
     script = without_the_preflight(**given)
@@ -144,10 +167,8 @@ def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, endin
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    (tmp_path / "bin").mkdir()
     stub = STUB_TAR.replace('echo "$@" >"%s"', 'echo "$0" >"%s"; exec sleep 30')
-    (tmp_path / "bin/tar").write_text(stub % (tmp_path / "running"))
-    (tmp_path / "bin/tar").chmod(0o755)
+    stand_ins(tmp_path, stub % (tmp_path / "running"))
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
              "platform": "Linux"}  # fmt: skip
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
@@ -169,4 +190,30 @@ def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, endin
         if run.poll() is None:
             os.killpg(run.pid, signal.SIGKILL)
             run.wait()
+    assert not work.exists()
+
+
+@pytest.mark.parametrize("given_tmpdir", [False, True])
+def test_install_sh_unpacks_on_disk_where_tmp_may_be_memory(tmp_path, given_tmpdir):
+    """A tmpfs /tmp, as on Debian 13, would hold the unpack in the memory the
+    installer measures to size the pool; a TMPDIR the owner gives names another
+    folder, where /var/tmp is mounted noexec."""
+    tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
+    tarball.write_bytes(b"release")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
+    stub = STUB_TAR.replace('echo "$@" >"%s"', 'echo "$0" >"%s"')
+    stand_ins(tmp_path, stub % (tmp_path / "ran"))
+    given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
+             "platform": "Linux"}  # fmt: skip
+    env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
+    env["PATH"] = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+    (tmp_path / "owner").mkdir()
+    if given_tmpdir:
+        env["TMPDIR"] = str(tmp_path / "owner")
+    done = subprocess.run(["sh", "-c", without_the_preflight(**given)], env=env)
+    assert done.returncode == 0
+    work = Path((tmp_path / "ran").read_text().strip()).parents[2]
+    where = tmp_path / "owner" if given_tmpdir else Path("/var/tmp")
+    assert work.parent == where and work.name.startswith("hostbox.")
     assert not work.exists()

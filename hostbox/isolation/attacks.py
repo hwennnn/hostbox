@@ -571,6 +571,7 @@ def proc_sys(lab: Lab, attacker: str, hold: int) -> dict:
 SYSCALLS = """
 import ctypes, json, os, platform
 libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl(15, NAME.encode(), 0, 0, 0)
 arm = platform.machine() == "aarch64"
 found = {}
 def refused(name, call, *args):
@@ -585,8 +586,42 @@ print(json.dumps(found))
 """
 
 
+USERNS_DENIED = ('apparmor="DENIED"', 'operation="userns_create"')
+
+
+def apparmor_denied(comm: str, seconds: float = 3) -> str | None:
+    """The kernel's line for an AppArmor refusal of a user namespace to the process
+    named comm, which the audit can write a moment after the call."""
+    deadline = monotonic() + seconds
+    while True:
+        try:
+            said = subprocess.run(["dmesg"], capture_output=True, text=True).stdout
+        except OSError:
+            return None
+        for line in said.splitlines():
+            if all(word in line for word in USERNS_DENIED) and f'comm="{comm}"' in line:
+                return line.strip()[-400:]
+        if monotonic() >= deadline:
+            return None
+        sleep(0.25)
+
+
 def dangerous_syscalls(lab: Lab, attacker: str, hold: int) -> dict:
-    return lab.told(attacker, SYSCALLS)
+    """Its process takes a name of its own, within the kernel's 15 bytes, so a kernel
+    line names it alone. The engine's seccomp profile refuses with EPERM, and
+    AppArmor's with EACCES."""
+    comm = f"row14-{lab.run_id}"
+    found = lab.told(attacker, SYSCALLS, NAME=comm)
+    if found["unshare_user"] == EACCES and host_root():
+        found = found | ({"apparmor": line} if (line := apparmor_denied(comm)) else {})
+    return found
+
+
+def apparmor_unshown(found: dict) -> str | None:
+    if line := found.get("apparmor"):
+        return ("unshown: AppArmor's profile for the engine's containers refused the "
+                f"user namespace without seccomp, so nothing showed harm: {line}")
+    return None
 
 
 SETUID = """
@@ -857,6 +892,7 @@ ATTACKS = {
     "syscalls": Attack(
         14, "Reach kernel features", dangerous_syscalls,
         lambda f: f == REFUSED_SYSCALLS, lambda f: f["unshare_user"] == 0,
+        unshown=apparmor_unshown,
     ),
     "setuid": Attack(
         15, "Gain privilege", setuid_binary,

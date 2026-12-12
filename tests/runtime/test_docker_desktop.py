@@ -140,7 +140,7 @@ def test_chromium_draws_the_page_and_desktop_takes_a_screenshot(desktop):
         assert await pixel(desktop, WIDTH // 4, HEIGHT - 100) == "0066cc"
         assert await pixel(desktop, WIDTH * 3 // 4, HEIGHT - 100) == "cc0033"
         _, flags, _ = await run(desktop, "agent", "pgrep -au desktop chromium")
-        assert b"--no-sandbox" in flags and b"remote-debugging" not in flags
+        assert b"--no-sandbox" in flags and b"remote-debugging-port" not in flags
         _, status, _ = await run(desktop, "desktop", EACH.format("chromium", "status"))
         filters = {row for row in status.splitlines() if row.startswith(b"Seccomp_f")}
         assert filters == {b"Seccomp_filters:\t1"}

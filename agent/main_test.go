@@ -26,6 +26,21 @@ func TestMountPlanHasTheGuestMounts(t *testing.T) {
 	}
 }
 
+func TestTheGuestKernelCompactsWhatItFreesIntoBlocksItCanReport(t *testing.T) {
+	proc := t.TempDir()
+	os.MkdirAll(proc+"/sys/vm", 0o755)
+	os.WriteFile(proc+"/sys/vm/compaction_proactiveness", []byte("20\n"), 0o644)
+	if err := compactFreely(proc); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(proc + "/sys/vm/compaction_proactiveness"); string(got) != "100" {
+		t.Fatalf("compaction_proactiveness = %q", got)
+	}
+	if compactFreely(t.TempDir()) == nil {
+		t.Fatal("a kernel without the setting went unsaid")
+	}
+}
+
 func TestOnlyTheHostMayConnect(t *testing.T) {
 	for _, c := range []struct {
 		cid      uint32

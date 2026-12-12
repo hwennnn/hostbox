@@ -3,6 +3,8 @@ A contained test takes the `lab` fixture; a control does not."""
 
 import os
 
+from hostbox.isolation.lab import ROOMLESS
+
 __all__ = [
     "pytest_itemcollected", "pytest_runtest_logreport", "pytest_sessionfinish",
     "pytest_unconfigure",
@@ -16,6 +18,7 @@ WORDS = {
 kinds: dict[str, str] = {}
 seen: dict[str, tuple[str, str]] = {}
 said: list[str] = []
+short: set[str] = set()  # skipped with no room, which a release's evidence lacks
 
 
 def pytest_itemcollected(item):
@@ -34,6 +37,8 @@ def pytest_runtest_logreport(report):
         reason = report.longrepr[2].removeprefix("Skipped: ")
         doubt = reason.startswith(("unproven", "unshown"))
         seen[report.nodeid] = (kind, "doubt" if doubt else "skipped")
+        if reason.startswith(ROOMLESS):
+            short.add(report.nodeid)
     elif report.when == "call":
         seen[report.nodeid] = (kind, "passed")
 
@@ -54,7 +59,7 @@ def pytest_sessionfinish(session, exitstatus):
     if not seen:
         return
     line, doubts = counted()
-    if doubts and os.environ.get(STRICT) == "1":
+    if (doubts or short) and os.environ.get(STRICT) == "1":
         line += f" {STRICT}=1: a row or a control not shown fails."
         if session.exitstatus == 0:
             session.exitstatus = 1

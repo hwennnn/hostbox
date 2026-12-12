@@ -42,6 +42,14 @@ class Seen(NamedTuple):
     violations: Counter[str]
 
 
+def held_gib(state, tx) -> int:
+    """The disk every live machine and kept snapshot holds, whoever's, as a create
+    admits against the budget."""
+    held = sum(m.disk_gib for m in tx.live_machines())
+    freed = state.reconciler.freed
+    return held + sum(s.disk_gib for s in tx.snapshots() if s.id not in freed)
+
+
 def seen(state) -> Seen:
     now = state.now()
     with state.store.read() as tx:
@@ -65,6 +73,8 @@ def pool(state, pages: tuple = (None, {})) -> dict[str, object]:
     wants = Counter(op.priority for op in queue)
     oldest = min((op.enqueued_at for op in queue), default=now)
     states = Counter(S.STARTING if m.state is S.CREATING else m.state for m in machines)
+    with state.store.read() as tx:
+        held = held_gib(state, tx)
     return {
         "slots": {
             "held": len(slots), "maxInstances": budget.max_instances,
@@ -88,7 +98,7 @@ def pool(state, pages: tuple = (None, {})) -> dict[str, object]:
         "oldAgents": old_agents(state, machines),
         "hugePages": huge_pages(machines, *pages),
         "disk": {
-            "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1),
+            "usedGiB": round(reconciler.disk_use_bytes / 2**30, 1), "heldGiB": held,
             "templatesGiB": round(reconciler.template_bytes / 2**30, 1),
             "budgetGiB": state.host.disk_budget_gib,
             "measuredAt": stamp(reconciler.measured_at),

@@ -2,6 +2,7 @@ import pytest
 import weaken
 
 from hostbox.isolation.attacks import ATTACKS, BUILT, host_root
+from hostbox.isolation.lab import ROOMLESS, NoRoom, crowd_room
 from hostbox.isolation.microvm import MICROVM
 
 NO_POOL = (
@@ -39,7 +40,12 @@ def contained(lab, name, control=None):
         pytest.skip(NO_POOL)
     if attack.needs_crowd and not lab.crowd:
         pytest.skip("needs a crowd: set one in HOSTBOX_ISOLATION_LAB")
-    report = lab.contain(attack)
+    if attack.needs_crowd and (short := crowd_room(lab.client, lab.crowd)):
+        pytest.skip(f"{ROOMLESS}{short}")
+    try:
+        report = lab.contain(attack)
+    except NoRoom as why:  # the install's state, which says nothing about the wall
+        pytest.skip(f"{ROOMLESS}{why}")
     print(attack.title, report.evidence, report.numbers)
     assert report.problems == []
     if report.unproven:

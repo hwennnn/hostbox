@@ -29,7 +29,7 @@ from hostbox.host.install import INSTALL_ID, TOKEN, Options
 from hostbox.host.mac import NEEDS_YES
 from hostbox.host.own import HOST_SIGNERS, provisional
 from hostbox.host.plan import Pool, Refused, pool_description
-from hostbox.host.probe import PORT, probe
+from hostbox.host.probe import PORT, probe, sampled
 from hostbox.host.release import Release, unpack
 from hostbox.host.signed import kept, verify
 from hostbox.host.units import REFUSED
@@ -225,7 +225,7 @@ def agreed(yes: bool, terminal: Callable[[], TextIO | None] = tty):
 def install(_: None, args) -> int:
     if getattr(args, "purge", False):  # the release's installer, after an uninstall
         return uninstall(None, args)
-    box, facts = target(), probe()
+    box, facts = target(), sampled(probe(), os.environ.get("HOSTBOX_MEMINFO", ""))
     options = Options(
         force=args.force, adopt=args.adopt, resize=args.resize,
         expose=args.expose, require_vm=args.require_vm, runtime=args.runtime,

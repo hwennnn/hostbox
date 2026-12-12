@@ -17,7 +17,7 @@ from hostbox.host.plan import pool_description
 from hostbox.host.probe import probe
 from hostbox.host.sparse import vm_disk_line
 from hostbox.isolation.attacks import ATTACKS, host_root
-from hostbox.isolation.lab import DidNotRun, Lab, NoRoom
+from hostbox.isolation.lab import ROOMLESS, DidNotRun, Lab, NoRoom, crowd_room
 from hostbox.isolation.microvm import MICROVM
 
 NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Linux host"
@@ -59,9 +59,9 @@ HUGE_NEVER = (
 )
 HUGE_LOW = (
     "{0} less than half of {1} memory on huge pages: {2}. A machine booted by an "
-    "older release or resumed from a suspend stays on 4 KiB pages until it is stopped "
-    "and started, and one with an odd memMiB always does; otherwise the host had too "
-    "few free 2 MiB blocks as it booted"
+    "older release, or resumed on a host with no /dev/userfaultfd, stays on 4 KiB "
+    "pages until it is stopped and started, and one with an odd memMiB always does; "
+    "otherwise the host had too few free 2 MiB blocks as it booted or resumed"
 )
 CLOCK_BEHIND = (
     "After a resume from a suspend, a guest's clock stays behind by the time it was "
@@ -319,6 +319,9 @@ def tried(lab: Lab, attack) -> dict:
         said = "the pool has no room for a crowd, so nothing shows the shares"
         return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
                 "said": said}  # fmt: skip
+    if attack.needs_crowd and (short := crowd_room(lab.client, lab.crowd)):
+        return {"row": attack.row, "attack": attack.title, "verdict": "skipped",
+                "said": f"{ROOMLESS}{short}"}  # fmt: skip
     if attack.needs_guest_root and not lab.guest_root:
         said = "this row needs root in the guest, which only the test template has"
         return {"row": attack.row, "attack": attack.title,
@@ -333,7 +336,7 @@ def tried(lab: Lab, attack) -> dict:
         if not unproven and not attack.held(found.evidence):
             problems = [*problems, f"the limit did not hold: {found.evidence}"]
     except NoRoom as why:
-        problems, room = [], f"no room for its machines: {why}"
+        problems, room = [], f"{ROOMLESS}{why}"
     except HostboxError as why:
         problems = [*lab.seen, f"hostboxd refused: {why.error}"]
     except DidNotRun as why:

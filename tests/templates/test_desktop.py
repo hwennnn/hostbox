@@ -27,6 +27,11 @@ def xvnc_flags() -> list[str]:
     return flags
 
 
+def chromium_flags() -> list[str]:
+    line = SCRIPT.replace("\\\n", " ").split('"$broker" serve chromium ', 1)[1]
+    return [word for word in line.split("<")[0].split() if word.startswith("--")]
+
+
 def test_the_desktop_is_base_with_its_users_and_files_and_starts_nothing():
     assert DOCKERFILE.startswith(NAMED)
     assert "\nLABEL hostbox.desktop=true hostbox.min_mem_mib=2048\n" in DOCKERFILE
@@ -56,6 +61,20 @@ def test_the_script_runs_as_desktop_and_shows_no_secret():
     assert "--no-sandbox" in SCRIPT and "remote-debugging" not in SCRIPT
     broker = (FOLDER / "browser.py").read_text()
     assert "--remote-debugging-pipe" in broker and "remote-debugging-port" not in broker
+
+
+def test_chromium_starts_with_no_gpu_and_the_spec_lists_its_flags():
+    """Measured on Firecracker under nested KVM: with no GPU, Chromium's GPU process
+    loaded Mesa's llvmpipe at each first start, 72 MiB of LLVM and gallium read
+    through the root disk's rate limiter, 1.5 s before the first frame. Chromium
+    gives llvmpipe no WebGL, so with --disable-gpu a page loses nothing."""
+    flags = chromium_flags()
+    assert "--disable-gpu" in flags
+    listed = re.search(r"Chromium runs with `--remote-debugging-pipe ([^`]*)`", SPEC)
+    assert listed, "the spec does not list Chromium's flags"
+    named = {flag.split("=")[0] for flag in flags}
+    shown = {flag.split("=")[0] for flag in listed[1].split()}
+    assert shown == named - {"--no-sandbox", "--hide-crash-restore-bubble"}
 
 
 def test_a_start_clears_the_profile_lock_a_stop_left_unless_chromium_runs(tmp_path):

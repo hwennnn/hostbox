@@ -33,7 +33,7 @@ from hostbox.domain.types import Template
 from hostbox.egress import authority
 from hostbox.egress import docker as egress
 from hostbox.runtime import agent_client as wire
-from hostbox.runtime import base, huge_pages, uid_claims
+from hostbox.runtime import base, huge_pages, uid_claims, userfault
 from hostbox.runtime import microvm_net as net
 from hostbox.runtime.held_output import HeldOutput
 
@@ -68,7 +68,10 @@ LOAD = {
     "mem_backend": {"backend_type": "File", "backend_path": "mem"},
     "resume_vm": False,
 }
+FILLED = LOAD | {"mem_backend": {"backend_type": "Uffd", "backend_path": "uffd"}}
 SNAPSHOT = {"snapshot_type": "Full", "snapshot_path": "state", "mem_file_path": "mem"}
+# Never inflated: it hands the host back the free 2 MiB blocks the guest reports.
+BALLOON = {"amount_mib": 0, "deflate_on_oom": False, "free_page_reporting": True}
 COPY = ("cp", "--reflink=auto", "--sparse=auto")
 OWNED_CHUNK = 8 * 2**20
 PLACEHOLDER = re.compile(r"hostboxsec_[0-9a-f]{32}")
@@ -124,6 +127,7 @@ def vm_config(spec: base.InstanceSpec, boot_args: str) -> dict[str, Any]:
             **huge_pages.asked(spec.mem_mib),
         },  # fmt: skip
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
+        "balloon": BALLOON,
     } | ({"network-interfaces": [device]} if wired else {})
 
 
@@ -352,33 +356,51 @@ def _proc_text(process: int, name: str) -> str:
         return text.read()
 
 
-def _owned(
-    process: int, spans: list[tuple[int, int, int]], image: Path | None = None
-) -> None:
+def _owned(process: int, spans: list[tuple[int, int, int]], image: Path | None = None,
+           fresh: set[int] | None = None) -> None:  # fmt: skip
     """Writes each page of the spans back onto itself through the process's memory,
     so each is the process's own and the guest faults on none of the file's. A hole
     of the image is written as zeros unread: its read would fill the page cache with
-    pages of zeros only to copy them."""
+    pages of zeros only to copy them. With `fresh`, the memory is zero but for those
+    pages, which hold what the load wrote: the image's data is written around them
+    from the image, and its holes are left unmapped."""
     descriptor = os.open("mem", os.O_RDWR | os.O_CLOEXEC, dir_fd=process)
+    source = descriptor if fresh is None or image is None else os.open(image, READ)
     held, zeros = memoryview(bytearray(OWNED_CHUNK)), memoryview(bytes(OWNED_CHUNK))
     try:
         for low, high, offset in spans:
             holes = _holes(image, offset, high - low) if image else []
-            at = low
+            at, shift = low, 0 if source == descriptor else offset - low
             for hole, end in [*holes, (high - low, high - low)]:
-                _written_back(descriptor, held, at, low + hole)
-                _written_back(descriptor, zeros, low + hole, at := low + end)
+                for a, b in _around(fresh or set(), at, low + hole):
+                    _written_back(descriptor, held, a, b, source, shift)
+                if source == descriptor:
+                    _written_back(descriptor, zeros, low + hole, low + end, source)
+                at = low + end
     finally:
         os.close(descriptor)
+        if source != descriptor:
+            os.close(source)
 
 
-def _written_back(descriptor: int, held: memoryview, at: int, high: int) -> None:
-    """Each page from `at` to `high` read into `held` and written back, or with
-    `held` read-only, its zeros written."""
+def _around(pages: set[int], low: int, high: int) -> list[tuple[int, int]]:
+    """The runs from `low` to `high` that hold none of the pages."""
+    runs = []
+    for page in sorted(p for p in pages if low - userfault.PAGE < p < high):
+        if page > low:
+            runs.append((low, page))
+        low = max(low, page + userfault.PAGE)
+    return [*runs, (low, high)] if low < high else runs
+
+
+def _written_back(descriptor: int, held: memoryview, at: int, high: int, source: int,
+                  shift: int = 0) -> None:  # fmt: skip
+    """Each page from `at` to `high` read from `source`, `shift` bytes on, into `held`
+    and written, or with `held` read-only, its zeros written."""
     while at < high:
         chunk = held[: min(OWNED_CHUNK, high - at)]
         if not held.readonly:
-            chunk = chunk[: os.preadv(descriptor, [chunk], at)]
+            chunk = chunk[: os.preadv(source, [chunk], at + shift)]
             if not chunk:
                 raise OSError(f"no bytes at {at:#x}")
         done = 0
@@ -548,6 +570,7 @@ class FirecrackerRuntime:
                 "jailer and firecracker must be beside hostbox or on PATH"
             )
         self.boot_args = BOOT_ARGS.read_text().strip()
+        self.filled = userfault.DEVICE.exists()
         self.installs, self.templates = root / "installs", root / "templates"
         self.jails = root / "jail"
         self.disks = disks_of(root, install_id)
@@ -899,7 +922,7 @@ class FirecrackerRuntime:
 
     def _launch(self, vm: _Vm, spec: base.InstanceSpec) -> None:
         base.step("jail")
-        if not spec.restore and huge_pages.asked(spec.mem_mib):
+        if (self.filled or not spec.restore) and huge_pages.asked(spec.mem_mib):
             huge_pages.make_room(spec.mem_mib)
         self._jail(vm).mkdir()
         into = os.open(self._jail(vm), FOLDER)
@@ -1190,15 +1213,78 @@ class FirecrackerRuntime:
         if not spec.restore:
             return vm
         base.step("load")
+        filled = self.filled
         try:
-            await asyncio.to_thread(self._held_off, vm, True)
-            await self._api(vm, "PUT", "/snapshot/load", LOAD)
+            if filled:  # its own hold, inside the fill's way to fail
+                await self._load_filled(vm)
+            else:
+                await asyncio.to_thread(self._held_off, vm, True)
+                await self._api(vm, "PUT", "/snapshot/load", LOAD)
         except _Refused as refused:
             await asyncio.to_thread(self._reclaim, vm)
             self._refuse_image(machine, self.images / machine / "state", refused)
-        vm = await self._saved(replace(vm, phase="paused"))
+        except OSError:  # a launched VMM is not left for a later call to reclaim
+            await asyncio.to_thread(self._reclaim, vm)
+            raise
+        vm = await self._saved(replace(vm, phase="owned" if filled else "paused"))
         self._reached("load")
         return vm
+
+    async def _load_filled(self, vm: _Vm) -> None:
+        """The load on the `Uffd` backend, its faults served from the image, then the
+        VMM frozen, so that no thread of it reads a page unwritten, and the image's
+        data written onto its memory. Whatever fails, the load's refusal too, which
+        may be of this backend, ends the VMM, keeps the image, and fails retryably."""
+        (stop, told), listener, tasks, image = os.pipe(), None, [], None
+        try:
+            await asyncio.to_thread(self._held_off, vm, True)
+            image = os.open(self.images / vm.machine_id / "mem", READ)
+            listener = userfault.listen(self._jail(vm))
+            made = (listener, image, vm.mem_mib * 2**20, vm.uid, stop)
+            load = self._api(vm, "PUT", "/snapshot/load", FILLED)
+            serving, loading = tasks = [asyncio.ensure_future(asyncio.to_thread(
+                userfault.serve, *made)), asyncio.ensure_future(load)]  # fmt: skip
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if not serving.done():  # It ends first only failing, and the load may wait.
+                await asyncio.wait([loading])
+                if loading.exception() is None:
+                    await asyncio.to_thread(self._frozen, vm, True)
+                os.write(told, b".")
+            served, failed = await serving, loading.exception()
+            if failed is not None:  # Of this backend, maybe, not of the image.
+                raise OSError(f"its load failed: {failed}") from failed
+            await asyncio.to_thread(self._write_image, vm, *served)
+        except (OSError, asyncio.CancelledError) as why:
+            self.filled, machine = False, vm.machine_id
+            logging.warning("%s: its memory was not filled (%s): it and every resume "
+                            "after it map their images", machine,
+                            str(why) or "cancelled")  # fmt: skip
+            await asyncio.to_thread(self._reclaim, vm)  # A frozen VMM dies of SIGKILL.
+            if isinstance(why, asyncio.CancelledError):
+                raise
+            unfilled = base.RuntimeUnavailable(f"{machine}: its memory was not filled")
+            raise unfilled from why
+        finally:
+            os.write(told, b".")
+            for loading in tasks[1:]:  # The handler's thread ends on `stop` alone.
+                loading.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            with suppress(OSError):
+                self._frozen(vm, False)
+            if listener is not None:
+                listener.close()
+            for descriptor in (image, stop, told):
+                descriptor is None or os.close(descriptor)
+            (self._jail(vm) / userfault.NAME).unlink(missing_ok=True)
+
+    def _frozen(self, vm: _Vm, frozen: bool) -> None:
+        """Freezes the VMM's cgroup and returns once every thread in it is, or thaws."""
+        group, deadline = self._group(vm), time.monotonic() + 5
+        (group / "cgroup.freeze").write_text(str(int(frozen)))
+        while frozen and "frozen 1" not in (group / "cgroup.events").read_text():
+            if time.monotonic() > deadline:
+                raise OSError("its VMM was not frozen within 5 s")
+            time.sleep(0.001)
 
     def _refuse_image(self, machine: str, path: Path, why: object) -> NoReturn:
         logging.error(
@@ -1367,6 +1453,17 @@ class FirecrackerRuntime:
                 os.close(process)
         logging.warning("%s: no mapping of its memory image was found: it runs on "
                         "its image's pages, slower", vm.machine_id)  # fmt: skip
+
+    def _write_image(self, vm: _Vm, pid: int, spans: list, loaded: set[int]) -> None:
+        """The image's data onto the memory of the VMM that was served, checked as
+        still the instance's. Raises OSError unless every page is written."""
+        process = os.open(PROC / str(pid), HELD_FOLDER)
+        try:
+            if not _proc_text(process, "cgroup").endswith(f"/{SLICE.name}/{vm.uid}\n"):
+                raise OSError("its VMM was not found")
+            _owned(process, spans, self.images / vm.machine_id / "mem", loaded)
+        finally:
+            os.close(process)
 
     async def _resume(self, vm: _Vm) -> _Vm:
         base.step("resume")

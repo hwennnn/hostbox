@@ -6,6 +6,7 @@ from hostbox.domain.capabilities import DOCKER
 DEFAULT_MACHINE_MEM_MIB = 512
 SLOT_MIB = DEFAULT_MACHINE_MEM_MIB + DOCKER.overhead_mib
 CPU_SHARE = 8
+STEP_MIB = 256  # the memory budget's rounding
 DISK_LEFT_FREE_GIB = 10
 POOL_RESERVE_GIB = 2
 DEDICATED_RESERVE_GIB = 7
@@ -176,7 +177,7 @@ def mem_budget(
 ) -> tuple[int, int]:
     """The headroom, and the memory budget the sizing rule gives from these."""
     headroom = 1024 if dedicated else max(1024, mem_total // 5)
-    return headroom, (mem_available - swap_used - headroom) // 256 * 256
+    return headroom, (mem_available - swap_used - headroom) // STEP_MIB * STEP_MIB
 
 
 def size_pool(
@@ -192,12 +193,14 @@ def size_pool(
     room_gib: int = 0,
     guests: int = 0,
     mem_mib: int = 0,
+    own: int = 0,
 ) -> Pool:
     """Pages swapped out belong to programs that read them back, so swap in use is
     memory taken, which `MemAvailable` does not count. What guests use is out of
     `MemAvailable` too, and is the pool's own. A figure the owner chose keeps the
-    1024 MiB a dedicated host keeps."""
-    available = mem_available + guests
+    1024 MiB a dedicated host keeps. What hostbox's own services hold is the host's
+    base, as before they started."""
+    available = mem_available + guests + own
     headroom, budget = mem_budget(
         mem_total, available, swap_used, dedicated or bool(mem_mib)
     )
@@ -217,6 +220,7 @@ def size_pool(
     budget = mem_mib or budget
     if budget < reservation:
         used = f" plus {guests} MiB that machines use" if guests else ""
+        used += f" plus {own} MiB that hostbox's services hold" if own else ""
         swap = f" minus {swap_used} MiB of swap in use and" if swap_used else " minus"
         raise Refused(
             f"MemAvailable {mem_available} MiB{used}{swap} headroom {headroom} MiB "

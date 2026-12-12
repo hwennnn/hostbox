@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from install_fakes import FACTS
-from test_install_sh import STUB_TAR, sha256, without_the_preflight
+from test_install_sh import STUB_TAR, sha256, stand_ins, without_the_preflight
 
 from hostbox.cli import host as cli
 from hostbox.cli.main import main
@@ -46,12 +46,10 @@ def test_install_sh_keeps_uvs_cache_in_its_own_folder_and_removes_it(tmp_path):
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    (tmp_path / "bin").mkdir()
     calls = tmp_path / "uv-calls"
     uv = f'printf \'#!/bin/sh\\necho "$@" >>"{calls}"\\n\' >"$2/uv"'
     stub = STUB_TAR.replace("printf '#!/bin/sh\\n' >\"$2/uv\"", uv)
-    (tmp_path / "bin/tar").write_text(stub % (tmp_path / "handed"))
-    (tmp_path / "bin/tar").chmod(0o755)
+    stand_ins(tmp_path, stub % (tmp_path / "handed"))
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
              "platform": "Linux"}  # fmt: skip
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}

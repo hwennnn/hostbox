@@ -147,6 +147,21 @@ async def test_the_vmm_and_not_hostboxd_dies_first_when_the_host_is_out_of_memor
 
 
 @contract
+async def test_memory_a_guest_frees_goes_back_to_the_host(firecracker_runtimes):
+    runtime = firecracker_runtimes()
+    await launch(runtime)
+    group = runtime._group(runtime._read("i-a"))
+    # Process 1 sets it, so freed memory forms the blocks the guest reports.
+    proactive = (await sh(runtime, "cat /proc/sys/vm/compaction_proactiveness"))[1]
+    assert proactive == b"100\n"
+    await sh(runtime, "dd if=/dev/zero of=/dev/null bs=160M count=1")
+    peak, deadline = int((group / "memory.peak").read_text()), time.monotonic() + 15
+    while int((group / "memory.current").read_text()) > peak - 128 * 2**20:
+        assert time.monotonic() < deadline, "the host kept what the guest freed"
+        await asyncio.sleep(0.5)
+
+
+@contract
 async def test_destroy_leaves_no_process_network_cgroup_or_jail(firecracker_runtimes):
     runtime = firecracker_runtimes()
     await launch(runtime)

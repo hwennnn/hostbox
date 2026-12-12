@@ -47,7 +47,8 @@ class Rig:
 
     def env(self, **extra):
         base = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
-        return base | self.given | {"HOSTBOX_URL": self.url} | extra
+        given = {name: value for name, value in self.given.items() if value is not None}
+        return base | given | {"HOSTBOX_URL": self.url} | extra
 
     def launch(self, *argv):
         code = LAUNCH.format(argv=list(argv))

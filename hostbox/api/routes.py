@@ -53,6 +53,7 @@ from hostbox.api.viewing import mint
 from hostbox.api.watch import (
     get_metrics,
     get_pool,
+    held_gib,
     machine_metrics,
     stream_events,
 )
@@ -318,12 +319,6 @@ def refuse_oversize(machine: t.Machine, host: Host, overhead_mib: int) -> None:
 
 
 DEFAULT_DISK_GIB = wire.Create.model_fields["persistentDiskGiB"].default
-
-
-def held_gib(state, tx) -> int:
-    held = sum(m.disk_gib for m in tx.live_machines())
-    freed = state.reconciler.freed
-    return held + sum(s.disk_gib for s in tx.snapshots() if s.id not in freed)
 
 
 def default_disk_gib(state, tx) -> int:

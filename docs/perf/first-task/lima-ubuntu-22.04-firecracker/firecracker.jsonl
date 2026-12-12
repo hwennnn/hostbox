@@ -1,0 +1,1 @@
+{"at": "2026-12-11T23:18:05+00:00", "install": 17.68, "connect": 0.64, "mcp": 0.1, "task": 0.22, "failed": "desktopBuild", "error": "ssh exited 1", "total": 18.64}

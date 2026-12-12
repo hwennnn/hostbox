@@ -58,6 +58,9 @@ func becomeInit() {
 			fmt.Fprintln(os.Stderr, "hostbox-agent: mount", m.target, err)
 		}
 	}
+	if err := compactFreely("/proc"); err != nil {
+		fmt.Fprintln(os.Stderr, "hostbox-agent: compaction", err)
+	}
 	if err := makeDevLinks("/dev"); err != nil {
 		fmt.Fprintln(os.Stderr, "hostbox-agent: /dev links", err)
 	}

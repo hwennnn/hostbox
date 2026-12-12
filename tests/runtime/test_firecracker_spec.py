@@ -57,7 +57,16 @@ def test_vm_config_has_every_isolation_setting(monkeypatch):
             "vcpu_count": 2, "mem_size_mib": 256, "huge_pages": "Transparent",
         },
         "vsock": {"guest_cid": 3, "uds_path": "v.sock"},
+        "balloon": {
+            "amount_mib": 0, "deflate_on_oom": False, "free_page_reporting": True,
+        },
     }
+
+
+def test_a_guest_reports_the_memory_it_frees_to_a_balloon_that_never_inflates():
+    balloon = vm_config(SPEC, "panic=1")["balloon"]
+    assert balloon["amount_mib"] == 0 and balloon["free_page_reporting"]
+    assert not {"free_page_hinting", "stats_polling_interval_s"} & balloon.keys()
 
 
 def test_a_microvm_has_no_metadata_device_and_no_network():

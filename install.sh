@@ -71,7 +71,9 @@ case $platform in
 esac
 # preflight: end
 
-work=$(mktemp -d)
+# On disk: a tmpfs /tmp would hold the unpack in the memory the pool is sized from.
+# TMPDIR, which sudo drops unless kept, names another where /var/tmp is noexec.
+work=$(mktemp -d "${TMPDIR:-/var/tmp}/hostbox.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 # dash runs no EXIT trap when a signal ends it, as a dropped session's SIGHUP does.
 trap 'exit 129' HUP
@@ -84,6 +86,9 @@ umask 022
 }
 
 Linux() {
+# Before the unpack: the pool is sized from memory as it was before the install wrote.
+HOSTBOX_MEMINFO=$(cat /proc/meminfo)
+export HOSTBOX_MEMINFO
 tar --no-same-owner --no-same-permissions -xzf "$tarball" -C "$work" --strip-components=1
 "$work/uv" venv --quiet --cache-dir "$work/cache" --python "$work/python/bin/python3" \
     "$work/venv"

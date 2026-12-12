@@ -67,6 +67,18 @@ func makeDevLinks(dev string) error {
 	return errors.Join(errs...)
 }
 
+// compactFreely has the guest's kernel compact its free pages in the background while
+// more than 15% lie outside a whole 2 MiB block, the only blocks it reports to the
+// balloon, so the host gets back what the guest frees. Its default of 20 waits for 90%.
+func compactFreely(proc string) error {
+	setting, err := os.OpenFile(filepath.Join(proc, "sys/vm/compaction_proactiveness"), os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, err = setting.WriteString("100")
+	return errors.Join(err, setting.Close())
+}
+
 // leaseWatch counts the checks in a row that found the dead-man lease unchanged. It
 // reads no clock, so a guest restored from a memory image keeps the time it had left.
 type leaseWatch struct {

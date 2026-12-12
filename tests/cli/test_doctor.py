@@ -442,7 +442,7 @@ def test_doctor_warns_of_machines_whose_guest_agent_predates_the_release(
         {"name": "a", "hugeMiB": 500, "rssMiB": 510},
         {"name": "b", "hugeMiB": 0, "rssMiB": 256},
     ]}, "note", ["1 machine has less than half", "b (0 of 256 MiB)",
-                 "older release or resumed from a suspend", "stopped and started"]),
+                 "resumed on a host with no /dev/userfaultfd", "stopped and started"]),
     ({"host": "madvise", "machines": [{"name": "a", "hugeMiB": 500, "rssMiB": 510}]},
      "ok", ["madvise", "500 of the 510 MiB"]),
     ({"host": "always"}, "ok", ["always", "at their start"]),

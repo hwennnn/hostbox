@@ -24,10 +24,10 @@ def test_cpu_spin_harms_without_cpu_limit():
 """
 
 
-def suite(tmp_path, *tests, strict="", name="test_attacks.py"):
+def suite(tmp_path, *tests, strict="", name="test_attacks.py", stand_in=STAND_IN):
     (tmp_path / "conftest.py").write_text("from tally import *  # noqa: F403\n")
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
-    (tmp_path / name).write_text(STAND_IN + "".join(tests))
+    (tmp_path / name).write_text(stand_in + "".join(tests))
     env = os.environ | {"PYTHONPATH": str(HERE), "HOSTBOX_ISOLATION_STRICT": strict}
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
@@ -76,3 +76,23 @@ def test_a_run_of_other_tests_prints_no_line_and_strict_leaves_it(tmp_path, stri
     done = suite(tmp_path, strict=strict, name="test_other.py")
     assert "isolation:" not in done.stdout
     assert done.returncode == 0
+
+
+def test_strict_fails_a_row_skipped_for_want_of_room(tmp_path):
+    roomless = """
+import pytest
+@pytest.fixture
+def lab():
+    return None
+def test_fork_bomb_is_contained(lab):
+    pass
+def test_cpu_spin_is_contained(lab):
+    pytest.skip("no room for its machines: they need 7 GiB")
+"""
+    done = suite(tmp_path, strict="1", stand_in=roomless)
+    assert done.stdout.splitlines()[-1] == (
+        "isolation: 1 held, 0 failed, 0 unproven, 1 skipped; "
+        "controls: 0 harmed, 0 failed, 0 unshown, 0 skipped. "
+        "HOSTBOX_ISOLATION_STRICT=1: a row or a control not shown fails."
+    )
+    assert done.returncode == 1
