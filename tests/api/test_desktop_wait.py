@@ -638,3 +638,50 @@ def test_a_reader_after_the_last_one_left_gets_a_look_of_its_own(monkeypatch):
     first, second = asyncio.run(run())
     assert isinstance(first, asyncio.CancelledError)
     assert second == (1280, 800) and len(looks) == 2
+
+
+def test_a_viewer_waits_for_the_desktop_to_differ_from_what_it_saw(desk):
+    """The viewer page's wait: in any state, until the object it last read moves."""
+    person = Person(desk.link)
+    path = f"/v1/machines/{person.machine}/desktop"
+    person.sign_in()
+    seen = person.desktop("status")
+    keep = {k: seen[k] for k in ("running", "controller", "controllerSince", "yours",
+                                 "humanRequested")}  # fmt: skip
+
+    def viewer(seconds=10, seen=keep):
+        said = SimpleNamespace(began=time.monotonic())
+        body = {"waitSeconds": seconds, "seen": seen}
+        go = lambda: setattr(said, "said", person.ask("POST", path, body))  # noqa: E731
+        said.thread = threading.Thread(target=go, daemon=True)
+        said.thread.start()
+        return said
+
+    def after(said, then):
+        said.thread.join(15)
+        assert said.said[0] == 200, said.said
+        return time.monotonic() - then, said.said[1]
+
+    waited = viewer(seconds=1)  # the agent holds it and asks for no one: it waits
+    took, said = after(waited, waited.began)
+    assert 0.95 < took < 1.5 and said["controller"] == "agent"
+    waited = viewer()
+    waiting(desk)
+    began = time.monotonic()
+    asked(desk)
+    took, said = after(waited, began)
+    assert took < SOON and said["humanRequested"]["reason"] == "a passkey"
+    waited = viewer()  # what it saw is already old: it answers at once
+    took, said = after(waited, waited.began)
+    assert took < 1 and said["humanRequested"]
+    seen = {**keep, "humanRequested": said["humanRequested"]}
+    waited = viewer(seen=seen)
+    waiting(desk)
+    began = time.monotonic()
+    desk.client.desktop("t", {"action": "status"})
+    assert waited.thread.is_alive(), "a read that moved nothing does not end it"
+    person.desktop("takeover")
+    took, said = after(waited, began)
+    assert took < SOON and said["yours"] and said["controller"] == "human"
+    status, refused = person.ask("POST", path, {"seen": keep})
+    assert status == 400 and "seen" in refused["error"]["message"]

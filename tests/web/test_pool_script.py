@@ -114,6 +114,7 @@ def page(tmp_path, chrome):
         tab = Tab(ws)
         tab("Network.clearBrowserCookies")
         tab.owner, tab.url, tab.runtime = owner, server.url, runtime
+        tab.app = server.app
         yield tab
     httpx.get(f"{chrome}/json/close/{made['id']}")
     store.close()

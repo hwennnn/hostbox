@@ -11,7 +11,8 @@ const [size, said, why, button, back, holds, asked, mode] = ["size", "said", "wh
 const view = canvas.parentElement, desk = `/v1/machines/${machine}/desktop`;
 const GAP = 100; // At most ten updates a second.
 const FIRST = 10000; // How long a connection may take to draw its first frame.
-const LOOK = 2000; // How often the page reads who holds control.
+const LOOK = 2000; // How often the page reads who holds control where hostboxd cannot wait.
+const WAIT = 50; // How long one read waits for it to move.
 const AGAIN = "This page connects when it starts.";
 // Each state: its dot, what the page says in place of a live screen, and the command that helps.
 export const told = (state, name, reason = "") => ({
@@ -49,6 +50,9 @@ let [wait, framed, current] = [1000, false, null];
 const control = { state: "agent", since: "", reason: "", passing: false, fresh: true, turn: 0, line: "", asked: "" };
 const OFF = ["not started", "stopped", "no screen", "not found"];
 let [showing, focused] = ["connecting", false];
+// seen: the desktop object last read, which a wait compares with; reading: the read in flight.
+let [seen, waits, reading, next] = [null, true, null, null];
+const waiting = () => waits && seen?.running && !document.hidden;
 const down = new Map();
 let [mask, at] = [0, [0, 0]];
 
@@ -102,9 +106,10 @@ document.addEventListener("click", (event) => {
   copy && navigator.clipboard.writeText(copy.dataset.copy).then(copied("Copied"), copied("Select it"));
 });
 
-async function post(path, body, ms = 10000) {
+async function post(path, body, ms = 10000, cut = null) {
   const headers = { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() };
-  const sent = { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) };
+  const signal = cut ? AbortSignal.any([cut, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+  const sent = { method: "POST", headers, body: JSON.stringify(body), signal };
   const answer = await fetch(path, sent).catch(() => null);
   const read = await answer?.json().catch(() => null);
   return answer?.ok ? [read, null] : [null, read?.error ?? { code: "unanswered", message: "hostboxd did not answer." }];
@@ -146,11 +151,20 @@ async function give() {
 button.addEventListener("click", () => (["yours", "kept"].includes(control.state) ? give() : take()));
 back.addEventListener("click", give);
 
-// The desktop object, read every LOOK: who holds control, and whether the agent asks for a person.
+// The desktop object: who holds control, and whether the agent asks for a person. While the
+// screen runs and the page shows, each read waits until it differs from the last; else every LOOK.
 async function look() {
-  const turn = control.turn;
-  const [d, refused] = await post(desk, { action: "status" });
-  setTimeout(look, LOOK);
+  const [turn, wait] = [control.turn, waiting()];
+  reading = new AbortController();
+  const asking = wait ? { action: "status", waitSeconds: WAIT, seen } : { action: "status" };
+  let [d, refused] = await post(desk, asking, (wait ? WAIT + 10 : 10) * 1000, reading.signal);
+  const [cut, fell] = [reading.signal.aborted, wait && !d];
+  // A hostboxd that does not know the wait is not asked it again; any other refusal is read plainly.
+  if (fell && !cut) [waits, [d, refused]] = [refused.code !== "unknown_field", await post(desk, { action: "status" })];
+  reading = null; // only now: a page shown again during that plain read starts no second loop
+  next = setTimeout(look, cut || (d && !fell && (d.running && waits && !document.hidden)) ? 0 : LOOK);
+  if (cut) return;
+  if (d && turn === control.turn) seen = d;
   control.asked = d?.humanRequested?.reason ?? "";
   hold();
   if (turn !== control.turn || control.state === "giving" || refused?.code === "unanswered") return;
@@ -304,6 +318,11 @@ canvas.addEventListener("keyup", (event) => {
   event.preventDefault();
   down.delete(event.code);
   send(key(false, sym));
+});
+// A hidden page holds no wait, and reads every LOOK until it shows again.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return reading?.abort();
+  if (!reading) [clearTimeout(next), look()];
 });
 canvas.addEventListener("focus", () => { focused = true; hold(); });
 canvas.addEventListener("blur", () => { focused = false; release(); hold(); });

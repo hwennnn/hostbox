@@ -44,22 +44,27 @@ function load(search = "") {
     send(bytes) { this.sent.push([...bytes]); }
     close() { this.closed = true; }
   }
-  const fetch = async (path, { body }) => {
+  const fetch = async (path, { body, signal }) => {
     const sent = JSON.parse(body);
     asked.push([path, sent]);
-    const told = reply[sent.action];
+    // reply.wait answers a status that waits: "hang" until its signal ends it.
+    if (sent.waitSeconds && reply.wait === "hang") return new Promise((_, no) => signal.addEventListener("abort", no));
+    // reply.held holds a plain status until the test lets it go.
+    if (!sent.waitSeconds && sent.action === "status" && reply.held) await new Promise((go) => reply.held.push(go));
+    const told = sent.waitSeconds && reply.wait ? reply.wait : reply[sent.action];
     const [code, json] = sent.purpose ? [200, { ticket: "t", url: "/vnc" }] : Array.isArray(told) ? told : [200, told];
     return { ok: code === 200, json: async () => json };
   };
   const source = fs.readFileSync(new URL("screen.js", web), "utf8")
     .replace(/^import .*$/m, "").replaceAll("export const", "const");
   const context = vm.createContext({
-    ...rfb, Uint8Array, Date, AbortSignal, URLSearchParams, Map, ImageData: class {}, WebSocket: Socket, fetch,
+    ...rfb, Uint8Array, Date, AbortSignal, AbortController, URLSearchParams, Map, ImageData: class {}, WebSocket: Socket, fetch,
     location: { hash: "", search, protocol: "http:", host: "localhost" },
     history: { replaceState() {} },
     document: { title: "", body: { dataset: { machine: "m_1", name: "desk" } }, getElementById: (id) => page[id], createElement: element, addEventListener: (type, fn) => { doc[type] = fn; } },
     crypto: { randomUUID: () => "key" },
-    setTimeout: (fn, delay, ...args) => timers.push({ fn, delay, args }),
+    setTimeout: (fn, delay, ...args) => { const timer = { fn, delay, args }; timers.push(timer); return timer; },
+    clearTimeout: (timer) => timers.includes(timer) && timers.splice(timers.indexOf(timer), 1),
   });
   vm.runInContext(source, context);
   const settle = () => new Promise(setImmediate);
@@ -311,4 +316,66 @@ test("a held key repeats and lets go as the key it pressed, and a wheel step is 
   t.page.screen.on.mousemove({ clientX: 1, clientY: 0, buttons: 0 });
   t.page.screen.on.wheel({ clientX: 3, clientY: 1, deltaY: 120, deltaX: 0, preventDefault() {} });
   assert.deepEqual(t.typed(t.sockets[1]).slice(-2), [[5, 16, 0, 3, 0, 1], [5, 0, 0, 3, 0, 1]]);
+});
+
+test("the page waits for the desktop to move, ends its wait when hidden, and polls a hostboxd that cannot wait", async () => {
+  const t = load();
+  const reads = () => t.asked.filter(([path]) => path.endsWith("/desktop")).map(([, body]) => body);
+  const next = () => t.timers.filter(({ fn }) => fn.name === "look").map(({ delay }) => delay);
+  await t.settle();
+  await t.framed(t.sockets[0]);
+  assert.deepEqual([reads(), next()], [[{ action: "status" }], [0]]);
+  const asking = { ...AGENT, humanRequested: { reason: "Pass the CAPTCHA", at: SINCE } };
+  t.reply.wait = [200, asking];
+  await t.run("look");
+  assert.deepEqual(reads()[1], { action: "status", waitSeconds: 50, seen: AGENT });
+  assert.deepEqual([t.page.asked.hidden, t.page.asked.textContent, next()], [false, "Asks for a person: Pass the CAPTCHA", [0]]);
+  t.reply.wait = "hang";
+  const held = t.run("look");
+  await t.settle();
+  assert.deepEqual(reads()[2].seen, asking);
+  t.document.hidden = true;
+  t.doc.visibilitychange();
+  await held;
+  await t.settle();
+  assert.deepEqual(next(), [0], "the hidden page's wait ended");
+  await t.run("look");
+  assert.deepEqual([reads()[3], next()], [{ action: "status" }, [2000]]);
+  t.document.hidden = false;
+  t.doc.visibilitychange();
+  await t.settle();
+  assert.deepEqual([reads()[4].waitSeconds, next()], [50, []]);
+  t.reply.wait = [400, { error: { code: "unknown_field", message: "unknown field 'seen'" } }];
+  t.document.hidden = true;
+  t.doc.visibilitychange();
+  await t.settle();
+  t.document.hidden = false;
+  await t.run("look");
+  assert.deepEqual([reads().slice(-2), next()], [[{ action: "status", waitSeconds: 50, seen: AGENT }, { action: "status" }], [2000]]);
+  await t.run("look");
+  assert.deepEqual([reads().at(-1), next()], [{ action: "status" }, [2000]]);
+});
+
+test("a page shown again while a refused wait's plain read is out starts no second loop", async () => {
+  // Review: the read was marked done before that plain read ended, so showing the page started another.
+  const t = load();
+  const reads = () => t.asked.filter(([path]) => path.endsWith("/desktop")).map(([, body]) => body);
+  await t.settle();
+  await t.framed(t.sockets[0]);
+  t.reply.wait = [429, { error: { code: "concurrency_limit", message: "too many waits" } }];
+  t.reply.held = [];
+  const before = reads().length;
+  const looking = t.run("look");
+  await t.settle();
+  assert.equal(t.reply.held.length, 1, "the plain read after the refusal is out");
+  t.document.hidden = true;
+  t.doc.visibilitychange();
+  t.document.hidden = false;
+  t.doc.visibilitychange();
+  await t.settle();
+  assert.deepEqual(reads().slice(before).map((body) => !!body.waitSeconds), [true, false]);
+  t.reply.held.splice(0).forEach((go) => go());
+  await looking;
+  await t.settle();
+  assert.equal(t.timers.filter(({ fn }) => fn.name === "look").length, 1);
 });

@@ -196,6 +196,8 @@ async def desktop(request: Request, id: str) -> Response:
         raise ApiError(Http.BAD_REQUEST, "reason: say what the person should do")
     if body.waitSeconds and body.action != "status":
         raise ApiError(Http.BAD_REQUEST, "waitSeconds: a status waits, not a change")
+    if body.seen and not body.waitSeconds:
+        raise ApiError(Http.BAD_REQUEST, "seen: only a wait compares with it")
     person = request.scope.get(SESSION_KEY, "owner") if CALLER.get() is None else None
     if body.action in ("takeover", "handback") and person is None:
         said = f"{body.action} is a person's, from the dashboard's viewer, not a token"
@@ -264,6 +266,7 @@ async def screen_ended(state, machine, control) -> bool:
 
 
 STOPPED = None, (None, None)  # a screen that stopped: running false, no size
+KEYS = tuple(wire.Seen.model_fields)
 
 
 async def answered(state, id, machine, control, person, gone) -> Response | None:
@@ -313,15 +316,25 @@ async def waited(request: Request, id: str, body: wire.Desktop, person):
     machine, end = with_desktop(state, id), loop.time() + body.waitSeconds
     control = state.controls.of(machine.id, machine.instance_id)
     gone = asyncio.ensure_future(client_gone(request))
+    if body.seen:  # a viewer's: in any state, until the object it read moves
+        seen = tuple(body.seen.model_dump().values())
+
+        def key(now):
+            return tuple(shown(now, STOPPED[1], person)[k] for k in KEYS)
+    else:
+        seen = (control.controller, control.asked)
+
+        def key(now):
+            return now.controller, now.asked
     try:
-        if (seen := (control.controller, control.asked)) == ("agent", None):
+        if key(control) != seen or seen == ("agent", None):
             return await answered(state, id, machine, control, person, gone)
         if sum(each.waiting for each in state.controls.values()) >= WAITS:
             said = f"{WAITS} calls wait for a person on this host; try again in seconds"
             raise ApiError(Http.CONCURRENCY_LIMIT, said, True)
         control.waiting += 1
         try:
-            if await waiting(state, id, control, seen, end, gone) is None:
+            if await waiting(state, id, control, key, seen, end, gone) is None:
                 return None
         finally:
             control.waiting -= 1
@@ -331,7 +344,7 @@ async def waited(request: Request, id: str, body: wire.Desktop, person):
         gone.cancel()
 
 
-async def waiting(state, id, control, seen, end, gone) -> bool | None:
+async def waiting(state, id, control, key, seen, end, gone) -> bool | None:
     """The wait itself: True once the control moves, the screen ends, a lapse or
     the deadline comes, or the machine stops (its error); None if the caller goes."""
     loop, first = asyncio.get_running_loop(), asyncio.FIRST_COMPLETED
@@ -343,7 +356,7 @@ async def waiting(state, id, control, seen, end, gone) -> bool | None:
             moved = control.moved
             machine = with_desktop(state, id)  # each slice, a look pending or not
             now = state.controls.of(machine.id, machine.instance_id)
-            if now is not control or (now.controller, now.asked) != seen:
+            if now is not control or key(now) != seen:
                 return True
             if (left := end - loop.time()) <= 0:
                 return True

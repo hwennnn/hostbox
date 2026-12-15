@@ -144,14 +144,19 @@ rm -f "$run/vnc.sock" "$x11/X0"
 : >"$XAUTHORITY"
 # The cookie goes through stdin: every user can read a process's arguments.
 echo "add :0 . $(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')" | xauth -q source -
-setsid Xvnc :0 -auth "$XAUTHORITY" -geometry "${width}x$height" -depth 24 \
+# Xvnc writes its display's number to fd 8 once it takes clients, and closes it. The
+# script keeps only a read end, so an Xvnc that ends unready ends the wait at once.
+rm -f "$run/display"
+mkfifo -m 0600 "$run/display"
+exec 8<>"$run/display"
+setsid Xvnc :0 -displayfd 8 -auth "$XAUTHORITY" -geometry "${width}x$height" -depth 24 \
     -rfbunixpath "$run/vnc.sock" -rfbunixmode 0600 -rfbport -1 -SecurityTypes None \
     -nolisten tcp -nolisten local -desktop hostbox </dev/null >"$home/xvnc.log" 2>&1 &
-for _ in $(seq 100); do
-    [ -S "$run/vnc.sock" ] && xdotool getdisplaygeometry >/dev/null 2>&1 && break
-    sleep 0.1
-done
-xdotool getdisplaygeometry >/dev/null || { say "Xvnc did not start: $(tail -3 "$home/xvnc.log")"; exit 1; }
+exec 7<"$run/display" 8<&-
+rm -f "$run/display"
+read -rt 10 -u 7 shown || :
+exec 7<&-
+[ "${shown:-}" = 0 ] && [ -S "$run/vnc.sock" ] || { say "Xvnc did not start: $(tail -3 "$home/xvnc.log")"; exit 1; }
 # Xvnc makes its socket folder 1777 and the socket 0777: until these two lines,
 # only the cookie keeps agent out. The socket's own mode also stops a descriptor
 # taken in that window.

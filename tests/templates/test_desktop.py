@@ -407,3 +407,62 @@ def test_a_start_on_a_running_screen_starts_only_a_browser_that_has_ended(tmp_pa
                           capture_output=True, timeout=20)  # fmt: skip
     assert said.returncode == 1 and b"the browser did not start" in said.stderr, said
     shutil.rmtree(run)
+
+
+XVNC_STAND_IN = """
+import os, socket, sys, time
+args = sys.argv[1:]
+open(os.environ["LOG"] + ".xvnc", "w").write(" ".join(args))
+if os.environ.get("XVNC_DIES"):
+    sys.exit("Fatal server error: the stand-in ends unready")
+time.sleep(0.4)
+socket.socket(socket.AF_UNIX).bind(args[args.index("-rfbunixpath") + 1])
+socket.socket(socket.AF_UNIX).bind(os.environ["X11"] + "/X0")
+fd = int(args[args.index("-displayfd") + 1])
+os.write(fd, args[0][1:].encode() + b"\\n")
+os.close(fd)
+"""
+
+
+def test_a_start_waits_for_xvnc_s_displayfd_and_runs_no_client_to_ask(tmp_path):
+    """Xvnc writes its display's number to `-displayfd` once it takes clients. Over 15
+    starts each, Openbox started 0.17 s after Xvnc on Firecracker and 0.01 s on Docker,
+    against 0.23 and 0.11 s with an `xdotool` asked every 0.1 s. An Xvnc that ends
+    unready ends the wait at once."""
+    bin, log = tmp_path / "bin", tmp_path / "log"
+    run, x11 = tempfile.mkdtemp(dir="/tmp"), tempfile.mkdtemp(dir="/tmp")
+    bin.mkdir(), (tmp_path / "home").mkdir()
+    (tmp_path / "xvnc.py").write_text(XVNC_STAND_IN)
+    serve = f"{sys.executable} -c \"import socket; socket.socket(1).bind('{run}/b')\""
+    stubs = {"id": "echo desktop", "pgrep": "exit 1", "xauth": "cat >/dev/null",
+             "stat": "echo desktop:700", "xdotool": 'echo "xdotool $*" >>"$LOG"',
+             "setsid": f'case "$1" in Xvnc) shift; exec {sys.executable} '
+                       f'{tmp_path}/xvnc.py "$@" ;; python3) {serve}; mv {run}/b '
+                       f'{run}/browser.sock ;; esac'}  # fmt: skip
+    for name, body in stubs.items():
+        (bin / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin / name).chmod(0o755)
+    script = tmp_path / "hostbox-desktop"
+    paths = "run=/run/hostbox-desktop home=/data/desktop x11=/tmp/.X11-unix"
+    script.write_text(SCRIPT.replace("/tmp/.X0-lock", f"{tmp_path}/X0-lock")
+                      .replace(paths, f"run={run} home={tmp_path}/home x11={x11}"))
+    env = {"PATH": f"{bin}:/usr/bin:/bin", "LOG": str(log), "X11": x11}
+    said = subprocess.run(["bash", str(script), "1280", "800"], env=env,
+                          capture_output=True, timeout=20)  # fmt: skip
+    assert said.returncode == 0, said.stderr
+    assert "-displayfd" in log.with_suffix(".xvnc").read_text()
+    assert not log.exists(), log.read_text()  # no xdotool asked
+    assert os.stat(f"{x11}/X0").st_mode & 0o777 == 0o600
+    assert os.stat(x11).st_mode & 0o777 == 0o700
+    sockets = ("vnc.sock", "browser.sock")
+    assert not [name for name in os.listdir(run) if name not in sockets]
+    for name in sockets:
+        os.unlink(f"{run}/{name}")
+    os.unlink(f"{x11}/X0")
+    began = time.monotonic()
+    said = subprocess.run(["bash", str(script), "1280", "800"], env=env | {
+        "XVNC_DIES": "1"}, capture_output=True, timeout=20)
+    took = time.monotonic() - began
+    assert said.returncode == 1 and b"Xvnc did not start" in said.stderr, said
+    assert b"ends unready" in said.stderr and took < 3, took
+    shutil.rmtree(run), shutil.rmtree(x11)

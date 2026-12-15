@@ -190,6 +190,16 @@ class Lease(Body):
     ttlSeconds: int = Field(300, ge=30, le=3600)
 
 
+class Seen(BaseModel):
+    """The desktop object a viewer last read: its wait answers once this moves."""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+    controller: Literal["agent", "human"]
+    controllerSince: str | None
+    yours: bool
+    humanRequested: dict | None
+
+
 class Desktop(Body):
     action: Literal["status", "start", "stop", "takeover", "handback",
                     "request_human", "clear_request"] = "status"  # fmt: skip
@@ -197,6 +207,7 @@ class Desktop(Body):
     height: int = Field(800, ge=240, le=2160)
     reason: str | None = Field(None, min_length=1, max_length=256)
     waitSeconds: int = Field(0, ge=0, le=60)
+    seen: Seen | None = None
 
 
 class Drain(Body):

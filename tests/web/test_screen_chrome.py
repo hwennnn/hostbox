@@ -8,6 +8,8 @@ import base64
 import json
 import os
 import socket
+import statistics
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -341,3 +343,43 @@ def test_the_machine_page_frames_the_viewer_signed_in_once(page):  # noqa: F811
     assert page.js(line) == page.js(f"document.querySelector('.side .ph').{edge}")
     page.js("document.querySelector('.line a').click()")
     page.until("location.pathname === '/' && !!document.getElementById('pool')")
+
+
+# Set once the page shows what its round waits for, by the wall clock the test reads.
+SHOWN = """window.at = 0;
+new MutationObserver(() => window.at ||= window.when?.() && Date.now()).observe(
+  document.body, {subtree: true, childList: true, characterData: true, attributes: true}
+)"""
+
+
+def test_the_page_shows_a_change_of_control_as_it_happens_and_waits_no_more(page):  # noqa: F811
+    """From the call that moves control to the page saying so, 20 times; the page
+    holds one wait, which ends with the page."""
+    machine = made(page, "desk")
+    desk = f"/v1/machines/{machine}/desktop"
+    page.owner.post(desk, json={"action": "start"})
+    opened(page, "desk")
+    page.until(f"{SAID} === 'connected'")
+    page.js(SHOWN)
+    steps = [
+        ({"action": "request_human", "reason": "a passkey"}, f"!{ASKED}.hidden"),
+        ({"action": "takeover"}, f"{HOLDS}.startsWith('Another window')"),
+        ({"action": "handback"}, f"{HOLDS}.startsWith('The agent has had')"),
+    ]
+    took = []
+    for step in range(20):
+        body, shown = steps[step % 3]
+        page.js(f"window.at = 0; window.when = () => {shown}")
+        page.js("new Promise((done) => setTimeout(done, 300))")  # its next wait is out
+        began = time.time() * 1000
+        page.owner.post(desk, json=body)
+        page.until("window.at")
+        took.append(page.js("window.at") - began)
+    took.sort()
+    print(f"\nshown after the call, ms: median {statistics.median(took):.0f}, "
+          f"worst {took[-1]:.0f}")  # fmt: skip
+    assert took[-1] < 500
+    control = page.app.state.controls[machine]
+    assert control.waiting == 1, "the page holds one wait"
+    page("Page.navigate", url="about:blank")
+    until(lambda: control.waiting == 0, "the wait ended with the page")
