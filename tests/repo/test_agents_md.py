@@ -20,3 +20,14 @@ def test_commands_exist():
         subprocess.run(["make", "-n", target], cwd=ROOT, check=True)
     for script in re.findall(r"^(scripts/\S+)", text, re.MULTILINE):
         assert (ROOT / script).is_file()
+
+
+def test_how_to_commands_exist():
+    pages = sorted((ROOT / "docs/how-to").glob("*.md"))
+    text = "\n".join(page.read_text() for page in pages)
+    targets = set(re.findall(r"(?:`|^)make ([a-z][\w-]+)", text, re.MULTILINE))
+    scripts = set(re.findall(r"\bscripts/[\w/.-]+\.(?:sh|py|yaml)\b", text))
+    assert targets and scripts
+    for target in targets:
+        subprocess.run(["make", "-n", target], cwd=ROOT, check=True)
+    assert [name for name in scripts if not (ROOT / name).is_file()] == []
