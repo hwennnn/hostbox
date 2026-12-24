@@ -198,7 +198,7 @@ def test_cleanup_timeout_fails_and_names_the_machine(
         assert run(release) == 1
         output = capsys.readouterr()
         (machine,) = client.machines()
-        assert f"run hostbox rm --yes {machine['id']}" in output.err
+        assert f"check machine {machine['id']} on the host under test" in output.err
         assert ("the self-test failed:" in output.err) == guest_fails
         assert "Self-test passed:" not in output.out
         cli.self_test(client, existing=True)

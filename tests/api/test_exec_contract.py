@@ -155,6 +155,9 @@ def served(store, runtime, digest, port=8817):
     )
 
     async def templates():
+        # The real listing also selects the image for Docker volume holders.
+        if hasattr(runtime, "newest"):
+            runtime.newest = template.digest
         return [template]
 
     runtime.list_templates = templates
@@ -451,3 +454,41 @@ def test_a_host_that_goes_away_says_the_command_may_have_run(fake):
     assert error["retryable"] is True
     fake.runtime.faults.unavailable = None
     assert fake.run(cmd="true")["exitCode"] == 0
+
+
+def test_capped_fake_exec_releases_its_seat_after_a_bounded_prefix(fake, monkeypatch):
+    from hostbox.runtime import fake as runtime
+
+    visited = []
+
+    def bounded_range(*args):
+        for start in range(*args):
+            visited.append(start)
+            assert len(visited) <= 2, "capture kept walking discarded zero blocks"
+            yield start
+
+    monkeypatch.setattr(runtime, "range", bounded_range, raising=False)
+    result = fake.run(cmd="head -c 32M /dev/zero", timeoutSeconds=1)
+    assert result["stdout"] == "\0" * 2**20 and result["stderr"] == ""
+    assert result["exitCode"] == 0 and not result["timedOut"] and result["truncated"]
+    assert not fake.seats.taken
+    assert fake.run(cmd="true")["exitCode"] == 0
+
+
+def test_capture_reports_an_earlier_runtime_cut(fake, monkeypatch):
+    from hostbox.runtime.base import ExitStatus
+    from hostbox.runtime.held_output import HeldOutput
+
+    async def interrupted(instance_id, spec):
+        handle = HeldOutput()
+        await handle.hold("stdout", b"partial")
+        handle.cut.add("stdout")  # The connection ended inside the next frame.
+        handle.chunks.put_nowait(None)
+        status = ExitStatus(17, None, False, False)
+        handle.ended = asyncio.create_task(asyncio.sleep(0, result=status))
+        return handle
+
+    monkeypatch.setattr(fake.runtime, "exec", interrupted)
+    result = fake.run(cmd="true")
+    assert result["exitCode"] == 17 and result["stdout"] == "partial"
+    assert result["truncated"] is True

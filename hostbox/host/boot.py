@@ -1,3 +1,5 @@
+"""Check that the release kernel boots and the guest agent answers."""
+
 import asyncio
 import json
 import subprocess

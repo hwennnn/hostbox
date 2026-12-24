@@ -1,3 +1,5 @@
+"""Build guest commands for reads and atomic file replacement."""
+
 MISSING, SPECIAL, NO_PARENT, CANNOT = 44, 45, 47, 48
 SCRIPT = r"""
 op=$1 path=$2

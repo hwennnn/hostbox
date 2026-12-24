@@ -1,3 +1,5 @@
+"""Report progress and elapsed time for nested installation steps."""
+
 import sys
 import threading
 from collections.abc import Callable, Iterator

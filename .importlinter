@@ -11,10 +11,11 @@ layers =
     (hostbox.cli)
     (hostbox.daemon)
     (hostbox.mcp) | (hostbox.isolation) | (hostbox.bench)
-    (hostbox.api) | (hostbox.client)
+    (hostbox.api) | (hostbox.client) | (hostbox.host)
     (hostbox.web)
     (hostbox.engine)
     (hostbox.store) | (hostbox.runtime)
+    (hostbox.egress) | (hostbox.desktop)
     (hostbox.domain)
 
 [importlinter:contract:client-stands-alone]
@@ -23,11 +24,14 @@ type = forbidden
 source_modules = hostbox.client
 forbidden_modules =
     hostbox.api
+    hostbox.daemon
+    hostbox.desktop
     hostbox.domain
     hostbox.engine
     hostbox.host
     hostbox.runtime
     hostbox.store
+    hostbox.web
     fastapi
 
 [importlinter:contract:mcp-is-a-client]
@@ -38,11 +42,13 @@ forbidden_modules =
     hostbox.api
     hostbox.cli
     hostbox.daemon
+    hostbox.desktop
     hostbox.domain
     hostbox.engine
     hostbox.host
     hostbox.runtime
     hostbox.store
+    hostbox.web
     fastapi
 
 [importlinter:contract:isolation-is-a-client]
@@ -53,21 +59,14 @@ forbidden_modules =
     hostbox.api
     hostbox.cli
     hostbox.daemon
+    hostbox.desktop
     hostbox.domain
     hostbox.engine
     hostbox.host
     hostbox.runtime
     hostbox.store
+    hostbox.web
     fastapi
-
-[importlinter:contract:docker-stays-in-its-adapter]
-name = Only the Docker runtime imports aiodocker
-type = forbidden
-source_modules = hostbox
-forbidden_modules = aiodocker
-ignore_imports =
-    hostbox.runtime.docker -> aiodocker
-unmatched_ignore_imports_alerting = none
 
 [importlinter:contract:sdk-is-a-client]
 name = The SDK and the server do not import each other

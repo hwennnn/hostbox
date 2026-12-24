@@ -1,3 +1,5 @@
+"""Compare round medians with a rank-sum test."""
+
 from collections import Counter
 from dataclasses import dataclass
 from math import comb

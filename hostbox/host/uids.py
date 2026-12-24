@@ -1,3 +1,5 @@
+"""Allocate host user ID ranges without overlapping existing reservations."""
+
 import re
 from collections.abc import Iterator
 

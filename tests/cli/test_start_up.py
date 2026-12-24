@@ -22,17 +22,19 @@ SEEN = """
 import json, sys
 from hostbox.cli.main import main
 try:
-    main({argv!r})
+    raise SystemExit(main({argv!r}))
 finally:
     with open("seen.json", "w") as out:
         json.dump(sorted(k for k, v in sys.modules.items() if v is not None), out)
 """
 # What exec, ls, and create import of hostbox: the parser, the client, and the
 # command's module, and hostbox.host.opt, which puts a Mac's pinned Lima on PATH.
+# These local commands use hostbox.lock to verify the daemon's PID lock
+# before and after reading the owner token.
 NEEDED = {"hostbox", *(f"hostbox.{name}" for name in (
     "cli cli.acting cli.commands cli.guest cli.main cli.parser cli.terminal client "
     "client.client client.hosts client.keychain client.tunnel client.wake dirs host "
-    "host.opt"
+    "host.opt lock"
 ).split())}  # fmt: skip
 # An http:// host is spoken to through the standard library alone.
 OUTSIDE: set[str] = set()
@@ -153,7 +155,7 @@ def test_the_start_script_keeps_hostbox_in_a_folder_of_its_own(tmp_path, monkeyp
     env, home = script.isolated(str(tmp_path)), str(tmp_path)
     ours = {name: said for name, said in env.items() if name.startswith("HOSTBOX_")}
     assert ours == dict.fromkeys(NAMES, home) | {"HOSTBOX_PORT": "0"}
-    where = "from hostbox.dirs import dirs; print(*dirs())"
+    where = "from hostbox.dirs import dirs; print(*dirs(), sep='\\n')"
     ran = subprocess.run([sys.executable, "-c", where], env=env, capture_output=True,
                          text=True, check=True)  # fmt: skip
-    assert ran.stdout.split() == [home] * 3
+    assert ran.stdout.splitlines() == [home] * 3

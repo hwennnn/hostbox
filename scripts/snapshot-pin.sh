@@ -33,7 +33,7 @@ check)
     days=$(( ($(date -u +%s) - $(epoch "$day")) / 86400 ))
     if [ "$days" -gt "$max_days" ]; then
         echo "the Debian snapshot pin, $day, is $days days old, past $max_days, so base would" \
-            "lack every Debian security fix since: run scripts/snapshot-pin.sh bump" >&2
+            "lack every Debian security fix since: run scripts/snapshot-pin.sh bump, then commit it" >&2
         exit 1
     fi
     echo "$days"

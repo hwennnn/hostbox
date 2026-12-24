@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import stat
 import tomllib
 
@@ -20,7 +21,9 @@ if [ "$1" = status ]; then /bin/cat {status}; exit 0; fi
 
 @pytest.fixture
 def rig(tmp_path):
-    return Rig(tmp_path)
+    home = tmp_path / "test home"
+    home.mkdir()
+    return Rig(home)
 
 
 def tailscale(rig, status=STATUS, serve="exit 0"):
@@ -29,7 +32,11 @@ def tailscale(rig, status=STATUS, serve="exit 0"):
     (folder / "status.json").write_text(json.dumps(status))
     fake = folder / "tailscale"
     fake.write_text(
-        FAKE.format(log=folder / "log", status=folder / "status.json", serve=serve)
+        FAKE.format(
+            log=shlex.quote(str(folder / "log")),
+            status=shlex.quote(str(folder / "status.json")),
+            serve=serve,
+        )
     )
     fake.chmod(0o755)
     return folder

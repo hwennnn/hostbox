@@ -1,7 +1,6 @@
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from socket import gethostname
 
 import pytest
@@ -19,9 +18,6 @@ OWN = {"Origin": "http://127.0.0.1:8817"}
 OTHER = {"Origin": "https://evil.example"}
 DENIED = (403, "permission_denied")
 FETCH = re.compile(r"""(?:src|href|action)=|@import|url\(|<link\b""")
-
-
-PROTOTYPE = Path(__file__).parents[2] / "docs/prototypes/pool.html"
 
 
 @pytest.fixture
@@ -158,7 +154,7 @@ def test_the_machines_and_the_header_read_the_pool_and_the_host(owner):
     host = owner.get("/v1/host").json()
     (row,) = rows(page, "machine").values()
     assert "first" in row and "base" in row and "running" in row and "owner" in row
-    assert f"<b class=\"on\">{pool['machines']['running']}</b> run" in page
+    assert f'<b class="on">{pool["machines"]["running"]}</b> run' in page
     assert figure(page, "held") == f"{pool['slots']['held']}"
     assert figure(page, "disk") == f"{pool['disk']['usedGiB']}"
     queue = pool["queue"]
@@ -248,14 +244,22 @@ def test_a_machine_keeps_its_maker_after_the_token_leaves_the_list(owner, store)
 
 def test_a_local_host_shows_this_computer_and_its_mcp_address(owner):
     page = owner.get("/").text
-    reach = page.split('<h3>Reach</h3>')[1].split("</div></div>")[0]
+    reach = page.split("<h3>Reach</h3>")[1].split("</div></div>")[0]
     assert "this computer" in reach and "http://127.0.0.1:8817/mcp" in reach
 
 
-def test_each_figure_line_of_the_prototype_is_on_the_page(owner):
-    drawn = PROTOTYPE.read_text().split("function cards")[1].split("function ")[0]
-    labels = re.findall(r'<div class="kv"[^>]*>([^<$]+?) <b', drawn)
-    assert "queue" in labels and "expiring soon" in labels
+def test_the_pool_page_lists_each_figure(owner):
+    labels = [
+        "machines",
+        "hottest",
+        "queue",
+        "oldest wait",
+        "orphans · 24h",
+        "invariant violations",
+        "reach",
+        "tokens",
+        "expiring soon",
+    ]
     page = owner.get("/").text
     assert [label for label in labels if f">{label} <b" not in page] == []
 
@@ -330,7 +334,7 @@ def test_cpu_is_a_rate_within_one_run_and_a_reset_shows_a_dash(owner, monkeypatc
     assert cpu_shown(owner, id) == "50%"
 
 
-def test_slots_and_the_disk_pool_draw_the_prototypes_meters(owner, monkeypatch):
+def test_slots_and_the_disk_pool_draw_meters(owner, monkeypatch):
     id, sampler = running(owner, "box"), owner.app.state.sampler
 
     async def stats(instance_id):
@@ -344,8 +348,10 @@ def test_slots_and_the_disk_pool_draw_the_prototypes_meters(owner, monkeypatch):
     slots = page.split('<div class="slots">')[1].split("<h3>")[0]
     spec = owner.get(f"/v1/machines/{id}").json()["spec"]["memMiB"]
     width = f"{480 / spec * 100:.0f}%"
-    assert f'class="meter"><i class="{"hot" if 480 / spec > 0.9 else ""}" ' \
-        f'style="width:{width}"></i></div>' in slots, slots
+    assert (
+        f'class="meter"><i class="{"hot" if 480 / spec > 0.9 else ""}" '
+        f'style="width:{width}"></i></div>' in slots
+    ), slots
     assert slots.count('<div class="meter"></div>') == 3
     disk = page.split("<h3>Disk pool</h3>")[1]
     assert 'class="meter disk"><i style="width:25%"></i></div>' in disk

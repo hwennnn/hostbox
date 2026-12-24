@@ -3,6 +3,7 @@ import dataclasses
 import json
 import os
 from argparse import Namespace
+from functools import partial
 from importlib.metadata import version
 from time import sleep
 from unittest.mock import Mock
@@ -11,7 +12,7 @@ import pytest
 from cli_rig import Rig
 
 from hostbox.cli import doctor
-from hostbox.cli.doctor import contained, crowd, isolation_text
+from hostbox.cli.doctor import contained, crowd
 from hostbox.client.client import HostboxError, made_here
 from hostbox.host.plan import VmCheck, isolation, pick_runtime
 from hostbox.isolation.attacks import ATTACKS, Attack
@@ -68,10 +69,24 @@ class ScriptedLab:
         ScriptedLab.cleaned += 1
 
 
-def client(max_instances=8):
+def client(max_instances=8, **slots):
     found = Mock()
-    found.host.return_value = {"pool": {"maxInstances": max_instances}}
+    found.host.return_value = {
+        "pool": {"maxInstances": max_instances}, "runtime": {"kind": "docker"},
+    }  # fmt: skip
+    found.request.return_value = {"slots": {
+        "held": 0, "maxInstances": max_instances, "memReservedMiB": 0,
+        "memBudgetMiB": 8192, "vcpusReserved": 0, "vcpuBudget": 64,
+    } | slots}  # fmt: skip
     return found
+
+
+def isolated(client, attacks, **flags):
+    args = Namespace(isolation=True, json=False)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(doctor, "ATTACKS", attacks)
+        patched.setattr(doctor, "contained", partial(contained, lab=ScriptedLab))
+        return doctor.isolated(client, args)
 
 
 def attack(row, report=None, needs_disk_limit=False, held=True):
@@ -105,7 +120,6 @@ def test_isolation_fails_on_harm_or_on_a_limit_that_did_not_fire(broken):
     found = contained(client(), {"broken": broken}, ScriptedLab)
     assert found["ready"] is False
     assert found["rows"][0]["verdict"] == "failed"
-    assert isolation_text(found).endswith(found["summary"])
 
 
 def test_isolation_fails_an_attack_that_did_not_run():
@@ -195,18 +209,69 @@ def test_a_row_that_needs_root_in_the_guest_is_not_applicable_and_blocks_nothing
     assert (found["ready"], found["verdict"]) == (True, "ready")
 
 
+def test_isolation_prints_each_row_as_its_attack_ends(capsys):
+    """Eighteen minutes with nothing on the screen read as a hang."""
+    shown = []
+
+    def second():
+        shown.append(capsys.readouterr().out)
+        return Report({})
+
+    rows = {"a": attack(1, Report({})), "b": dataclasses.replace(
+        attack(2), strike=second)}  # fmt: skip
+    isolated(client(), rows)
+    assert "2 attacks" in shown[0] and "ATTACK" in shown[0]
+    assert shown[0].splitlines()[-1].split() == ["1", "attack", "1", "held"]
+    said = capsys.readouterr().out
+    assert said.splitlines()[0].split() == ["2", "attack", "2", "held"]
+    assert said.endswith("Ready: every row this install runs held.\n")
+
+
+SHORT = [
+    ({"held": 7, "max_instances": 8}, "up to 3 machines at once",
+     "7 machines hold 7 of 8 slots", "stop 2 of them first"),
+    ({"held": 1, "max_instances": 3}, "1 machine holds 1 of 3 slots",
+     "stop your machine first"),
+    ({"held": 2, "memReservedMiB": 7600}, "7600 of 8192 MiB", "stop them first"),
+    ({"held": 1, "vcpusReserved": 62}, "62 of 64 vCPUs", "stop your machine first"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("pool", "said"), [(p, said) for p, *said in SHORT])
+def test_isolation_says_which_machines_to_stop_before_it_makes_one(pool, said, capsys):
+    """Its creates queued behind the owner's machines, for as long as those ran."""
+    struck = dataclasses.replace(attack(1), strike=Mock())
+    with pytest.raises(HostboxError) as refused:
+        isolated(client(**pool), {"a": struck})
+    assert refused.value.retryable and refused.value.code == "no_capacity"
+    assert all(part in refused.value.message for part in said), refused.value.message
+    assert "hostbox stop" not in refused.value.message
+    struck.strike.assert_not_called()
+    assert capsys.readouterr().out == ""
+
+
+def test_isolation_counts_the_crowd_of_row_7():
+    lonely = dataclasses.replace(attack(7, Report({})), needs_crowd=True)
+    need = crowd(client(1000)) + 3
+    with pytest.raises(HostboxError, match=f"up to {need} machines at once"):
+        isolated(client(1000, held=998), {"cpu": lonely})
+
+
+def test_isolation_runs_beside_machines_that_leave_room():
+    assert isolated(client(held=5), {"a": attack(1, Report({}))})["ready"]
+
+
 def test_isolation_with_every_row_skipped_is_not_ready():
     found = contained(client(), {"open": attack(4, needs_disk_limit=True)}, ScriptedLab)
     assert (found["ready"], found["verdict"]) == (False, "unproven")
     assert "row 4, attack 4: this install has no disk_pool" in found["summary"]
 
 
-def test_isolation_names_an_unproven_row_and_why_beside_the_verdict():
+def test_isolation_names_an_unproven_row_and_why_beside_the_verdict(capsys):
     moved = attack(8, Report({}, unproven="unproven on this disk: it moved"))
-    found = contained(client(), {"held": attack(1, Report({})), "io": moved},
-                      ScriptedLab)  # fmt: skip
+    found = isolated(client(), {"held": attack(1, Report({})), "io": moved})
     assert (found["ready"], found["verdict"]) == (False, "unproven")
-    said = isolation_text(found).splitlines()
+    said = capsys.readouterr().out.splitlines()
     assert "Not ready, and no row failed: a row not shown here is not a pass." in said
     assert "row 8, attack 8: unproven on this disk: it moved" in said
 
@@ -223,8 +288,7 @@ def test_isolation_is_ready_only_when_every_row_held():
 )
 def test_isolation_exits_by_its_verdict(monkeypatch, capsys, verdict, code):
     found = {"rows": [], "ready": verdict == "ready", "verdict": verdict, "summary": ""}
-    host = Mock()
-    host.host.return_value = {"runtime": {"kind": "docker"}}
+    host = client()
     monkeypatch.setattr(doctor, "reach", lambda _: contextlib.nullcontext(host))
     monkeypatch.setattr(doctor, "contained", lambda *_: found)
     assert doctor.run(None, Namespace(isolation=True, json=True)) == code
@@ -308,7 +372,8 @@ def test_doctor_counts_missing_snapshots_and_says_to_delete_them(monkeypatch, ca
         found = json.loads(capsys.readouterr().out)["findings"]
         row = next(f for f in found if f["check"] == "Snapshots")
         assert row["verdict"] == "warn" and said_it in row["said"]
-        assert "hostbox snapshot rm a" in row["said"] and "rm b" not in row["said"]
+        assert "missing snapshots: a" in row["said"]
+        assert "snapshot rm" not in row["said"]
     monkeypatch.setattr(doctor, "answer", lambda box, path: None)
     doctor.run(None, Namespace(isolation=False, json=True))
     found = json.loads(capsys.readouterr().out)["findings"]
@@ -390,7 +455,7 @@ def test_doctor_names_snapshots_outside_the_pool_and_what_to_do(monkeypatch, cap
     (row,) = said({"snapshots": 8, "failed": failed})
     assert "8 snapshots" in row and "1 waits to move" in row and "s4: it" in row
     assert "s5" not in row and "and 2 more" in row and "docker volume inspect" in row
-    assert "2026-11-20T10:00:00Z" in row and "hostbox snapshot rm" in row
+    assert "2026-11-20T10:00:00Z" in row and "Free space in the pool" in row
     assert said({"snapshots": 0, "failed": []}) == said(None) == []
 
 
@@ -407,7 +472,7 @@ def test_doctor_notes_the_holders_an_older_release_left(monkeypatch, capsys):
     assert said.startswith("7 holders an older release made pin their images")
     assert all(n in said for n in names[:5]) and names[5] not in said
     assert "and 2 more" in said and "safe to leave" in said
-    assert "docker rm NAME" in said
+    assert "docker rm" not in said and "Check ownership" in said
 
 
 def test_doctor_warns_of_machines_whose_guest_agent_predates_the_release(

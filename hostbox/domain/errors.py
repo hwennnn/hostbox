@@ -1,3 +1,5 @@
+"""Define stable error codes, HTTP statuses and retry policies."""
+
 from enum import Enum, StrEnum, auto
 from typing import Self
 

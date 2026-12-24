@@ -9,6 +9,7 @@ import json
 import os
 import socket
 import statistics
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -238,18 +239,23 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     shot(page, "control-agent")
     runtime, original = page.runtime, page.runtime.exec
 
+    observed = threading.Event()
+
     async def survives(instance, spec):
         if spec.argv[-1] == INPUT:
-            await asyncio.sleep(1.5)
+            assert await asyncio.to_thread(observed.wait, 15)
             return _finished(1)
         return await original(instance, spec)
 
     runtime.exec = survives
-    page.click("#take")
-    page.until(f"{HOLDS}.startsWith('Taking control.')")
-    assert page.js(HOLDS) == "Taking control. Nothing you type is sent yet."
-    assert page.js(f"{TAKE}.disabled")
-    shot(page, "control-taking")
+    try:
+        page.click("#take")
+        page.until(f"{HOLDS}.startsWith('Taking control.')")
+        assert page.js(HOLDS) == "Taking control. Nothing you type is sent yet."
+        assert page.js(f"{TAKE}.disabled")
+        shot(page, "control-taking")
+    finally:
+        observed.set()
     page.until(f"{HOLDS}.startsWith('Not in control.')")
     assert page.js(HOLDS) == f"Not in control. Nothing you type is sent. {UNSURE}"
     assert "may still be running" in page.js(f"{LINE}.title") and not page.js(HELD)
@@ -300,14 +306,21 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     shot(page, "control-other")
     page.click("#take")
     page.until(f"{HOLDS}.startsWith('You have control.')")
-    monkeypatch.setattr(control, "LAPSE", timedelta(seconds=1))
-    offline(page, True)
-    page.until(f"{HOLDS}.startsWith('You have control, but')")
-    page.js("new Promise((done) => setTimeout(done, 1500))")
+    with monkeypatch.context() as short:
+        short.setattr(control, "LAPSE", timedelta(seconds=1))
+        offline(page, True)
+        page.until(f"{HOLDS}.startsWith('You have control, but')")
+
+        def lapsed():
+            status = page.owner.post(desk, json={"action": "status"}).json()
+            return status["controller"] == "agent"
+
+        until(lapsed, "control to lapse while the viewer is offline")
     offline(page, False)
     page.until(f"{HOLDS}.startsWith('This page lost the screen at')")
     assert page.js(HOLDS).endswith(", so the agent has control again. " + NOTHING)
     shot(page, "control-lapsed")
+    page.until(f"{SAID} === 'connected' && !{TAKE}.disabled")
     page.click("#take")
     page.until(HELD)
     page.click("#take")
@@ -366,11 +379,12 @@ def test_the_page_shows_a_change_of_control_as_it_happens_and_waits_no_more(page
         ({"action": "takeover"}, f"{HOLDS}.startsWith('Another window')"),
         ({"action": "handback"}, f"{HOLDS}.startsWith('The agent has had')"),
     ]
+    control = page.app.state.controls[machine]
     took = []
     for step in range(20):
         body, shown = steps[step % 3]
+        until(lambda: control.waiting == 1, "the viewer has one status wait")
         page.js(f"window.at = 0; window.when = () => {shown}")
-        page.js("new Promise((done) => setTimeout(done, 300))")  # its next wait is out
         began = time.time() * 1000
         page.owner.post(desk, json=body)
         page.until("window.at")
@@ -379,7 +393,6 @@ def test_the_page_shows_a_change_of_control_as_it_happens_and_waits_no_more(page
     print(f"\nshown after the call, ms: median {statistics.median(took):.0f}, "
           f"worst {took[-1]:.0f}")  # fmt: skip
     assert took[-1] < 500
-    control = page.app.state.controls[machine]
-    assert control.waiting == 1, "the page holds one wait"
+    until(lambda: control.waiting == 1, "the viewer resumed its wait")
     page("Page.navigate", url="about:blank")
     until(lambda: control.waiting == 0, "the wait ended with the page")

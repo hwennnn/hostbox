@@ -55,11 +55,47 @@ class WontDelete(Side):
         raise WrongWork("delete refused")
 
 
-def test_a_sample_times_to_the_first_exec_and_not_the_delete():
-    sample = one_create(Side())
+@pytest.fixture
+def timed_side(monkeypatch):
+    """Advance time only when the machine does work, including cleanup."""
+    class Timed(Side):
+        now = 0
+        exec_seconds = 2
+
+        def create(self, clock, nonce):
+            self.now += 1
+            return super().create(clock, nonce)
+
+        def run(self, machine, nonce):
+            self.now += self.exec_seconds
+            self.exec_seconds = 16
+            super().run(machine, nonce)
+
+        def delete(self, machine):
+            self.now += 4
+            super().delete(machine)
+
+        def suspend(self, machine):
+            self.now += 8
+            return super().suspend(machine)
+
+        def resume(self, machine, clock):
+            self.exec_seconds = 2
+            self.now += 1
+            return super().resume(machine, clock)
+
+    side = Timed()
+    monkeypatch.setattr("hostbox.bench.sides.perf_counter", lambda: side.now)
+    return side
+
+
+def test_a_sample_times_to_the_first_exec_and_not_the_delete(timed_side):
+    sample = one_create(timed_side)
     assert sample.error is None
-    assert sample.ms < sum(sample.phases.values()) + 1
-    assert set(sample.phases) == {"accept", "exec", "delete"}
+    assert sample.ms == 3000
+    assert list(sample.phases.items()) == [
+        ("accept", 1000), ("exec", 2000), ("delete", 4000),
+    ]
 
 
 def test_wrong_output_is_an_error():
@@ -263,9 +299,11 @@ def test_a_resume_another_client_did_is_an_error():
         Hostbox(Running({}), None).resume({"id": "m"}, Clock())
 
 
-def test_a_resume_sample_leaves_the_suspend_and_second_exec_out_of_its_total():
-    found = resume([Side()], 2)
+def test_resume_times_only_the_resume_and_first_exec(timed_side):
+    found = resume([timed_side], 2)
     assert [s.image_bytes for s in found] == [7, 7]
     for s in found:
-        assert list(s.phases) == ["suspend", "accept", "exec", "second_exec"]
-        assert s.ms == pytest.approx(s.phases["accept"] + s.phases["exec"], abs=0.1)
+        assert s.ms == 3000
+        assert list(s.phases.items()) == [
+            ("suspend", 8000), ("accept", 1000), ("exec", 2000), ("second_exec", 16000),
+        ]

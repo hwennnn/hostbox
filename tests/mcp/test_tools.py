@@ -43,10 +43,14 @@ def test_tool_list_matches_api_md(offline):
         assert tool["description"]
 
 
-def test_create_machine_says_secrets_are_not_available_yet(offline):
+def test_create_machine_explains_how_to_select_secrets(offline):
     tool = offline.tools()["create_machine"]
-    assert "secrets are not available yet" in tool["description"]
-    assert "egress allowlist gives the machine HTTPS" in tool["description"]
+    description = tool["description"]
+    assert "Docker and Firecracker" in description
+    assert "egress.mode" in description and "allowlist" in description
+    assert "template hosts plus supplied hosts" in description
+    assert "secret names" in description and "placeholders" in description
+    assert "scope own cannot select secrets" in description
     assert {"egress", "secrets"} <= set(tool["inputSchema"]["properties"])
 
 

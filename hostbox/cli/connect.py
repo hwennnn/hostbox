@@ -20,7 +20,14 @@ from hostbox.cli.acting import ends_soon
 from hostbox.cli.commands import piped_text, show, table
 from hostbox.cli.tokens import answered, still_made
 from hostbox.client import keychain, tunnel
-from hostbox.client.client import DEFAULT_URL, Client, HostboxError, made_here
+from hostbox.client.client import (
+    Client,
+    HostboxError,
+    local_endpoint,
+    made_here,
+    plain_loopback,
+    uncertain,
+)
 from hostbox.client.hosts import (
     NAME,
     choosing,
@@ -29,6 +36,7 @@ from hostbox.client.hosts import (
     load,
     mark,
     path_of,
+    same_server,
     save,
 )
 from hostbox.client.tunnel import ADDRESS, HERE, fetch_code, in_lima, on_host, parse_ssh
@@ -176,24 +184,83 @@ def minted(client: Client, machine: str | None, name: str | None = None) -> dict
     return {"token": client.create_token({"name": name} | scope)["token"]}
 
 
+def unverified_alias() -> HostboxError:
+    said = (
+        "cannot verify local pairing. Check the local entry in hostbox hosts ls, "
+        "the host selectors and, on a Mac, the virtual machine's forwarded port"
+    )
+    return HostboxError(made_here("bad_request", said, False), 400)
+
+
+def local_entry() -> dict:
+    try:
+        path_of("local").lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise unverified_alias() from None
+    try:
+        return load("local")
+    except HostboxError as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise unverified_alias() from None
+        detail = made_here("bad_request", error.message, False)
+        raise HostboxError(detail, 400) from None
+    except OSError:
+        raise unverified_alias() from None
+
+
+def local_alias() -> dict:
+    saved = local_entry()
+    if saved and not plain_loopback(saved["address"]):
+        raise unverified_alias()
+    return saved
+
+
 def the_mac(name: str | None) -> dict:
     """A Mac is known by the virtual machine its install made, whatever is
     saved, and the host saved for it, whose lima channel is root in it."""
+    status, output, _ = tunnel.ran([*mac.LIST])
     try:
-        vms = [json.loads(x) for x in tunnel.ran([*mac.LIST])[1].splitlines() if x]
+        vms = [json.loads(x) for x in output.splitlines() if x] if status == 0 else []
     except ValueError:
+        raise unverified_alias() from None
+    if not all(isinstance(vm, dict) for vm in vms):
+        raise unverified_alias()
+    matches = [vm for vm in vms if vm.get("name") == mac.NAME]
+    if not matches:
+        if "lima" in local_entry():
+            raise unverified_alias()
         return {}
-    vm = next((x for x in vms if x.get("name") == mac.NAME), {})
-    if (vm.get("config") or {}).get("message") != mac.MADE:
-        return {}
+    if len(matches) != 1 or not isinstance(matches[0].get("config"), dict):
+        raise unverified_alias()
+    vm = matches[0]
+    if vm["config"].get("message") != mac.MADE:
+        raise unverified_alias()
     if name not in (None, "local"):
         said = "this Mac's virtual machine is saved once, as local, the name its "
         said += "install and its hints use: hostbox connect local, with no --name"
         raise HostboxError(made_here("bad_request", said, False), 400)
-    saved = saved_or_none("local") or {}
-    saved = saved if saved.get("lima") == mac.NAME else {}
-    there = {"address": os.environ.get("HOSTBOX_URL") or DEFAULT_URL, "lima": mac.NAME}
-    return there | saved | {"status": vm.get("status")}
+    saved = local_alias()
+    if saved and saved.get("lima") != mac.NAME:
+        raise unverified_alias()
+    forwards = vm["config"].get("portForwards")
+    if not isinstance(forwards, list) or not forwards or len(forwards) > 2:
+        raise unverified_alias()
+    if not all(isinstance(rule, dict) for rule in forwards):
+        raise unverified_alias()
+    if len(forwards) == 2 and not mac.FORWARDS[1].items() <= forwards[1].items():
+        raise unverified_alias()
+    rule = forwards[0]
+    port = rule.get("hostPort")
+    if (rule.get("guestPort") != mac.PORT or type(port) is not int
+            or not 0 < port <= 65535 or rule.get("ignore")
+            or not mac.LOOPBACK.items() <= rule.items()):
+        raise unverified_alias()
+    address = f"http://127.0.0.1:{port}"
+    if saved and not same_server(saved["address"], address):
+        raise unverified_alias()
+    return saved | {"address": address, "lima": mac.NAME, "status": vm.get("status")}
 
 
 def answers(address: str, token: str, place: str | None = None) -> bool:
@@ -288,7 +355,7 @@ def reaches(address: str, answer: dict) -> None:
     except HostboxError as error:
         if error.code != "invalid_key":
             said = f"{address} does not reach install {install}: {error.message}"
-    said += "; hostbox down stops a developer hostboxd, and HOSTBOX_URL names another"
+    said += "; check the virtual machine’s forwarded port and host selection"
     raise HostboxError(made_here("host_unavailable", said, False))
 
 
@@ -309,15 +376,30 @@ def connect(_: None, args) -> int | None:
 
 
 def joined(args) -> None:
+    inherited = os.environ.get("HOSTBOX_URL", "")
+    if args.target == "local" and (
+        os.environ.get("HOSTBOX_HOST", "") not in ("", "local")
+        or (inherited and not plain_loopback(inherited))
+    ):
+        raise uncertain()
     found = the_mac(args.name) if args.target == "local" else {}
+    named_local = os.environ.get("HOSTBOX_HOST") == "local"
+    if not found and args.target == "local" and named_local:
+        saved = local_alias()
+        if saved and ("lima" in saved or not local_endpoint(saved["address"])):
+            raise uncertain()
     if args.owner and not args.target.startswith("ssh://") and not found:
         said = "--owner needs an ssh:// target, whose sudo makes the credential, "
         said += "or a Mac's local"
         raise HostboxError(made_here("bad_request", said, False), 400)
     if found:
+        if not plain_loopback(found["address"]) or (
+            inherited and not same_server(inherited, found["address"])
+        ):
+            raise uncertain()
         return on_the_mac(args, found)
     if args.target == "local":
-        client = Client.from_env()
+        client = Client.from_env(local=True)
         answer, address = client.host() | minted(client, args.machine), client.url
         hostname = "local"
     elif args.owner:
@@ -352,11 +434,17 @@ def saved_as(args, answer, address, hostname, place=None, kept=False, **more):
     if getattr(args, "quiet", False):
         return
     pinned = [] if args.machine is None else ["--machine", args.machine]
-    entry = {"command": "hostbox", "args": ["mcp", "--host", name, *pinned]}
+    entry = {"command": mcp_clients.program()}
+    entry["args"] = ["mcp", "--host", name, *pinned]
     text = f"Connected to {name}, now the default host. "
     if place:
         text += "As its owner: every command on this computer but hostbox mcp, "
         text += "unless HOSTBOX_TOKEN holds an agent token. "
+    elif args.target == "local" and args.machine is None:
+        text += "With HOSTBOX_TOKEN unset, a shell that can read the owner token "
+        text += "and verify the daemon acts as the owner except for hostbox mcp. "
+        text += "Other shells and hostbox "
+        text += "mcp use the saved agent token, which sees only machines it makes. "
     text += "For an MCP client:\n"
     saved = {"name": name, "address": address, "mcp": entry}
     show(args, saved, text + json.dumps(entry))

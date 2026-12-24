@@ -54,7 +54,8 @@ def laptop(tmp_path, monkeypatch):
     stubs.mkdir()
     (stubs / "stub.py").write_text(STUB)
     for tool in ("claude", "codex"):
-        wrapper = f'#!/bin/sh\nexec {sys.executable} {stubs / "stub.py"} {tool} "$@"\n'
+        command = shlex.join([sys.executable, str(stubs / "stub.py"), tool])
+        wrapper = f'#!/bin/sh\nexec {command} "$@"\n'
         (stubs / tool).write_text(wrapper)
         (stubs / tool).chmod(0o755)
     monkeypatch.setenv("PATH", str(stubs))
@@ -510,3 +511,20 @@ def test_a_client_file_it_cannot_read_is_said_and_doctor_goes_on(laptop, capsys)
     head, tail = said.split("\nClients:\n", 1)
     assert head.strip() and f"\ncursor: cannot read {cursor}" in f"\n{tail}"
     assert code == 1  # the probe's: this is no host
+
+
+def test_an_entry_names_this_hostbox_by_path_only_where_path_finds_none(
+    tmp_path, monkeypatch
+):
+    mine = tmp_path / "venv" / "hostbox"
+    mine.parent.mkdir()
+    mine.write_text("#!/bin/sh\n")
+    mine.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [str(mine)])
+    assert clients.program() == str(mine)
+    monkeypatch.setenv("PATH", str(mine.parent))
+    assert clients.program() == "hostbox"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "__main__.py")])
+    assert clients.program() == "hostbox"

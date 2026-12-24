@@ -1,7 +1,9 @@
+"""Assemble the API and manage background tasks over its lifetime."""
+
 import asyncio
 import logging
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -107,8 +109,7 @@ def create_app(
     reaper = Reaper(store, runtime, converger, now=now, unsure=reconciler.unsure)
     sampler = Sampler(store, runtime, reconciler, converger.metrics, now=now)
 
-    @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def start(ticking):
         with store.read() as tx:
             orphans = tx.open_execs()
         converger.recover()
@@ -123,14 +124,52 @@ def create_app(
             tasks += (runtime.keep_policy(), runtime.watch_prunes())
         if app.state.firewall:
             tasks += (app.state.firewall.run(),)
-        ticking = [asyncio.create_task(task) for task in tasks]
-        yield
+        ticking.extend(asyncio.create_task(task) for task in tasks)
+
+    async def shutdown(ticking, errors):
         for task in ticking:
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-        await asyncio.gather(*(run.stop() for run in app.state.running.values()))
-        await store.keep_noted()
+        await asyncio.gather(*ticking, return_exceptions=True)
+        for task in ticking:
+            if not task.cancelled() and (error := task.exception()) is not None:
+                errors.append(error)
+
+        async def stop(run):
+            await run.stop()
+
+        readers = [stop(run) for run in app.state.running.values()]
+        results = await asyncio.gather(*readers, return_exceptions=True)
+        errors.extend(e for e in results if isinstance(e, BaseException))
+        try:
+            await store.keep_noted()
+        except BaseException as error:
+            errors.append(error)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        ticking, errors = [], []
+        converger.lifespan_ended = False
+        try:
+            await start(ticking)
+            yield
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            # Cancellation must not leave the shutdown task running after exit.
+            cleanup = asyncio.create_task(shutdown(ticking, errors))
+            try:
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError as error:
+                        errors.append(error)
+                cleanup.result()
+            finally:
+                converger.lifespan_ended = True
+        if errors:
+            for secondary in errors[1:]:
+                errors[0].add_note(f"Also during shutdown: {secondary!r}")
+            raise errors[0]
 
     app = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,

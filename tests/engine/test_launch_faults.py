@@ -2,6 +2,7 @@ import asyncio
 import errno
 import os
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -51,7 +52,9 @@ async def test_a_launch_the_host_refuses_gives_up_at_once(tmp_path):
 async def test_a_create_that_cannot_claim_a_uid_fails_and_says_what_to_do(
     tmp_path, monkeypatch
 ):
-    claims = tmp_path / "run" / "uids"
+    # Keep the recovery advice within the 300-character diagnostic on long TMPDIRs.
+    monkeypatch.chdir(tmp_path)
+    claims = Path("run/uids")
     claims.mkdir(parents=True)
     claims.chmod(0o500)
     monkeypatch.setattr(uid_claims, "CLAIMS", claims)
@@ -62,7 +65,9 @@ async def test_a_create_that_cannot_claim_a_uid_fails_and_says_what_to_do(
         claims.chmod(0o700)
     said = ended(rig, S.ERROR)
     assert f"uid {os.geteuid()} cannot write {claims}" in said
-    assert "run hostboxd as root" in said and rig.clock.naps == [1]
+    assert "Leave them in place" in said
+    assert "host administrator to check the installed service and permissions" in said
+    assert "run hostboxd as root" not in said and rig.clock.naps == [1]
 
 
 @bounded

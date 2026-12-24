@@ -7,7 +7,8 @@ from hostbox.cli import clients
 from hostbox.cli.commands import counted, older, show, table
 from hostbox.cli.host import held, owner, target
 from hostbox.cli.template import size, unlisted
-from hostbox.client.client import Client, HostboxError
+from hostbox.cli.terminal import inert, legible
+from hostbox.client.client import Client, HostboxError, made_here
 from hostbox.client.hosts import reach
 from hostbox.host import debian, working
 from hostbox.host import install as host
@@ -17,7 +18,7 @@ from hostbox.host.plan import pool_description
 from hostbox.host.probe import probe
 from hostbox.host.sparse import vm_disk_line
 from hostbox.isolation.attacks import ATTACKS, host_root
-from hostbox.isolation.lab import ROOMLESS, DidNotRun, Lab, NoRoom, crowd_room
+from hostbox.isolation.lab import ROOMLESS, DidNotRun, Lab, NoRoom, busy, crowd_room
 from hostbox.isolation.microvm import MICROVM
 
 NO_HOST_ROOT = "this row reaches into the egress proxy: that needs root on a Linux host"
@@ -82,18 +83,17 @@ GONE = (
 
 MISSING = (
     "{} missing, and nothing can be made from {}: the host no longer has the copy, "
-    "as when another tool removed volumes or a folder of hostbox's; run {}"
+    "as when another tool removed volumes or a folder of hostbox's. {}"
 )
 ORPHANS = (
     "{} that nothing of this install names hold {}, which no machine or snapshot "
-    "can use; hostbox admin gc lists each with its size, and removes them with "
-    "--disks --snapshots --yes"
+    "can use. Verify the selected host before reviewing sizes with hostbox admin gc"
 )
 OUTSIDE = "{} saved before the pool {} still outside it, where a prune can take {}"
-NO_ROOM = "To make room, free space in the pool, or hostbox snapshot rm NAME"
+NO_ROOM = "Free space in the pool on the host being checked"
 NOT_ITS_OWN = (
-    "docker volume inspect says what made a volume a reason names, and once nothing "
-    "needs it, docker volume rm on it lets the next try make the move's own"
+    "On the host being checked, use docker volume inspect to identify the volume "
+    "and ask its owner to resolve the name conflict"
 )
 
 
@@ -162,8 +162,8 @@ def older_holders_said(found: dict) -> str:
     return (
         f"{count} holders an older release made pin their images"
         f"{': ' + shown if names else ''}. They are safe to leave: hostbox never "
-        "removes one, since another install on this engine may need it. If you know "
-        "no other install here does, docker rm NAME removes one"
+        "removes one, since another install on this engine may need it. "
+        "Check ownership on that engine before considering removal"
     )
 
 
@@ -224,7 +224,7 @@ def missing(box) -> tuple[Finding, ...]:
         return ()
     one = len(names) == 1
     count = "1 snapshot is" if one else f"{len(names)} snapshots are"
-    rm = ", ".join(f"hostbox snapshot rm {name}" for name in names)
+    rm = "Verify the host before deleting missing snapshots: " + ", ".join(names)
     said = MISSING.format(count, "it" if one else "them", rm)
     return (Finding("Snapshots", Verdict.WARN, said),)
 
@@ -365,13 +365,19 @@ def crowd(client: Client) -> int:
     return max(0, min((os.cpu_count() or 1) + 1, slots - 3))
 
 
-def contained(client: Client, attacks: dict, lab=Lab) -> dict:
+def contained(client: Client, attacks: dict, lab=Lab, ended=lambda row: None) -> dict:
+    """Every row, each given to `ended` as it ends."""
     size = crowd(client)
     rows = []
+
+    def keep(row: dict) -> None:
+        rows.append(row)
+        ended(row)
+
     for attack in attacks.values():
-        rows.append(tried(lab(client, crowd=size), attack))
+        keep(tried(lab(client, crowd=size), attack))
         if attack.row in ON_A_NETWORK:
-            rows.append(on_allowlist(lab(client, crowd=size), attack))
+            keep(on_allowlist(lab(client, crowd=size), attack))
     said = ", ".join(
         f"{sum(row['verdict'] == verdict for row in rows)} {verdict}"
         for verdict in VERDICTS
@@ -388,21 +394,42 @@ def contained(client: Client, attacks: dict, lab=Lab) -> dict:
     }  # fmt: skip
 
 
-def isolation_text(found: dict) -> str:
-    rows = [("#", "ATTACK", "VERDICT", "SAID")]
-    rows += [
-        (str(row["row"]), row["attack"], row["verdict"], row["said"])
-        for row in found["rows"]
-    ]
-    return f"{table(rows)}\n\n{found['summary']}"
+def isolation_line(row: dict, wide: int) -> str:
+    """One row of the table, whose columns are as wide as they can come to need, since
+    each is printed as its attack ends, minutes before the last."""
+    cells = str(row["row"]).ljust(2), row["attack"].ljust(wide)
+    cells += row["verdict"].ljust(max(map(len, VERDICTS))), row["said"]
+    return "  ".join(map(inert, cells)).rstrip()
+
+
+HEAD = {"row": "#", "attack": "ATTACK", "verdict": "VERDICT", "said": "SAID"}
+WHILE = "{} attacks, most of them 40 seconds or more, each shown as it ends.\n"
+
+
+def isolated(client: Client, args) -> dict:
+    vm = client.host()["runtime"]["kind"] == "firecracker"
+    attacks = MICROVM if vm else ATTACKS
+    if said := busy(client, attacks.values(), crowd(client)):
+        raise HostboxError(made_here("no_capacity", said, True), 503)
+    if args.json:
+        return contained(client, attacks)
+    twice = sum(attack.row in ON_A_NETWORK for attack in attacks.values())
+    wide = max(len(attack.title) for attack in attacks.values()) + len(", allowlist")
+    print(legible(WHILE.format(len(attacks) + twice)))
+    print(isolation_line(HEAD, wide), flush=True)
+    found = contained(client, attacks, ended=lambda row: print(
+        legible(isolation_line(row, wide)), flush=True
+    ))  # fmt: skip
+    print(legible(f"\n{found['summary']}"))
+    return found
 
 
 def run(_: None, args) -> int:
     if args.isolation:
         with reach(None) as client:
-            vm = client.host()["runtime"]["kind"] == "firecracker"
-            found = contained(client, MICROVM if vm else ATTACKS)
-        show(args, found, isolation_text(found))
+            found = isolated(client, args)
+        if args.json:
+            show(args, found, "")
         return {"ready": 0, "failed": 1}.get(found["verdict"], UNPROVEN_EXIT)
     facts, box = probe(), target()
     now = pool_memory(box, facts, lambda: held(box))

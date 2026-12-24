@@ -1,3 +1,5 @@
+"""Identify and purge Docker volumes owned by an installation."""
+
 import asyncio
 import json
 from urllib.parse import quote

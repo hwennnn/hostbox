@@ -1,5 +1,6 @@
 import io
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -17,9 +18,9 @@ from hostbox.cli import expose
 from hostbox.cli.commands import show
 from hostbox.cli.service import POLL_SECONDS, answers, moving
 from hostbox.cli.terminal import inert
-from hostbox.client.client import Client, HostboxError
+from hostbox.client.client import Client, HostboxError, daemon_identity
 from hostbox.daemon import CannotStart, store_at
-from hostbox.dirs import dirs
+from hostbox.dirs import INSTALL, Dirs, dirs
 from hostbox.host import debian, dirty, docker_ce
 from hostbox.host import install as host
 from hostbox.host import self_test as proof
@@ -75,7 +76,14 @@ def target() -> Box:
 
 
 def owner(box: Box) -> Client:
-    return Client(URL, read(box, TOKEN))
+    where = Dirs(*(box.at(str(path)) for path in INSTALL))
+    found = daemon_identity(where)
+    if not found:
+        raise OSError("cannot verify the installed daemon. Check hostbox host status")
+    token = read(box, TOKEN)
+    if not token or daemon_identity(where) != found:
+        raise OSError("cannot verify installed credentials. Check hostbox host status")
+    return Client(found[0], token)
 
 
 def held(box: Box) -> int | None:
@@ -147,12 +155,12 @@ def self_test(client: Client, *, existing: bool = False) -> bool:
         except HostboxError as why:
             raise Failed(
                 f"{failure}self-test cleanup failed: {why}; "
-                f"run hostbox rm --yes {machine_id}"
+                f"check machine {machine_id} on the host under test before deleting it"
             ) from why
         if deleted["state"] != "deleted":
             raise Failed(
                 f"{failure}self-test cleanup did not finish; "
-                f"run hostbox rm --yes {machine_id}"
+                f"check machine {machine_id} on the host under test before deleting it"
             )
     print(f"Self-test passed: a new machine ran {SELF_TEST['cmd']}, and is deleted.")
     return True
@@ -175,11 +183,12 @@ def tested(box: Box, version: str, existing: bool) -> None:
 
 @contextmanager
 def checked(
-    box: Box, source: Path, given: str | None
+    box: Box, source: Path, given: str | None, verb: str
 ) -> Iterator[tuple[Path, Path, str]]:
     with working(box, source) as private:
         tarball = kept(source, private)
-        digest = verify(tarball, given, host=box.at(HOST_SIGNERS))
+        asked = f"sudo hostbox host {verb} --from {shlex.quote(str(source))}"
+        digest = verify(tarball, given, host=box.at(HOST_SIGNERS), asked=asked)
         with tarfile.open(tarball) as packed:
             packed.extractall(private / "tree", filter="data")
         yield next((private / "tree").glob("**/manifest.json")).parent, tarball, digest
@@ -236,7 +245,7 @@ def install(_: None, args) -> int:
     first, done = not read(box, INSTALL_ID).strip() or provisional(box), None
     try:
         previous = host.installed_version(box)
-        with checked(box, args.source, args.sha256) as (folder, _, _):
+        with checked(box, args.source, args.sha256, "install") as (folder, _, _):
             existing = may_skip(box)
             release = Release.at(folder)
             asked = resize_confirmed(box, facts, args.yes)
@@ -267,7 +276,11 @@ def install(_: None, args) -> int:
     def pair() -> str:
         return owner(box).make_pair_code()["code"]
 
-    print(host.connect_lines(done.url, user, address(), sys.stdout.isatty(), pair))
+    try:
+        print(host.connect_lines(done.url, user, address(), sys.stdout.isatty(), pair))
+    except (OSError, HostboxError) as why:
+        print(inert(f"hostbox: {why}"), file=sys.stderr)
+        return 1
     return 0
 
 
@@ -281,7 +294,9 @@ def upgrade(_: None, args) -> int:
             return 0
         if args.source is None:
             raise Refused("say which release: --from RELEASE, or --rollback")
-        with checked(box, args.source, args.sha256) as (folder, tarball, digest):
+        with checked(
+            box, args.source, args.sha256, "upgrade"
+        ) as (folder, tarball, digest):
             release, facts = Release.at(folder), probe()
             host.check_upgrade(box, release, facts, Options())
             if release.version != version("hostbox"):
@@ -318,6 +333,10 @@ def uninstall(_: None, args) -> int:
         confirm = asked(f"This deletes every disk. Type {name} to go on: ")
 
     def stop_machines() -> None:
+        from hostbox.lock import holder
+
+        if holder(box.at(str(INSTALL.run / "hostboxd.pid"))) is None:
+            return
         client = owner(box)
         left = moving(client) if answers(client) else []
         if left:

@@ -5,8 +5,9 @@ from time import monotonic, sleep
 
 from hostbox.cli.commands import show, table
 from hostbox.cli.terminal import inert
-from hostbox.client.client import Client, HostboxError
-from hostbox.dirs import dirs
+from hostbox.client.client import DEFAULT_URL, Client, HostboxError, daemon_identity
+from hostbox.client.hosts import load, on_this_machine, plain_loopback, same_server
+from hostbox.dirs import INSTALL, NAMES, dirs
 from hostbox.lock import holder
 
 RESTING = ("stopped", "suspended", "error", "deleted")
@@ -42,39 +43,87 @@ def moving(client: Client) -> list[str]:
         sleep(POLL_SECONDS)
 
 
-def answers(client: Client) -> bool:
+def answers(client: Client, *, timeout=None) -> bool:
     try:
-        client.healthz()
+        client.request("GET", "/healthz", budget=0, timeout=timeout)
     except HostboxError:
         return False
     return True
 
 
+def refused() -> int:
+    print("hostbox: cannot verify selected daemon; nothing stopped", file=sys.stderr)
+    return 2
+
+
 def down(_: None, args) -> int:
-    client, run = Client.from_env(), dirs().run
-    path = run / "hostboxd.pid"
-    if (pid := holder(path)) is None:
-        if answers(client):
-            said = f"hostbox: a hostboxd answers at {client.url}, but it holds no lock"
-            print(inert(f"{said} on {path}; nothing stopped"), file=sys.stderr)
+    if dirs().run == INSTALL.run and INSTALL.config.is_dir() and os.geteuid():
+        # The service is root's, and its machines the owner's: no group reaches both.
+        overrides = (*NAMES, "HOSTBOX_HOST", "HOSTBOX_URL", "HOSTBOX_TOKEN")
+        if any(os.environ.get(key) for key in overrides):
+            said = "verify the selected host before stopping the local service"
+            print(f"hostbox: {said}", file=sys.stderr)
+            return 3
+        said = "hostbox: down stops this host's service, which takes root: run "
+        typed = ["sudo", "hostbox", "down", *(["--keep"] if args.keep else [])]
+        print(said + " ".join(typed), file=sys.stderr)
+        return 3
+    where = dirs()
+    path = where.run / "hostboxd.pid"
+    try:
+        pid = holder(path)
+    except PermissionError:
+        raise  # The CLI reports permission_denied without suggesting a new target.
+    except (OSError, ValueError):
+        return refused()
+    if pid is None:
+        requested = os.environ.get("HOSTBOX_URL") or DEFAULT_URL
+        if not plain_loopback(requested):
+            return refused()
+        if answers(Client(requested, None), timeout=2):
+            said = "hostbox: daemon answers without a lock; nothing stopped"
+            print(said, file=sys.stderr)
             return 1
         show(args, {"stopped": False}, "hostboxd is not running.")
         return 0
-    here = (run / "hostboxd.url").read_text()
-    if client.url != here:
-        said = f"down stops this host's hostboxd at {here}"
-        print(inert(f"hostbox: {said}"), file=sys.stderr)
-        said = f"HOSTBOX_URL is {client.url}; nothing stopped"
-        print(inert(f"hostbox: {said}"), file=sys.stderr)
-        return 2
-    left = [] if args.keep else moving(client)
+    url = os.environ.get("HOSTBOX_URL", "")
+    identity = daemon_identity(where, url)
+    if not identity or identity[1] != pid:
+        return refused()
+    if name := os.environ.get("HOSTBOX_HOST"):
+        try:
+            saved = load(name)
+            if not (on_this_machine(saved) and plain_loopback(saved["address"])
+                    and same_server(saved["address"], identity[0])):
+                return refused()
+        except (OSError, ValueError, HostboxError):
+            return refused()
+    left = []
+    if not args.keep:
+        client = Client.from_env()
+        if not same_server(client.url, identity[0]):
+            return refused()
+        if daemon_identity(where, url) != identity:
+            return refused()
+        left = moving(client)
     if left:
         said = f"hostbox: still not stopped: {', '.join(left)}; hostboxd stays up"
         print(inert(said), file=sys.stderr)
         return 1
-    os.kill(pid, signal.SIGTERM)
+    if daemon_identity(where, url) != identity:
+        return refused()
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return refused()
     deadline = monotonic() + STOP_HOSTBOXD_SECONDS
-    while holder(path) is not None:
+    while True:
+        try:
+            if holder(path) is None:
+                break
+        except (OSError, ValueError):
+            print("hostbox: cannot verify shutdown", file=sys.stderr)
+            return 1
         if monotonic() > deadline:
             print(inert(f"hostbox: hostboxd (pid {pid}) did not stop"), file=sys.stderr)
             return 1

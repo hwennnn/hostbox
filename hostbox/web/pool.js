@@ -8,13 +8,14 @@ async function signIn(code) {
   const answer = await fetch("/v1/session", { method: "POST", headers, body }).catch(() => null);
   if (answer?.ok) return location.replace(location.href); // A reload of a page a chat linked to is cross-site.
   document.getElementById("said").textContent = answer
-    ? "That code did not work. Run hostbox pair for a new one."
-    : "hostboxd did not answer. Once it is up, run hostbox pair for a new code.";
+    ? "That code did not work. Run the command above for a new one."
+    : "hostboxd did not answer. Once it is up, run the command above for a new code.";
 }
 form?.addEventListener("submit", (event) => { event.preventDefault(); signIn(form.elements.code.value); });
 if (form && given) signIn(given);
 const tabs = document.querySelectorAll("[data-tab]");
 for (const tab of tabs) tab.addEventListener("click", () => {
+  if (!ask.hidden && !tab.classList.contains("on")) closed(); // What it asks about is on the other tab.
   for (const other of tabs) {
     other.classList.toggle("on", other === tab);
     document.getElementById(other.dataset.tab).hidden = other !== tab;
@@ -23,43 +24,82 @@ for (const tab of tabs) tab.addEventListener("click", () => {
 const ask = document.getElementById("ask");
 const [yes, also] = [document.getElementById("yes"), document.getElementById("also")];
 let target = null, again = null;
-function show(said, button = null, retry = null) {
+let promptVersion = 0, opener = null;
+const sending = new Set();
+// Live updates replace the controls. Match the action and its payload, not its position.
+function current(button) {
+  if (!button || button.isConnected) return button;
+  return [...document.querySelectorAll("[data-do]")].find((b) =>
+    b.dataset.do === button.dataset.do && b.dataset.body === button.dataset.body);
+}
+function focusTarget(button) {
+  const control = current(button);
+  if (control?.getClientRects().length && !control.disabled) return control;
+  return filter.getClientRects().length ? filter : document.querySelector("[data-tab].on");
+}
+function show(said, button = null, retry = null, source = button) {
+  promptVersion++;
+  opener = source;
   document.querySelector("tr.sel")?.classList.remove("sel");
   [target, again] = [button, retry];
-  button?.closest("tr")?.classList.add("sel");
+  current(button)?.closest("tr")?.classList.add("sel");
   document.getElementById("asked").textContent = said;
   yes.textContent = retry ? "Try again" : button?.dataset.yes ?? "";
   also.textContent = button?.dataset.stops ?? "";
   [yes.hidden, also.hidden, yes.disabled, also.disabled] = [!button, !button?.dataset.stops || !!retry, false, false];
   ask.hidden = false;
+  document.getElementById("no").focus();
 }
 // A [data-again] request is safe to repeat; the others are not offered twice.
 async function send(button, body, key = crypto.randomUUID()) {
+  const action = button.dataset.do;
+  if (sending.has(action)) return;
+  sending.add(action);
+  const version = ++promptVersion;
+  if (!ask.hidden) document.getElementById("no").focus();
   yes.disabled = also.disabled = true;
   const [method, path] = button.dataset.do.split(" ");
   const headers = { "Idempotency-Key": key };
   if (body) headers["Content-Type"] = "application/json";
   const sent = { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) };
   const answer = await fetch(path, sent).catch(() => null);
-  if (answer?.ok) return location.reload();
+  if (answer?.ok) {
+    sending.delete(action);
+    return version === promptVersion ? location.reload() : refresh();
+  }
   const told = await answer?.json().then((it) => it.error.message).catch(() => null);
-  if (told) return show(told);
+  sending.delete(action);
+  if (version !== promptVersion) return; // Another action or a dismissal owns the bar now.
+  if (told) return show(told, null, null, button);
   const look = button.closest("tr") ? "reload and look at its row" : "reload and look";
   const said = `hostboxd did not answer, so it may or may not have done "${button.dataset.yes}": ${look}.`;
-  if (!button.dataset.again) return show(said);
+  if (!button.dataset.again) return show(said, null, null, button);
   show(said, button, () => send(button, body, key));
 }
 const declared = (button) => JSON.parse(button.dataset.body ?? "null");
 document.addEventListener("click", (event) => {
   const copy = event.target.closest("[data-copy]");
   const copied = (said) => () => { copy.textContent = said; };
-  copy && navigator.clipboard.writeText(copy.dataset.copy).then(copied("Copied"), copied("Select it"));
+  if (copy) {
+    Promise.resolve().then(() => navigator.clipboard.writeText(copy.dataset.copy))
+      .then(copied("Copied"), copied("Select it"));
+  }
   const button = event.target.closest("[data-do]");
-  if (button) button.dataset.ask ? show(button.dataset.ask, button) : send(button, declared(button));
+  if (!button || sending.has(button.dataset.do)) return;
+  if (button.dataset.ask) return show(button.dataset.ask, button);
+  closed();
+  send(button, declared(button));
 });
 yes?.addEventListener("click", () => (again ? again() : send(target, declared(target))));
 also?.addEventListener("click", () => send(target, { stopMachines: true }));
-document.getElementById("no")?.addEventListener("click", () => { show(""); ask.hidden = true; });
+function closed(restore = false) {
+  promptVersion++;
+  document.querySelector("tr.sel")?.classList.remove("sel");
+  ask.hidden = true;
+  if (restore) focusTarget(opener).focus();
+  target = again = opener = null;
+}
+document.getElementById("no")?.addEventListener("click", () => closed(true));
 const filter = document.getElementById("filter");
 filter?.addEventListener("input", () => {
   const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -104,6 +144,17 @@ function drawn() {
     return line;
   }));
 }
+// While the pointer or the focus is on the machines, each keeps its place, and a new one goes last:
+// a list sorted by state put another machine's Stop under a click on its way down.
+function steady(here, there) {
+  const body = there.querySelector("tbody");
+  if (!body || !here.matches(":hover, :focus-within")) return;
+  const was = [...here.querySelectorAll("tr[data-machine]")].map((row) => row.dataset.machine);
+  const blocks = []; // a machine's row, and the lines under it
+  for (const row of body.rows) row.dataset.machine ? blocks.push([row]) : blocks.at(-1)?.push(row);
+  const place = ([row]) => (was.indexOf(row.dataset.machine) + 1 || was.length + 1);
+  body.append(...blocks.sort((a, b) => place(a) - place(b)).flat());
+}
 // Every [data-live] part is replaced from the page itself, so the filter and the ask bar stay.
 // A response older than the one shown is dropped, and the age shown is that of its request.
 let [asked, shown] = [0, 0];
@@ -117,10 +168,23 @@ async function refresh() {
   const [here, there] = [document.querySelectorAll("[data-live]"), read.querySelectorAll("[data-live]")];
   if (!read.getElementById("pool") || here.length !== there.length) return location.reload();
   const chosen = document.querySelector("tr.sel");
+  const focused = document.activeElement;
+  const machine = focused.closest("#machines tr[data-machine]")?.dataset.machine;
+  steady(document.getElementById("machines"), read.getElementById("machines"));
   here.forEach((part, i) => { part.innerHTML = there[i].innerHTML; });
   const again = chosen && Object.entries(chosen.dataset).find(([key]) => key !== "find");
   if (again) document.querySelector(`tr[data-${again[0]}="${again[1]}"]`)?.classList.add("sel");
   filter.dispatchEvent(new Event("input"));
+  if (focused.dataset.do) {
+    const control = focusTarget(focused);
+    control.focus({ preventScroll: !!control.dataset.do });
+  } else if (machine) {
+    const row = document.querySelector(`#machines tr[data-machine="${CSS.escape(machine)}"]`);
+    const controls = row?.querySelectorAll("a[href], [data-do]") ?? [];
+    const same = [...controls].find((el) => el.tagName === focused.tagName &&
+      el.dataset.do === focused.dataset.do && el.getAttribute("href") === focused.getAttribute("href"));
+    same?.focus({ preventScroll: true });
+  }
   readAt = at;
   sampled();
   told();

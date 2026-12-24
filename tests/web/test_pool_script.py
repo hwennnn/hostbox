@@ -33,7 +33,11 @@ from hostbox.store.store import Store
 MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 FOUND = (os.environ.get("HOSTBOX_CHROME"), MAC, shutil.which("google-chrome"))
 CHROME = next((path for path in FOUND if path and Path(path).exists()), None)
-pytestmark = pytest.mark.skipif(not CHROME, reason="needs Chrome or HOSTBOX_CHROME")
+# The viewer imports these marks too. Share one worker across both browser modules.
+pytestmark = [
+    pytest.mark.skipif(not CHROME, reason="needs Chrome or HOSTBOX_CHROME"),
+    pytest.mark.xdist_group("chrome"),
+]
 ASKED = "document.getElementById('asked').textContent"
 UNKNOWN = "may or may not"
 AUTH = {"Authorization": "Bearer hbo_t"}
@@ -145,6 +149,52 @@ def test_stop_asks_cancel_closes_the_bar_and_yes_stops(page):
     page.click(stop)
     page.click("#yes")
     reaches(page, first, "stopped")
+
+
+NAMES = "[...document.querySelectorAll('tr[data-machine]')].map(r => r.dataset.machine)"
+
+
+def test_a_row_keeps_its_place_while_the_pointer_is_on_the_list(page):
+    """A stopped machine went below the running ones, so its neighbour's Stop came
+    up under a click meant for it."""
+    made = [running(page.owner, n, **{"Idempotency-Key": n}) for n in ("a", "b", "c")]
+    signed_in(page)
+    first = "document.querySelector('td.name')"
+    page.js(f"{first}.scrollIntoView({{block: 'center'}})")
+    x, y = page.js(f"(b => [b.x + 20, b.y + 9])({first}.getBoundingClientRect())")
+    page("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    page.owner.post(f"/v1/machines/{made[0]}/stop", headers={"Idempotency-Key": "s"})
+    page.until("document.querySelector('td.c-st').textContent == 'stopped'")
+    assert page.js(NAMES) == made
+    page("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
+    page.until(f"{NAMES}[0] != {json.dumps(made[0])}")
+    assert page.js(NAMES) == [made[1], made[2], made[0]]
+
+
+def test_the_ask_bar_closes_with_the_tab_it_asks_about(page):
+    first = running(page.owner, "first", **{"Idempotency-Key": "a"})
+    signed_in(page)
+    page.click(f"tr[data-machine='{first}'] [data-do]")
+    assert not page.js("document.getElementById('ask').hidden")
+    page.click("[data-tab=tokens]")
+    assert page.js("document.getElementById('ask').hidden")
+
+
+@pytest.mark.parametrize("wide", [1190, 1230, 1440])
+def test_every_stop_is_inside_the_list_beside_what_needs_you(page, wide):
+    size = {"height": 700, "deviceScaleFactor": 1, "mobile": False}
+    page("Emulation.setDeviceMetricsOverride", width=wide, **size)
+    body = {"name": "laptop-claude-code"}
+    token = page.owner.post("/v1/admin/tokens", json=body).json()["token"]
+    agent = {"Authorization": f"Bearer {token}"}
+    mine = httpx.Client(base_url=page.url, headers=agent)
+    made = running(mine, "build-worker", **{"Idempotency-Key": "a"})
+    long = {"cmd": "echo a command that is longer than its column"}
+    mine.post(f"/v1/machines/{made}/exec", json=long)
+    signed_in(page)
+    right = "document.querySelector('{}').getBoundingClientRect().right"
+    stop, box = (page.js(right.format(x)) for x in ("tr [data-do]", "#machines"))
+    assert stop <= box, (stop, box)
 
 
 def test_the_filter_shows_only_rows_with_every_word(page):
@@ -341,3 +391,265 @@ def test_open_and_desktop_open_sign_in_from_the_file_handed_to_the_browser(
     page.until("!!document.getElementById('screen')")
     assert page.js("location.href") == f"{page.url}/m/desk/screen"
     assert [held.suffix for held in handed] == [".html", ".html"]
+
+
+def test_keyboard_focus_survives_repeated_refreshes(tmp_path):
+    script = (Path(__file__).parents[2] / "hostbox/web/pool.js").read_text()
+    html = tmp_path / "focus.html"
+    html.write_text("""
+    <input id="filter"><div id="fresh"></div><table id="machines" data-live>
+    <tbody><tr data-machine="a"><td class="name"><a href="#">a</a></td></tr>
+    <tr data-machine="b"><td class="name"><button data-do="stop">b</button></td></tr>
+    </tbody></table><script>
+    """ + script + """
+    document.body.id = "pool";
+    sampled = () => {};
+    const table = document.querySelector("table");
+    const reversed = [...table.rows].reverse().map(row => row.outerHTML).join("");
+    window.fetch = async () => ({ ok: true, text: async () =>
+      '<table id="machines" data-live><tbody>'
+      + reversed + '</tbody></table><div id="pool"></div>' });
+    (async () => {
+      for (const selector of ["button", "a"]) {
+        document.querySelector(selector).focus();
+        for (let i = 0; i < 2; i++) {
+          await refresh();
+          if (document.activeElement !== document.querySelector(selector)
+              || table.rows[0].dataset.machine !== "a") return;
+        }
+      }
+      document.body.id = "passed";
+    })();
+    </script>""")
+    out = subprocess.check_output(
+        [CHROME, "--headless=new", "--no-first-run", "--disable-background-networking",
+         "--use-mock-keychain", f"--user-data-dir={tmp_path / 'profile'}",
+         "--dump-dom", html.as_uri()], text=True, timeout=25,
+    )
+    assert '<body id="passed">' in out
+
+
+STOP = "#machines [data-do]"
+REVOKE = "#tokens [data-do]"
+REAP = "[data-yes='Reap now']"
+DRAIN_BUTTON = "[data-yes='Drain']"
+
+
+@pytest.fixture
+def delayed(page, request):
+    running(page.owner, "first", **{"Idempotency-Key": "a"})
+    page.direct = getattr(request, "param", "Reap now")
+    if page.direct == "Resume":
+        page.owner.post("/v1/admin/drain", json={}, headers={"Idempotency-Key": "d"})
+    signed_in(page)
+    page.js("""
+    document.querySelector('#tokens').innerHTML = `
+      <table><tbody><tr data-token="demo"><td>
+      <button data-do="DELETE /v1/admin/tokens/demo" data-again="1"
+        data-ask="Revoke demo?"
+        data-yes="Revoke" data-stops="Revoke and stop">
+        Revoke</button></td></tr></tbody></table>`;
+    window.sent = [];
+    const original = window.fetch;
+    const actions = new Set([...document.querySelectorAll('[data-do]')]
+      .map(button => button.dataset.do));
+    window.fetch = (path, opts = {}) => {
+      if (path === '/') {
+        const snapshot = document.documentElement.cloneNode(true);
+        if (window.completed) snapshot.querySelector('#machines').textContent =
+          'Stopped';
+        return Promise.resolve({ok: true, text: async () => snapshot.outerHTML});
+      }
+      if (!actions.has(opts.method + ' ' + path)) return original(path, opts);
+      return new Promise((resolve, reject) => {
+        const signal = opts.signal;
+        signal.throwIfAborted();
+        signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+        window.sent.push({resolve, path, method: opts.method, body: opts.body,
+                          key: opts.headers['Idempotency-Key']});
+      });
+    };
+    """)
+    return page
+
+
+def settle(tab, expression):
+    tick = "; new Promise(r => setTimeout(r, 0))"
+    result = tab("Runtime.evaluate", expression=expression + tick, awaitPromise=True)
+    assert "exceptionDetails" not in result
+
+
+def activate(tab, selector):
+    tab.js(f"document.querySelector({json.dumps(selector)}).focus()")
+    for kind in ("keyDown", "keyUp"):
+        tab("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
+            windowsVirtualKeyCode=13, text="\r" if kind == "keyDown" else "")
+
+
+def test_delayed_success_preserves_the_new_retry(delayed):
+    tab = delayed
+    activate(tab, STOP)
+    activate(tab, "#yes")
+    tab.click("[data-tab=tokens]")
+    activate(tab, REVOKE)
+    activate(tab, "#also")
+    settle(tab, "sent[1].resolve(null)")
+    tab.until("document.getElementById('yes').textContent === 'Try again'")
+    settle(tab, "window.completed = true; sent[0].resolve({ok:true})")
+    assert tab.js("document.querySelector('#machines')?.textContent") == "Stopped"
+    assert tab.js("document.activeElement.id") == "no"
+    for i in (2, 3):
+        activate(tab, "#yes")
+        settle(tab, f"sent[{i}].resolve(null)")
+    assert tab.js("sent.length") == 4
+    assert tab.js("sent.slice(1).every(x => x.path === '/v1/admin/tokens/demo' && "
+                  "x.method === 'DELETE' && x.key && x.key === sent[1].key && "
+                  "x.body === sent[1].body && JSON.parse(x.body).stopMachines)")
+    activate(tab, "#no")
+    assert tab.js("document.activeElement.matches('#tokens [data-do]')")
+
+
+@pytest.mark.parametrize("answer", ["null", "{ok:true}"])
+def test_a_late_response_leaves_the_new_confirmation_alone(delayed, answer):
+    tab = delayed
+    activate(tab, STOP)
+    activate(tab, "#yes")
+    tab.click("[data-tab=tokens]")
+    activate(tab, REVOKE)
+    settle(tab, f"sent[0].resolve({answer})")
+    assert tab.js(ASKED) == "Revoke demo?"
+    assert tab.js("document.activeElement.id") == "no"
+    activate(tab, "#no")
+    assert tab.js("document.activeElement.matches('#tokens [data-do]')")
+    settle(tab, "refresh()")
+    assert tab.js("document.activeElement.matches('#tokens [data-do]')")
+    assert tab.js("sent.length") == 1
+
+
+def test_direct_action_retires_the_previous_cancel(delayed):
+    tab = delayed
+    activate(tab, STOP)
+    activate(tab, REAP)
+    settle(tab, "refresh()")
+    assert tab.js("document.activeElement.dataset.yes") == "Reap now"
+    assert tab.js("document.getElementById('ask').hidden")
+    settle(tab, "sent[0].resolve(null)")
+    assert tab.js("!document.getElementById('ask').hidden")
+    assert UNKNOWN in tab.js(ASKED)
+    assert tab.js("sent.length === 1 && document.getElementById('yes').hidden")
+    assert tab.js("document.activeElement.id") == "no"
+    activate(tab, "#no")
+    assert tab.js("document.activeElement.dataset.yes") == "Reap now"
+
+
+def test_dismiss_during_error_body_and_return_after_refresh(delayed):
+    tab = delayed
+    for selector in (STOP, DRAIN_BUTTON):
+        activate(tab, selector)
+        assert tab.js("document.activeElement.id") == "no"
+        activate(tab, "#yes")
+        assert tab.js("document.activeElement.id") == "no"
+        body = "new Promise(r => window.finish = r)"
+        settle(tab, f"sent.at(-1).resolve({{json: () => {body}}})")
+        settle(tab, "refresh()")
+        activate(tab, "#no")
+        assert tab.js(f"document.activeElement.matches({json.dumps(selector)})")
+        settle(tab, "finish({error: {message: 'late'}})")
+        assert tab.js("document.getElementById('ask').hidden")
+    assert tab.js("sent.length") == 2
+
+
+def test_drain_is_not_retried_and_double_activation_does_not_resend(delayed):
+    tab = delayed
+    activate(tab, DRAIN_BUTTON)
+    activate(tab, "#yes")
+    tab.js("document.getElementById('yes').click()")
+    settle(tab, "sent[0].resolve(null)")
+    assert tab.js("sent.length === 1 && document.getElementById('yes').hidden")
+    activate(tab, "#no")
+    activate(tab, REAP)
+    activate(tab, REAP)
+    settle(tab, "sent[1].resolve({json: async () => ({error:{message:'refused'}})})")
+    assert tab.js(ASKED) == "refused"
+    assert tab.js("sent.length === 2 && document.getElementById('yes').hidden")
+
+
+@pytest.mark.parametrize(
+    "clipboard", ["undefined", "{writeText: () => Promise.reject()}"]
+)
+def test_copy_without_permission(page, clipboard):
+    page.owner.post("/v1/admin/drain", json={}, headers={"Idempotency-Key": "d"})
+    signed_in(page)
+    page.js(f"Object.defineProperty(navigator, 'clipboard', {{value: {clipboard}}})")
+    page.click("[data-copy]")
+    page.until("document.querySelector('[data-copy]').textContent === 'Select it'")
+
+
+@pytest.mark.parametrize("delayed", ["Reap now", "Resume"], indirect=True)
+@pytest.mark.parametrize("message", ["refused", UNKNOWN])
+def test_direct_feedback_after_tab_change(delayed, message):
+    tab = delayed
+    action = tab.direct
+    tab.js("window.deadline = new AbortController(); "
+           "const timeout = AbortSignal.timeout.bind(AbortSignal); "
+           "AbortSignal.timeout = ms => ms === 30000 ? deadline.signal : timeout(ms)")
+    activate(tab, f"[data-yes='{action}']")
+    tab.click("[data-tab=tokens]")
+    if message == UNKNOWN:
+        settle(tab, "deadline.abort()")
+    else:
+        settle(tab, "sent[0].resolve({json:async()=>({error:{message:'refused'}})})")
+    assert tab.js("!document.getElementById('ask').hidden")
+    assert message in tab.js(ASKED)
+    assert tab.js("document.activeElement.id") == "no"
+    activate(tab, "#no")
+    assert tab.js("document.activeElement.dataset.yes") == action
+
+
+@pytest.fixture
+def pause_stream(page):
+    page("Fetch.enable", patterns=[{"urlPattern": "*/v1/events/stream*"}])
+
+
+def test_direct_pending_across_reconnect_and_new_prompt(pause_stream, delayed):
+    tab = delayed
+    activate(tab, REAP)
+    tab("Fetch.failRequest", requestId=tab.paused()["requestId"], errorReason="Failed")
+    tab("Fetch.continueRequest", requestId=tab.paused()["requestId"])
+    tab("Fetch.disable")
+    tab.until(f"{FRESH}.startsWith('live')")
+    tab.click("[data-tab=tokens]")
+    activate(tab, REVOKE)
+    settle(tab, "sent[0].resolve(null)")
+    assert tab.js("sent.length") == 1
+    assert tab.js(ASKED) == "Revoke demo?"
+    assert tab.js("document.activeElement.id") == "no"
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_cancel_without_visible_opener(delayed, width):
+    tab = delayed
+    tab("Emulation.setDeviceMetricsOverride", width=width, height=750,
+        deviceScaleFactor=1, mobile=False)
+    activate(tab, STOP)
+    assert tab.js("document.activeElement.id") == "no"
+    if width == 320:
+        settle(tab, "window.completed = true; refresh()")
+        fallback = "[data-tab=machines]"
+    else:
+        tab.js("filter.value = 'missing'; filter.dispatchEvent(new Event('input'))")
+        fallback = "#filter"
+    activate(tab, "#no")
+    assert tab.js(f"document.activeElement.matches('{fallback}') && "
+                  "document.activeElement.getClientRects().length > 0")
+
+
+def test_refresh_removes_focused_stop_on_phone(delayed):
+    tab = delayed
+    tab("Emulation.setDeviceMetricsOverride", width=320, height=750,
+        deviceScaleFactor=1, mobile=False)
+    tab.js(f"document.querySelector('{STOP}').focus()")
+    assert tab.js(f"document.activeElement.matches('{STOP}')")
+    settle(tab, "window.completed = true; refresh()")
+    assert tab.js("document.activeElement.matches('[data-tab=machines]') && "
+                  "document.activeElement.getClientRects().length > 0")

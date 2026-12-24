@@ -262,3 +262,36 @@ def test_a_job_that_a_signal_pauses_is_still_running(client):
     assert jobs.status(client, "t", job)["status"] == "running"
     jobs.kill(client, "t", job, "KILL")
     assert jobs.wait(client, "t", job)["status"] == "exited(137)"
+
+
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_tail_longer_than_the_log_returns_every_line(client):
+    job = jobs.start(client, "t", {"argv": ["echo", "first\nsecond"]})
+    assert jobs.logs(client, "t", job["id"], tail=3)["log"] == "first\nsecond\n"
+
+
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_an_unrelated_log_file_is_not_a_job(client):
+    client.exec("t", {"cmd": "touch /data/log"})
+    assert jobs.listed(client, "t") == {"jobs": []}
+
+
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_a_log_without_a_job_lock_is_ignored(client):
+    made = jobs.start(client, "t", {"argv": ["echo", "real job"]})
+    client.exec("t", {"cmd": "touch /data/.hostbox/jobs/foo/log"})
+    assert jobs.listed(client, "t") == {"jobs": [made]}
+    for read in (jobs.status, jobs.logs):
+        with pytest.raises(HostboxError) as missing:
+            read(client, "t", "foo")
+        assert missing.value.code == "not_found"
+
+
+@pytest.mark.parametrize("runtime", ["fake"], indirect=True)
+def test_a_lock_without_a_pid_allows_one_start(client):
+    client.exec("t", {"cmd": "touch /data/.hostbox/jobs/foo/lock"})
+    assert jobs.listed(client, "t") == {"jobs": [{"id": "foo", "status": "lost"}]}
+    assert jobs.logs(client, "t", "foo")["log"] == ""
+    for word in ("first", "retry"):
+        jobs.helper(client, "t", "start", "foo", "--", "echo", word)
+    assert jobs.logs(client, "t", "foo")["log"] == "first\n"

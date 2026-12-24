@@ -1,13 +1,14 @@
 import json
 import os
 import re
+import shlex
 import sys
 from argparse import Namespace
 from pathlib import Path
 from time import monotonic, sleep, time
-from urllib.parse import urlsplit
 
 import httpx
+import pytest
 from test_pair import Hostboxd
 
 from hostbox.cli import connect
@@ -18,20 +19,48 @@ FOLLOWED = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
             "Sec-Fetch-Dest": "document"}  # fmt: skip
 
 
+def local_page(address: str) -> Path:
+    page = Path.from_uri(address)
+    if page.as_uri() != address or ".." in page.parts:
+        raise ValueError("expected a local file URI from Path.as_uri()")
+    return page
+
+
 def followed(address: str, held: str | None = None) -> str:
     """Where the page at a file:// address sends the browser."""
-    held = held or Path(urlsplit(address).path).read_text()
+    if held is None:
+        held = local_page(address).read_text()
     return json.loads(re.search(r"location\.replace\((.+)\)</script>", held)[1])
 
 
-def browser_at(tmp_path) -> tuple[Path, Path]:
-    """Records its arguments, and the page it was handed, read as it opens."""
+def test_followed_reads_only_the_local_file_uri_once(tmp_path):
+    page = tmp_path / "space %20 %2F %2e%2e.html"
+    page.write_text('<script>location.replace("about:blank")</script>')
+    assert followed(page.as_uri()) == "about:blank"
+    with pytest.raises(ValueError):
+        local_page((tmp_path / ".." / "other").as_uri())
+    with pytest.raises(ValueError):
+        local_page(page.as_uri().replace("%252F", "%2F"))
+    for prefix in ("https://example.invalid", "file://example.invalid"):
+        with pytest.raises(ValueError):
+            followed(prefix + page.as_uri().removeprefix("file://"))
+
+
+def browser_at(tmp_path) -> tuple[Path, str]:
+    """Record the page as it opens. Never fall back to a desktop browser."""
     seen, browser = tmp_path / "opened", tmp_path / "browser"
-    read = "from urllib.parse import urlsplit; held = open(urlsplit(sys.argv[1]).path)"
-    writes = f"open({str(seen)!r}, 'w').write(json.dumps([sys.argv, held.read()]))"
-    browser.write_text(f"#!{sys.executable}\nimport json, sys\n{read}\n{writes}\n")
-    browser.chmod(0o755)
-    return seen, browser
+    browser.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "page = Path.from_uri(sys.argv[1])\n"
+        "assert page.as_uri() == sys.argv[1] and '..' not in page.parts\n"
+        "record = json.dumps([sys.argv, page.read_text()])\n"
+        "Path(__file__).with_name('opened').write_text(record)\n"
+    )
+    # webbrowser splits BROWSER on the path separator before parsing quotes.
+    command = shlex.join([sys.executable, str(browser)])
+    assert os.pathsep not in command and "%s" not in command
+    fallback = shlex.join([sys.executable, "-c", "pass", "%s"])
+    return seen, command + " %s" + os.pathsep + fallback
 
 
 def test_open_hands_the_page_its_code_in_a_file_only_this_user_reads(tmp_path):
@@ -42,7 +71,7 @@ def test_open_hands_the_page_its_code_in_a_file_only_this_user_reads(tmp_path):
     (old := folder / f"{'a' * 32}.html").write_text("an ended code")
     os.utime(old, (time() - 601, time() - 601))
     try:
-        opened = hostboxd("open", "--json", BROWSER=f"{browser} %s")
+        opened = hostboxd("open", "--json", BROWSER=browser)
         assert opened.returncode == 0, opened.stderr
         argv, held = json.loads(seen.read_text())
         page, _, given = followed(argv[1], held).partition("#")
@@ -76,7 +105,8 @@ def test_open_on_an_ssh_host_serves_the_dashboard_until_ctrl_c(monkeypatch, caps
     opened, handed = [], []
 
     def browse(address):
-        handed.append(Path(urlsplit(address).path))
+        handed.append(local_page(address))
+        assert handed[-1].is_file()
         return opened.append(followed(address)) or 1
     monkeypatch.setattr(connect.webbrowser, "open", browse)
     monkeypatch.setattr(connect, "sleep", interrupted)
@@ -125,7 +155,13 @@ def test_open_on_an_ssh_host_that_gives_no_code_stops_with_what_ssh_said(
 
 def test_open_removes_the_page_once_its_code_has_ended(monkeypatch):
     handed = []
-    monkeypatch.setattr(connect.webbrowser, "open", handed.append)
+    def browse(address):
+        page = local_page(address)
+        assert page.is_file() and page.parent == Path.home() / ".hostbox/open"
+        handed.append(page)
+        return len(handed) == 2
+
+    monkeypatch.setattr(connect.webbrowser, "open", browse)
     monkeypatch.setattr(connect, "CODE_SECONDS", 0)
     code = httpx.Response(200, json={"code": "7K3M-Q9XA", "expiresAt": "soon"})
     client = Client("http://127.0.0.1:8817", "hbo_t", transport=Tunneled(lambda _: code)
@@ -135,11 +171,10 @@ def test_open_removes_the_page_once_its_code_has_ended(monkeypatch):
         connect.open_page(client, Namespace(json=True))
     except connect.HostboxError as error:
         assert "no browser opened" in error.message
-    held = Path(urlsplit(handed[0]).path)
+    held = handed[0]
     assert not held.exists(), "a page no browser opened stays nowhere"
-    monkeypatch.setattr(connect.webbrowser, "open", lambda u: handed.append(u) or 1)
     connect.open_page(client, Namespace(json=True))
-    held, ends = Path(urlsplit(handed[1]).path), monotonic() + 10
+    held, ends = handed[1], monotonic() + 10
     while held.exists() and monotonic() < ends:
         sleep(0.05)
     assert not held.exists()
@@ -150,6 +185,7 @@ def test_open_changes_nothing_through_a_folder_that_is_a_link(tmp_path, monkeypa
     file there that is not one of its pages, stay as they were."""
     monkeypatch.setattr(connect.Path, "home", lambda: tmp_path)
     (theirs := tmp_path / "documents").mkdir(mode=0o755)
+    theirs.chmod(0o755)
     (kept := theirs / "notes.html").write_text("not a page of this command")
     os.utime(kept, (time() - 601, time() - 601))
     (tmp_path / ".hostbox").mkdir()

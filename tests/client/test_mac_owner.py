@@ -22,7 +22,7 @@ from hostbox.host import mac as on_host
 from hostbox.host.box import strict
 
 FAKE = Path(__file__).with_name("fake_limactl.py")
-LOCAL = {"HOSTBOX_HOST": "local"} | NO_TOKEN
+LOCAL = {"HOSTBOX_HOST": "local", "HOSTBOX_URL": ""} | NO_TOKEN
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEzHJXQwN9RnNgZVWw/lUjFv6ugA0lXEIiVteelTb1b"
 NEW = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOZ0BHm8jiNb7c6k8Ae1Z1DzSjx8m7dYXvLFk3Qd2Hc5"
 
@@ -304,7 +304,7 @@ def test_connect_local_refuses_an_address_that_reaches_another_install(
     finally:
         dev.stop()
     assert joined.returncode != 0, joined.stdout
-    assert f"another hostboxd answers at {dev.url}" in joined.stderr, joined.stderr
+    assert "cannot verify" in joined.stderr and dev.url not in joined.stderr
     assert not (mac.home / ".hostbox/hosts/local.toml").exists()
     assert items(mac.keychain) == {} and live_tokens(remote) == live
 

@@ -1,3 +1,5 @@
+"""Bound request rates, concurrency and body sizes."""
+
 import asyncio
 import re
 import secrets

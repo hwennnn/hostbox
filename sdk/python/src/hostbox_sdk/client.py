@@ -1,9 +1,11 @@
+"""Translate between Python objects and the hostbox HTTP and streaming APIs."""
+
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields
-from math import ceil
+from math import ceil, inf
 from time import monotonic, sleep
 from typing import Any, Literal
 from urllib.parse import quote
@@ -20,17 +22,21 @@ SPELLED = {"memMib": "memMiB", "persistentDiskGib": "persistentDiskGiB"}
 
 
 def camel(name: str) -> str:
+    """Convert a Python field name to its API spelling, including MiB and GiB."""
     said = re.sub(r"_(.)", lambda m: m[1].upper(), name)
     return SPELLED.get(said, said)
 
 
 def snake(kind: type, answer: dict[str, Any]) -> Any:
+    """Build a result from known fields so newer servers can add fields safely."""
     names = {camel(f.name): f.name for f in fields(kind)}
     return kind(**{names[k]: v for k, v in answer.items() if k in names})
 
 
 @dataclass(frozen=True)
 class ExecResult:
+    """Captured output and exit status of a completed command."""
+
     id: str
     stdout: str
     stderr: str
@@ -44,6 +50,8 @@ class ExecResult:
 
 @dataclass(frozen=True)
 class Exit:
+    """Final event of a streamed command, after all output chunks."""
+
     id: str
     exit_code: int
     signal: int | None
@@ -54,11 +62,14 @@ class Exit:
 
 @dataclass(frozen=True)
 class Output:
+    """One chunk from either standard output or standard error."""
+
     stream: Literal["stdout", "stderr"]
     data: str
 
 
 def refused(response: httpx.Response) -> HostboxError:
+    """Preserve the HTTP status and request ID even for a non-JSON response."""
     try:
         return raised(response.json()["error"], response.status_code)
     except (ValueError, KeyError, TypeError):
@@ -67,8 +78,24 @@ def refused(response: httpx.Response) -> HostboxError:
         return raised(said, response.status_code)
 
 
+class _PollStream(httpx.SyncByteStream):
+    """Check raw reads even when a decoder buffers several chunks."""
+
+    def __init__(self, stream: httpx.SyncByteStream, remaining: Callable[[], float]):
+        self.stream, self.remaining = stream, remaining
+
+    def __iter__(self) -> Iterator[bytes]:
+        self.remaining()
+        for chunk in self.stream:
+            self.remaining()
+            yield chunk
+
+    def close(self) -> None:
+        self.stream.close()
+
+
 class Hostbox:
-    """A client of one hostboxd, from HOSTBOX_URL and HOSTBOX_TOKEN and nothing else."""
+    """Connect to one hostboxd, defaulting to HOSTBOX_URL and HOSTBOX_TOKEN."""
 
     def __init__(
         self, url: str | None = None, token: str | None = None, *,
@@ -89,15 +116,32 @@ class Hostbox:
     def __exit__(self, *_: object) -> None:
         self.http.close()
 
-    def send(self, method: str, path: str, key: str | None = None, **sent: Any):
+    def send(
+        self, method: str, path: str, key: Key = None, *,
+        remaining: Callable[[], float] | None = None, **sent: Any,
+    ):  # fmt: skip
         """Sends again only what cannot act twice: a read, a request under the same
         Idempotency-Key, a connection never made, or what hostboxd calls retryable."""
         if key:
             sent["headers"] = sent.get("headers", {}) | {"Idempotency-Key": key}
         attempt, deadline = 0, monotonic() + self.retry_seconds
         while True:
+            left = remaining() if remaining else inf
+            if remaining:
+                sent["params"] = {"wait": f"{ceil(min(left, LONG_POLL_SECONDS))}s"}
+                if left < inf:
+                    limits = self.http.timeout.as_dict()
+                    for phase, value in limits.items():
+                        limits[phase] = left if value is None else min(value, left)
+                    sent["timeout"] = httpx.Timeout(**limits)
             try:
-                response = self.http.request(method, path, **sent)
+                if remaining and left < inf:
+                    with self.http.stream(method, path, **sent) as response:
+                        response.stream = _PollStream(response.stream, remaining)
+                        response.read()
+                        remaining()
+                else:
+                    response = self.http.request(method, path, **sent)
                 if response.is_success:
                     return response
                 error = refused(response)
@@ -107,6 +151,8 @@ class Hostbox:
                 gone = {"code": "host_unavailable", "message": said, "retryable": again}
                 error = raised(gone)
             delay = error.retry_after_seconds or 0.1 * 2**attempt
+            if remaining:
+                delay = min(delay, remaining())
             if not error.retryable or monotonic() + delay > deadline:
                 raise error
             sleep(delay)
@@ -116,26 +162,36 @@ class Hostbox:
         self, method: str, path: str, idempotency_key: str | None,
         timeout: float | None, **sent: Any,
     ) -> dict[str, Any]:  # fmt: skip
+        """Submit a keyed request and wait for the operation to finish."""
         key = idempotency_key or f"hostbox-sdk-{uuid4()}"
         response = self.send(method, path, key, **sent)
         return self.wait(response.json(), response, timeout)
 
     def wait(
-        self, operation: dict[str, Any], response: httpx.Response, timeout: Seconds
+        self, operation: dict[str, Any], response: httpx.Response, timeout: Seconds,
+        *, deadline: Seconds = None,
     ) -> dict[str, Any]:
-        """Answers the operation once it ends, or a machine answered in its place."""
-        deadline = None if timeout is None else monotonic() + timeout
+        """Poll until completion or return an immediate machine response unchanged."""
         if "machineId" not in operation:
             return operation
-        while operation["state"] not in ("succeeded", "failed"):
-            left = LONG_POLL_SECONDS if deadline is None else deadline - monotonic()
+        if deadline is None and timeout is not None:
+            deadline = monotonic() + timeout
+
+        def remaining() -> float:
+            if deadline is None:
+                return inf
+            left = deadline - monotonic()
             if left <= 0:
                 said = f"operation {operation['id']} is still {operation['state']}"
                 raise TimeoutError(f"{said} after {timeout} seconds")
-            asked = {"wait": f"{ceil(min(left, LONG_POLL_SECONDS))}s"}
+            return left
+
+        while operation["state"] not in ("succeeded", "failed"):
             path = f"/v1/operations/{operation['id']}"
-            response = self.send("GET", path, params=asked)
-            operation = response.json()
+            response = self.send("GET", path, remaining=remaining)
+            answer = response.json()
+            remaining()
+            operation = answer
         if operation["state"] == "failed":
             ids = {"operationId": operation["id"]}
             ids["requestId"] = response.headers.get("x-request-id")
@@ -153,6 +209,7 @@ class Hostbox:
         return Machine(self, made["machine"])
 
     def get(self, machine: str) -> "Machine":
+        """Fetch a machine by name or ID, including its current state."""
         path = f"/v1/machines/{quote(machine, safe='')}"
         return Machine(self, self.send("GET", path).json())
 
@@ -171,11 +228,14 @@ class Hostbox:
             asked["cursor"] = page["nextCursor"]
 
     def snapshot(self, snapshot: str) -> "Snapshot":
+        """Look up a saved disk by name or ID."""
         path = f"/v1/snapshots/{quote(snapshot, safe='')}"
         return Snapshot(self.send("GET", path).json())
 
 
 class Record:
+    """Expose common fields while retaining the full API response in data."""
+
     def __init__(self, data: dict[str, Any]) -> None:
         self.data = data
 
@@ -189,11 +249,14 @@ class Snapshot(Record):
 
 
 class Machine(Record):
+    """A handle whose data reflects the last fetch or lifecycle action."""
+
     def __init__(self, hostbox: Hostbox, data: dict[str, Any]) -> None:
         super().__init__(data)
         self.hostbox, self.path = hostbox, f"/v1/machines/{quote(data['id'], safe='')}"
 
     def act(self, action: str, key: Key, timeout: Seconds, **sent: Any) -> "Machine":
+        """Wait for a lifecycle action and refresh this handle in place."""
         path = f"{self.path}/{action}"
         answer = self.hostbox.operate("POST", path, key, timeout, **sent)
         self.data = answer.get("machine", answer)
@@ -202,6 +265,7 @@ class Machine(Record):
     def start(
         self, *, idempotency_key: Key = None, timeout: Seconds = None
     ) -> "Machine":
+        """Start the machine and wait for it to be ready."""
         return self.act("start", idempotency_key, timeout)
 
     def stop(
@@ -215,16 +279,19 @@ class Machine(Record):
     def suspend(
         self, *, idempotency_key: Key = None, timeout: Seconds = None
     ) -> "Machine":
+        """Save the running guest so its processes can resume later."""
         return self.act("suspend", idempotency_key, timeout)
 
     def resume(
         self, *, idempotency_key: Key = None, timeout: Seconds = None
     ) -> "Machine":
+        """Restore a suspended guest and wait for it to be ready."""
         return self.act("resume", idempotency_key, timeout)
 
     def delete(
         self, *, idempotency_key: str | None = None, timeout: float | None = None
     ) -> None:
+        """Permanently remove this machine and its disk."""
         sure = {"headers": {"X-Confirm-Delete": self.id}}
         self.hostbox.operate("DELETE", self.path, idempotency_key, timeout, **sure)
 
@@ -271,6 +338,7 @@ class Machine(Record):
         raise raised({"code": "host_unavailable", "message": said, "retryable": False})
 
     def read_file(self, path: str) -> bytes:
+        """Read the complete guest file as bytes."""
         where = f"{self.path}/files/content"
         return self.hostbox.send("GET", where, params={"path": path}).content
 
@@ -301,11 +369,13 @@ class Machine(Record):
         body = {"name": name, "count": count}
         began = self.hostbox.send("POST", f"{self.path}/fork", key, json=body)
         ops = began.json()["operations"]
-        ended = [self.hostbox.wait(op, began, timeout) for op in ops]
+        deadline = None if timeout is None else monotonic() + timeout
+        ended = [self.hostbox.wait(op, began, timeout, deadline=deadline) for op in ops]
         return [Machine(self.hostbox, op["machine"]) for op in ended]
 
 
 def exec_body(command, cwd, envs, stdin, timeout_seconds) -> dict[str, Any]:
+    """Send a string as a shell command or a list as an argument vector."""
     body = {"cmd" if isinstance(command, str) else "argv": command, "cwd": cwd}
     body |= {"envs": envs, "stdin": stdin, "timeoutSeconds": timeout_seconds}
     return {k: v for k, v in body.items() if v is not None}

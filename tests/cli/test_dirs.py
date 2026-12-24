@@ -102,7 +102,7 @@ def test_down_without_access_to_the_lock_says_so_and_stops_nothing(rig, closed):
     (rig.run / "hostboxd.pid").chmod(0o600)
     assert failed.returncode == 3
     assert "Traceback" not in failed.stderr
-    assert "sudo" in failed.stderr
+    assert "no access" in failed.stderr and "sudo" not in failed.stderr
     assert "not running" not in failed.stdout
     assert alive(pid)
 

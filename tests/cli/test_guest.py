@@ -118,7 +118,7 @@ def test_logs_lists_operations_oldest_first(machine):
     assert machine("stop", "t").returncode == 0
     said = machine("logs", "t")
     assert [line.split()[1] for line in said.stdout.splitlines()] == ["create", "stop"]
-    assert "process 1" in said.stderr
+    assert "not a program's output" in said.stderr
     tail = machine("logs", "t", "--tail", "1").stdout.splitlines()
     assert [line.split()[1] for line in tail] == ["stop"]
     assert machine("logs", "nope").returncode == 4

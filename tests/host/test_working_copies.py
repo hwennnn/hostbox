@@ -20,7 +20,8 @@ from pathlib import Path
 from hostbox.cli.host import checked
 from hostbox.host.box import Box
 root, tarball, digest, tempfile.tempdir = sys.argv[1:]
-with checked(Box(root=Path(root), ready=lambda: None), Path(tarball), digest):
+box = Box(root=Path(root), ready=lambda: None)
+with checked(box, Path(tarball), digest, "upgrade"):
     print("holding", flush=True)
     time.sleep(60)
 """
@@ -54,7 +55,7 @@ def killed(run):
 
 
 def next_run(box, tarball, digest):
-    with cli.checked(box, tarball, digest) as (folder, _, _):
+    with cli.checked(box, tarball, digest, "upgrade") as (folder, _, _):
         assert (folder / "manifest.json").is_file()
 
 

@@ -322,19 +322,29 @@ def tools(context: Path = TEMPLATES, tag: str = "hostbox-export-tools") -> str:
     return image("export", tag, label, file, context, pulls=base[1] if base else "")
 
 
+def label_number(value: str) -> int:
+    """Zero is invalid for both memory and CPU count."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        try:
+            return int(value)
+        except ValueError:  # More digits than Python accepts.
+            pass
+    return 0
+
+
 def volume_name(ref: str) -> str:
     """The labels a Firecracker host reads from a rootfs, in its 16-byte ext4 volume
     name, because a rootfs carries no image labels."""
     argv = ["image", "inspect", "--format", "{{json .Config.Labels}}"]
     labels = json.loads(docker(*argv, ref).stdout) or {}
     mem = labels.get("hostbox.min_mem_mib", "256")
-    if not (mem.isascii() and mem.isdecimal() and 256 <= int(mem) < 10**6):
+    if not 256 <= (memory := label_number(mem)) < 10**6:
         raise Refused(f"its label hostbox.min_mem_mib, {mem!r}, is not 256 to 999999")
     vcpus = labels.get("hostbox.vcpus", "1")
-    if not (vcpus.isascii() and vcpus.isdecimal() and int(vcpus) >= 1):
+    if not (count := label_number(vcpus)):
         raise Refused(f"its label hostbox.vcpus, {vcpus!r}, is not a whole number")
     desktop = ":d" if labels.get("hostbox.desktop") == "true" else ""
-    name = f"hostbox:{int(mem)}{desktop}" + (f":{int(vcpus)}" * (int(vcpus) > 1))
+    name = f"hostbox:{memory}{desktop}" + (f":{count}" if count > 1 else "")
     if len(name) > 16:
         raise Refused(f"its labels make the volume name {name}, over 16 bytes")
     return name
@@ -670,8 +680,8 @@ def reclaim(box: Box, template_id: str, what: str = "root") -> None:
     except (HostboxError, OSError) as why:
         print(
             f"Removed no older {what} of {template_id}, since "
-            f"{getattr(why, 'message', why)}. Once hostboxd runs, sudo hostbox admin "
-            "gc --templates --yes removes each that no machine and no snapshot names.",
+            f"{getattr(why, 'message', why)}. Once hostboxd runs, verify the host "
+            "and review unused templates with hostbox admin gc --templates.",
             file=sys.stderr,
         )  # fmt: skip
         return

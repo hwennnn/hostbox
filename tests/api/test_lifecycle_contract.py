@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -19,6 +20,7 @@ from hostbox.api.routes import ROUTES
 from hostbox.api.runs import RUNS
 from hostbox.domain.capabilities import Capabilities
 from hostbox.domain.types import Budget, Template
+from hostbox.engine.reaper import Reaper
 from hostbox.runtime import base
 from hostbox.runtime.fake import FakeRuntime
 from hostbox.store.store import Store, Transaction
@@ -165,6 +167,130 @@ def test_key_must_be_one_to_128_printable_characters(client):
         assert "Idempotency-Key" in response.text
     fine = client.post("/v1/machines", headers={"Idempotency-Key": "k" * 128})
     assert fine.status_code == 202
+
+
+@contextmanager
+def closing_client(store, monkeypatch):
+    """Only lifespan shutdown may call keep_noted while the gate below is armed."""
+    with monkeypatch.context() as patch:
+        patch.setattr(Reaper, "run", lambda self: asyncio.Event().wait())
+        with serving(store, slots=1) as client:
+            yield client, patch
+
+
+@contextmanager
+def last_write(client, patch, operation):
+    """Submit after the audit flush and let the real writer deliver its callback
+    on the last loop turn, after cancellation of the task waiting for it."""
+    driver, store = client.app.state.converger, client.app.state.store
+    ready, flushed, submitted = threading.Event(), asyncio.Event(), asyncio.Event()
+    release, flush = threading.Event(), store.keep_noted
+    method = "admit" if operation == "grant" else "_commit"
+    original = getattr(driver, method)
+
+    async def late(*args):
+        # admit takes no arguments. For _commit, delay only the terminal step.
+        op = args[1].operation if args else None
+        if op is None or (op.type == operation and op.state == "succeeded"):
+            ready.set()
+            await flushed.wait()
+            submitted.set()
+        await original(*args)
+
+    async def shutdown():
+        result = await flush()
+        held = store._writer.submit(release.wait, 5)
+        flushed.set()
+        await asyncio.wait_for(submitted.wait(), 5)
+        loop = asyncio.get_running_loop()
+        close = loop.shutdown_default_executor
+
+        async def last_turn(*args, **kwargs):
+            await close(*args, **kwargs)
+            release.set()
+            assert held.result(5)
+            # Let the real writer enqueue the callback before this turn ends.
+            store._writer.submit(lambda: None).result(5)
+
+        patch.setattr(loop, "shutdown_default_executor", last_turn)
+        return result
+
+    patch.setattr(driver, method, late)
+    yield
+    assert ready.wait(5)
+    patch.setattr(store, "keep_noted", shutdown)
+
+
+def test_shutdown_does_not_start_admission_after_the_last_commit(store, monkeypatch):
+    with closing_client(store, monkeypatch) as (client, patch):
+        driver = client.app.state.converger
+        with last_write(client, patch, "create"):
+            response = client.post("/v1/machines", json={"name": "t"})
+            assert response.status_code == 202
+
+    with store.read() as tx:
+        assert tx.machine_by_ref("t").state == "running"
+    # The commit callback ran, including the metric before the admission kick.
+    assert driver.metrics.registry.get_sample_value(
+        "hostbox_create_to_ready_seconds_count", {"template": "base"}
+    ) == 1
+    assert not driver._admitting
+
+
+@pytest.mark.parametrize("late", ["stop", "grant"])
+def test_a_waiter_recovers_on_the_same_app_after_a_late_write(store, monkeypatch, late):
+    with closing_client(store, monkeypatch) as (client, patch):
+        app = client.app
+        create(client)
+        waiter = client.post("/v1/machines", json={"name": "second"}).json()["id"]
+        poll(client, waiter, lambda op: op["phase"] == "waiting_for_slot")
+        client.portal.call(app.state.converger.settle)
+        with last_write(client, patch, late):
+            assert client.post("/v1/machines/t/stop").status_code == 202
+
+    with store.read() as tx:
+        assert tx.machine_by_ref("t").state == "stopped"
+        assert len(tx.slots()) == (1 if late == "grant" else 0)
+    with TestClient(app, headers=AUTH, client=("127.0.0.1", 1)) as restarted:
+        done = poll(restarted, waiter, lambda op: op["state"] == "succeeded")
+        assert done["machine"]["state"] == "running"
+        # Recovery must also reopen admission for subsequent releases.
+        restarted.event_hooks["request"] = [with_key]
+        third = restarted.post("/v1/machines", json={"name": "third"}).json()["id"]
+        poll(restarted, third, lambda op: op["phase"] == "waiting_for_slot")
+        restarted.portal.call(app.state.converger.settle)
+        assert restarted.post("/v1/machines/second/stop").status_code == 202
+        last = poll(restarted, third, lambda op: op["state"] == "succeeded")
+        restarted.portal.call(app.state.converger.settle)
+    with store.read() as tx:
+        assert [slot.machine_id for slot in tx.slots()] == [last["machine"]["id"]]
+        events = tx.events_after(0, 100)
+        grants = [e.operation_id for e in events if e.kind == "slot_granted"]
+        assert grants.count(waiter) == grants.count(third) == 1
+
+
+@pytest.mark.parametrize("late", ["snapshot", "create"])
+def test_a_fork_finishes_across_shutdown(store, monkeypatch, late):
+    with closing_client(store, monkeypatch) as (client, patch):
+        app = client.app
+        body = {"name": "t", "desiredState": "stopped"}
+        finish(client, client.post("/v1/machines", json=body))
+        client.portal.call(app.state.converger.settle)
+        with last_write(client, patch, late):
+            fork = client.post("/v1/machines/t/fork", json={"name": "kid", "count": 1})
+            child = fork.json()["operations"][0]["id"]
+
+    with store.read() as tx:
+        (snapshot,) = tx.snapshots()
+        assert snapshot.state == ("ready" if late == "snapshot" else "deleting")
+    assert not app.state.reconciler._sweeps
+    with TestClient(app, headers=AUTH, client=("127.0.0.1", 1)) as restarted:
+        done = poll(restarted, child, lambda op: op["state"] == "succeeded")
+        assert done["machine"]["state"] == "stopped"
+        restarted.portal.call(app.state.converger.settle)
+        restarted.portal.call(app.state.reconciler.tick)
+    with store.read() as tx:
+        assert not tx.snapshots()
 
 
 def test_suspend_is_409_without_capability(store):

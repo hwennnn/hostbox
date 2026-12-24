@@ -76,7 +76,20 @@ async function refused(response) {
   return raised({ ...said, requestId: response.headers.get("x-request-id") }, response.status)
 }
 
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const waitDeadline = (timeout) => timeout == null ? Infinity : performance.now() + timeout * 1000
+function pause(ms, stop) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stop?.removeEventListener("abort", cancel)
+      resolve()
+    }, ms)
+    function cancel() {
+      clearTimeout(timer)
+      reject(stop.reason)
+    }
+    stop?.addEventListener("abort", cancel, { once: true })
+  })
+}
 
 /** A client of one hostboxd, from HOSTBOX_URL and HOSTBOX_TOKEN and nothing else. */
 export class Hostbox {
@@ -91,30 +104,54 @@ export class Hostbox {
   /** Sends again only what cannot act twice: a read, a request under the same
    * Idempotency-Key, a connection never made, or what hostboxd calls retryable.
    * The whole body is read before it resolves, unless `stream` asks for it as it comes. */
-  async send(method, path, { key, query = {}, json, body, headers = {}, seconds = LONG_POLL_SECONDS + 10, signal, stream } = {}) {
+  async send(method, path, { key, query = {}, json, body, headers = {}, seconds = LONG_POLL_SECONDS + 10, signal, stream, remaining, stop } = {}) {
     const url = new URL(this.url + path)
     for (const [name, value] of Object.entries(query)) {
       for (const one of [value].flat()) if (one != null) url.searchParams.append(name, String(one))
     }
     headers = { ...this.headers, ...headers, ...(key && { "Idempotency-Key": key }) }
     if (json !== undefined) [body, headers["Content-Type"]] = [JSON.stringify(json), "application/json"]
-    const deadline = Date.now() + this.retrySeconds * 1000
+    const deadline = performance.now() + this.retrySeconds * 1000
     for (let attempt = 0; ; attempt++) {
       let error
+      let ms = seconds * 1000
+      if (remaining) {
+        const left = remaining()
+        url.searchParams.set("wait", `${Math.ceil(Math.min(left / 1000, LONG_POLL_SECONDS))}s`)
+        ms = Math.min(ms, Math.ceil(left))
+      }
+      const poll = stop && new AbortController()
+      const timer = poll && setTimeout(() => poll.abort(), ms)
+      const cancel = () => {
+        clearTimeout(timer)
+        poll.abort(stop.reason)
+      }
+      stop?.addEventListener("abort", cancel, { once: true })
       try {
-        const asked = { method, headers, body, signal: signal ?? AbortSignal.timeout(seconds * 1000) }
+        const asked = { method, headers, body, signal: signal ?? poll?.signal ?? AbortSignal.timeout(ms) }
         const response = await this.fetch(url, asked)
+        if (stop?.aborted) {
+          await response.body?.cancel()
+          throw stop.reason
+        }
         if (response.ok && stream) return response
         if (response.ok) return new Response(EMPTY.has(response.status) ? null : await response.arrayBuffer(), response)
         error = await refused(response)
       } catch (cause) {
+        stop?.throwIfAborted()
         const again = method === "GET" || Boolean(key) || NEVER_CONNECTED.has(cause?.cause?.code)
         const said = `cannot reach hostboxd at ${this.url}: ${cause?.cause?.message ?? cause?.message}`
         error = raised({ code: "host_unavailable", message: said, retryable: again })
+      } finally {
+        if (poll) {
+          clearTimeout(timer)
+          stop.removeEventListener("abort", cancel)
+        }
       }
-      const delay = (error.retryAfterSeconds || 0.1 * 2 ** attempt) * 1000
-      if (!error.retryable || Date.now() + delay > deadline) throw error
-      await pause(delay)
+      let delay = (error.retryAfterSeconds || 0.1 * 2 ** attempt) * 1000
+      if (remaining) delay = Math.min(delay, Math.ceil(remaining()))
+      if (!error.retryable || performance.now() + delay > deadline) throw error
+      await pause(delay, stop)
     }
   }
 
@@ -125,18 +162,22 @@ export class Hostbox {
   }
 
   /** Resolves with the operation once it ends, or with a machine answered in its place. */
-  async wait(operation, response, timeout) {
-    const deadline = timeout == null ? null : Date.now() + timeout * 1000
+  async wait(operation, response, timeout, deadline = waitDeadline(timeout), stop) {
     if (!("machineId" in operation)) return operation
-    while (operation.state !== "succeeded" && operation.state !== "failed") {
-      const left = deadline == null ? LONG_POLL_SECONDS : (deadline - Date.now()) / 1000
+    const remaining = () => {
+      stop?.throwIfAborted()
+      const left = deadline - performance.now()
       if (left <= 0) {
         const said = `operation ${operation.id} is still ${operation.state} after ${timeout} seconds`
         throw new DOMException(said, "TimeoutError")
       }
-      const query = { wait: `${Math.ceil(Math.min(left, LONG_POLL_SECONDS))}s` }
-      response = await this.send("GET", `/v1/operations/${encodeURIComponent(operation.id)}`, { query })
-      operation = await response.json()
+      return left
+    }
+    while (operation.state !== "succeeded" && operation.state !== "failed") {
+      response = await this.send("GET", `/v1/operations/${encodeURIComponent(operation.id)}`, { remaining, stop })
+      const answer = await response.json()
+      remaining()
+      operation = answer
     }
     if (operation.state === "failed") {
       const ids = { operationId: operation.id, requestId: response.headers.get("x-request-id") }
@@ -237,8 +278,16 @@ export class Machine {
     const key = idempotencyKey || `hostbox-sdk-${crypto.randomUUID()}`
     const began = await this.hostbox.send("POST", `${this.path}/fork`, { key, json: { name, count } })
     const { operations } = await began.json()
-    const ended = await Promise.all(operations.map((op) => this.hostbox.wait(op, began, timeout)))
-    return ended.map((op) => new Machine(this.hostbox, op.machine))
+    const deadline = waitDeadline(timeout)
+    const children = operations.map(() => new AbortController())
+    try {
+      const ended = await Promise.all(operations.map((op, i) =>
+        this.hostbox.wait(op, began, timeout, deadline, children[i].signal)))
+      return ended.map((op) => new Machine(this.hostbox, op.machine))
+    } catch (error) {
+      for (const child of children) child.abort(error)
+      throw error
+    }
   }
 
   /** Yields the output as it comes, uncut, then one exit. Leaving early ends the command. */

@@ -1,3 +1,5 @@
+"""Manage jailed microVMs, guest disks and suspend images."""
+
 import asyncio
 import ctypes
 import errno
@@ -358,16 +360,19 @@ def _proc_text(process: int, name: str) -> str:
 
 def _owned(process: int, spans: list[tuple[int, int, int]], image: Path | None = None,
            fresh: set[int] | None = None) -> None:  # fmt: skip
-    """Writes each page of the spans back onto itself through the process's memory,
-    so each is the process's own and the guest faults on none of the file's. A hole
-    of the image is written as zeros unread: its read would fill the page cache with
-    pages of zeros only to copy them. With `fresh`, the memory is zero but for those
-    pages, which hold what the load wrote: the image's data is written around them
-    from the image, and its holes are left unmapped."""
+    """Give the paused VMM private pages before the guest can modify them.
+
+    For a file-backed mapping, write each page back to itself, substituting zeros
+    for holes to avoid filling the page cache. With a fresh mapping, copy only the
+    image data and preserve the pages the loader already populated.
+    """
     descriptor = os.open("mem", os.O_RDWR | os.O_CLOEXEC, dir_fd=process)
-    source = descriptor if fresh is None or image is None else os.open(image, READ)
-    held, zeros = memoryview(bytearray(OWNED_CHUNK)), memoryview(bytes(OWNED_CHUNK))
+    source = descriptor
     try:
+        if fresh is not None and image is not None:
+            source = os.open(image, READ)
+        held = memoryview(bytearray(OWNED_CHUNK))
+        zeros = memoryview(bytes(OWNED_CHUNK))
         for low, high, offset in spans:
             holes = _holes(image, offset, high - low) if image else []
             at, shift = low, 0 if source == descriptor else offset - low
@@ -537,6 +542,8 @@ class _Exec(HeldOutput):
 
 
 class FirecrackerRuntime:
+    """Manage one Firecracker process per running guest and its host resources."""
+
     kind = "firecracker"
     templates_in_data = True
 
@@ -734,9 +741,14 @@ class FirecrackerRuntime:
         descriptor = os.open(self._disk(machine_id), os.O_RDONLY | os.O_CLOEXEC)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as busy:
-            os.close(descriptor)
-            raise base.DiskBusy(machine_id) from busy
+        except BaseException as error:
+            try:
+                os.close(descriptor)
+            except OSError as close_error:
+                error.add_note(f"Closing the disk also failed: {close_error!r}")
+            if isinstance(error, BlockingIOError):
+                raise base.DiskBusy(machine_id) from error
+            raise
         self.locks[machine_id] = descriptor
 
     def _unlock(self, machine_id: str) -> None:

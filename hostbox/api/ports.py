@@ -1,3 +1,5 @@
+"""Authorize and relay connections to guest ports and desktop displays."""
+
 import asyncio
 import logging
 import secrets

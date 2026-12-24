@@ -6,6 +6,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from shlex import quote
 
 import pytest
 
@@ -25,7 +26,7 @@ def after_the_preflight():
 
 def without_the_preflight(**values):
     head, rest = SCRIPT.read_text().split("# preflight: nothing above", 1)
-    given = "".join(f"{name}={value}\n" for name, value in values.items())
+    given = "".join(f"{name}={quote(str(value))}\n" for name, value in values.items())
     return f"{head}{given}{rest.split('# preflight: end', 1)[1]}"
 
 
@@ -102,11 +103,12 @@ def test_install_sh_checks_the_sums_then_the_tarball(tmp_path, change):
     assert (done.returncode == 0) == (change is None), done.stderr
 
 
-STUB_TAR = """#!/bin/sh
+def stub_tar(hostbox=":", uv=":"):
+    return f"""#!/bin/sh
 while [ "$1" != -C ]; do shift; done
 mkdir -p "$2/venv/bin"
-printf '#!/bin/sh\\n' >"$2/uv"
-printf '#!/bin/sh\\necho "$@" >"%s"\\n' >"$2/venv/bin/hostbox"
+printf '%s\\n' '#!/bin/sh' {quote(uv)} >"$2/uv"
+printf '%s\\n' '#!/bin/sh' {quote(hostbox)} >"$2/venv/bin/hostbox"
 chmod +x "$2/uv" "$2/venv/bin/hostbox"
 """
 
@@ -123,8 +125,8 @@ def test_install_sh_hands_over_the_memory_it_read_before_its_unpack(tmp_path):
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    log = tmp_path / "log"
-    tar = STUB_TAR.replace('"$@"', '"$HOSTBOX_MEMINFO"') % (tmp_path / "handed")
+    log = quote(str(tmp_path / "log"))
+    tar = stub_tar(f'echo "$HOSTBOX_MEMINFO" >{quote(str(tmp_path / "handed"))}')
     cat = f'#!/bin/sh\necho "cat $*" >>{log}\necho read\n'
     stand_ins(tmp_path, f"#!/bin/sh\necho tar >>{log}\n{tar[10:]}", cat)
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
@@ -132,24 +134,26 @@ def test_install_sh_hands_over_the_memory_it_read_before_its_unpack(tmp_path):
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-c", without_the_preflight(**given)], env=env)
     assert done.returncode == 0
-    assert log.read_text().splitlines() == ["cat /proc/meminfo", "tar"]
+    assert (tmp_path / "log").read_text().splitlines() == ["cat /proc/meminfo", "tar"]
     assert (tmp_path / "handed").read_text() == "read\n"
 
 
 def test_install_sh_hands_the_tarball_and_its_checked_hash_over(tmp_path):
+    tmp_path = tmp_path / "owner's release"
+    tmp_path.mkdir()
     tarball = tmp_path / "hostbox-1.0.0-linux-amd64.tar.gz"
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    stand_ins(tmp_path, STUB_TAR % (tmp_path / "handed"))
+    handed = tmp_path / "handed"
+    stand_ins(tmp_path, stub_tar(f"""printf '%s\\n' "$@" >{quote(str(handed))}"""))
     stamp = sha256(sums.read_bytes())
     given = {"SHA256": stamp, "tarball": tarball, "sums": sums, "platform": "Linux"}
     script = without_the_preflight(**given)
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-c", script, "sh", "--force"], env=env)
     assert done.returncode == 0
-    handed = (tmp_path / "handed").read_text().split()
-    assert handed == [
+    assert handed.read_text().splitlines() == [
         "host", "install", "--from", str(tarball), "--sha256", sha256(b"release"),
         "--force",
     ]  # fmt: skip
@@ -167,8 +171,8 @@ def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, endin
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    stub = STUB_TAR.replace('echo "$@" >"%s"', 'echo "$0" >"%s"; exec sleep 30')
-    stand_ins(tmp_path, stub % (tmp_path / "running"))
+    running = tmp_path / "running"
+    stand_ins(tmp_path, stub_tar(f'echo "$0" >{quote(str(running))}; exec sleep 30'))
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
              "platform": "Linux"}  # fmt: skip
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
@@ -179,8 +183,10 @@ def test_a_dropped_session_or_sigterm_removes_install_shs_unpack(tmp_path, endin
         preexec_fn=lambda: signal.signal(ending, signal.SIG_DFL),
     )  # fmt: skip
     try:
-        running = tmp_path / "running"
+        deadline = time.monotonic() + 10
         while not (running.exists() and running.read_text().strip()):
+            assert run.poll() is None, f"installer exited with {run.returncode}"
+            assert time.monotonic() < deadline, "installer never reached handoff"
             time.sleep(0.05)
         work = Path(running.read_text().strip()).parents[2]
         assert (work / "uv").is_file()
@@ -202,8 +208,7 @@ def test_install_sh_unpacks_on_disk_where_tmp_may_be_memory(tmp_path, given_tmpd
     tarball.write_bytes(b"release")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
-    stub = STUB_TAR.replace('echo "$@" >"%s"', 'echo "$0" >"%s"')
-    stand_ins(tmp_path, stub % (tmp_path / "ran"))
+    stand_ins(tmp_path, stub_tar(f'echo "$0" >{quote(str(tmp_path / "ran"))}'))
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
              "platform": "Linux"}  # fmt: skip
     env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}

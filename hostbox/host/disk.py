@@ -1,3 +1,5 @@
+"""Create, mount and remove the host's guest storage pool."""
+
 import os
 from dataclasses import replace
 from pathlib import PurePosixPath

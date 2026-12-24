@@ -85,6 +85,7 @@ main { padding: 14px 16px 16px; }
 .ask { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--strong); }
 tbody tr.sel { background: var(--chip); }
 td.c-act { text-align: right; width: 1%; }
+#machines, #tokens { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--ink2); font-size: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 0 12px; height: 38px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 12.5px; }
@@ -195,7 +196,8 @@ th.n, td.n { text-align: right; }
 .view .do { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 8px; }
 .view .do code { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .dot.pulse { animation: none; } }
-@media (max-width: 1180px) { .cards { grid-template-columns: repeat(3, 1fr); } .lower { grid-template-columns: 1fr; } }
+@media (max-width: 1420px) { table.machines :is(th:nth-child(9), td.c-by) { display: none; } .cmd { max-width: 180px; } }
+@media (max-width: 1180px) { .cmd { max-width: 260px; } .cards { grid-template-columns: repeat(3, 1fr); } .lower { grid-template-columns: 1fr; } }
 @media (max-width: 640px) {
   #machine .lower > .side:first-child div.facts { grid-template-columns: 1fr; }
   .holds { height: auto; min-height: 56px; padding-block: 8px; }

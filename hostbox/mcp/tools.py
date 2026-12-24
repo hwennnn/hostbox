@@ -1,3 +1,5 @@
+"""Define tool arguments and translate calls into hostbox client operations."""
+
 from base64 import b64decode, b64encode
 from codecs import getincrementaldecoder
 from collections.abc import Callable, Collection
@@ -28,6 +30,8 @@ MACHINE_STATES = [
 
 @dataclass(frozen=True)
 class Tool:
+    """Bind the schema shown to an MCP client to its hostbox client call."""
+
     name: str
     description: str
     call: Callable[[Client, dict], dict]
@@ -618,13 +622,15 @@ TOOLS = (
     ),
     Tool(
         "create_machine",
-        "Make a new machine: a Linux computer with a disk that lasts at /data. Every "
-        "argument is optional. Use start_machine to bring back a stopped one. It "
-        "waits for the machine, and may queue for a slot. Returns the machine; read "
-        f"name and state. {RAN_OUT} A running machine holds a slot, and its disk "
-        "counts against the host's budget until delete_machine. egress allowlist "
-        "gives the machine HTTPS to its hosts alone, on Docker. secrets are not "
-        "available yet.",
+        "Create a Linux machine with persistent /data. All arguments are optional. "
+        "Use start_machine for a stopped machine. Waits for a slot and returns the "
+        f"machine with its name and state. {RAN_OUT} A running machine holds a slot. "
+        "Disk counts against the host budget until delete_machine. On Docker and "
+        "Firecracker, egress.mode allowlist limits HTTPS to template hosts plus "
+        "supplied hosts. "
+        "Secrets require this mode. Pass stored secret names in secrets. The guest "
+        "gets placeholders, never the values. Tokens with scope own cannot select "
+        "secrets.",
         create_machine,
         CREATE,
     ),
@@ -1492,6 +1498,7 @@ def pinned(tool: Tool, fixed) -> Tool:
 
 
 def session(every: dict[str, Tool]) -> dict[str, Tool]:
+    """Limit deletion and expiry changes to machines created or forked here."""
     made: set[str] = set()
 
     def create(client: Client, arguments: dict) -> dict:
@@ -1540,6 +1547,7 @@ def session(every: dict[str, Tool]) -> dict[str, Tool]:
 
 
 def offered(machine: str | None = None, admin: bool = False) -> dict[str, Tool]:
+    """Select the tools for an administrator, a session or a single machine."""
     every = {tool.name: tool for tool in TOOLS}
     if machine is None:
         return every if admin else session(every)

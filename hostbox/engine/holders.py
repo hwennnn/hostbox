@@ -1,3 +1,5 @@
+"""Maintain Docker references that protect images and volumes from pruning."""
+
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable

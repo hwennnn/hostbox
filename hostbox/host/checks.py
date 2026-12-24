@@ -1,3 +1,5 @@
+"""Evaluate host prerequisites and explain capacity limits."""
+
 import re
 import stat
 from collections import Counter
@@ -162,15 +164,15 @@ def _kvm(f: HostFacts) -> tuple[Verdict, str]:
     if f.kvm_failed is None and f.apple_vm and f.runtime == "firecracker":
         return (
             Verdict.WARN,
-            f"/dev/kvm answers 12. This host runs Firecracker. {SIXTY_LINE}",
+            f"KVM works. This host runs Firecracker. {SIXTY_LINE}",
         )
     if f.kvm_failed is None and f.apple_vm:
         return Verdict.WARN, (
-            f"/dev/kvm answers 12. On Firecracker: {SIXTY_LINE} So Docker, "
-            "unless --runtime firecracker"
+            f"KVM works. On Firecracker: {SIXTY_LINE} So Docker, unless you accept "
+            "that with --runtime firecracker"
         )
     if f.kvm_failed is None:
-        return Verdict.OK, "/dev/kvm answers 12; the installer boots a test microVM"
+        return Verdict.OK, "KVM works; the installer boots a test microVM"
     if f.kvm_denied:
         return Verdict.WARN, f"could not check: uid {f.uid} cannot open /dev/kvm"
     wall = pick_runtime(f.kvm_failed, False, f.virt)
@@ -530,12 +532,12 @@ def _restarts(f: HostFacts) -> tuple[Verdict, str]:
         return Verdict.OK, "no needrestart"
     if f.needrestart == "l":
         return Verdict.OK, "needrestart leaves hostboxd to the owner"
-    named = {"": "its default mode", "?": "a mode Perl could not read"}.get(
-        f.needrestart, f"mode {f.needrestart}")
+    named = {"": "at its default", "?": "with a config hostbox could not read"}.get(
+        f.needrestart, f"in mode {f.needrestart}")
     return Verdict.NOTE, (
-        f"needrestart, in {named}, can restart hostboxd and the engine unasked "
-        "after an upgrade: $nrconf{restart} = 'l'; in "
-        "/etc/needrestart/conf.d/hostbox.conf leaves the restarts to you"
+        f"needrestart, {named}, can restart hostboxd and the engine by itself when "
+        "the system's packages are upgraded. To be asked first, put this line in "
+        "/etc/needrestart/conf.d/hostbox.conf: $nrconf{restart} = 'l';"
     )
 
 

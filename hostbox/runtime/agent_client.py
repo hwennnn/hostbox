@@ -1,3 +1,5 @@
+"""Exchange framed messages with the guest agent over vsock."""
+
 import asyncio
 import dataclasses
 import json

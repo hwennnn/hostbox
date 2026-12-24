@@ -353,6 +353,7 @@ def test_doctor_in_apples_hypervisor_says_docker_and_why():
     kvm = row(APPLE, "KVM")
     assert kvm.verdict is Verdict.WARN
     assert SIXTY.lower() in kvm.said.lower() and "--runtime firecracker" in kvm.said
+    assert "answers 12" not in kvm.said and "accept that" in kvm.said
     assert SIXTY.lower() in text(found).lower()
 
 
@@ -480,6 +481,7 @@ def test_needrestart_that_can_restart_hostboxd_is_said(mode, verdict):
     found = row(facts, "Service restarts")
     assert found.verdict is verdict and report(facts).ready
     assert ("conf.d/hostbox.conf" in found.said) is (verdict is Verdict.NOTE)
+    assert "Perl" not in found.said
 
 
 def test_a_host_without_needrestart_has_nothing_to_say_of_it():

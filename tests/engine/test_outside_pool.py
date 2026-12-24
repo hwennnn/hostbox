@@ -40,7 +40,8 @@ async def test_a_snapshot_with_no_room_is_failed_with_its_reason_and_next_try(
     assert failed == {"id": "sn_1", "name": "sn_1", "reasonCode": "no_room"}
     said = doctor.outside_said(found)
     assert "1 snapshot" in said and "sn_1: the disk pool has no room" in said
-    assert "hostbox snapshot rm" in said and stamp(rig.clock.now()) not in said
+    assert "Free space in the pool on the host being checked" in said
+    assert "hostbox snapshot rm" not in said and stamp(rig.clock.now()) not in said
     rig.store.close()
 
 

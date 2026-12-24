@@ -1,3 +1,5 @@
+"""Finish tracking commands that outlived their daemon."""
+
 import asyncio
 import logging
 from dataclasses import replace

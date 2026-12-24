@@ -83,7 +83,7 @@ def test_minus_one_is_no_maximum_runtime():
     assert decide(unlimited, later(days=400), QUIET) is None
 
 
-@pytest.mark.parametrize("state", set(S) - {S.DELETING, S.DELETED})
+@pytest.mark.parametrize("state", sorted(set(S) - {S.DELETING, S.DELETED}))
 def test_the_deadline_applies_in_every_state_with_something_left(state):
     due = replace(RUNNING, state=state, delete_at=later(hours=1))
     assert decide(due, later(minutes=59), Signals(active=Kind.START)) != (
@@ -99,14 +99,14 @@ def test_nothing_is_left_to_do_for_a_machine_on_its_way_out(state):
     assert decide(gone, later(days=1), QUIET) is None
 
 
-@pytest.mark.parametrize("state", set(S))
+@pytest.mark.parametrize("state", list(S))
 def test_nothing_deletes_a_machine_without_a_deadline(state):
     old = replace(RUNNING, state=state)
     decided = decide(old, later(days=36500), Signals(draining=True))
     assert decided is None or decided[0] is not Kind.DELETE
 
 
-@pytest.mark.parametrize("state", set(S) - {S.RUNNING})
+@pytest.mark.parametrize("state", sorted(set(S) - {S.RUNNING}))
 def test_only_a_running_machine_is_stopped(state):
     assert decide(replace(RUNNING, state=state), later(days=9), QUIET) is None
 

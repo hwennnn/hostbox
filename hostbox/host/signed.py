@@ -1,3 +1,5 @@
+"""Verify release checksums against trusted signing keys."""
+
 import os
 import shutil
 import subprocess
@@ -45,13 +47,15 @@ def listed(sums: bytes, name: str) -> str:
     raise Refused(f"the signed {SUMS} does not list {name}; nothing changed")
 
 
-def signed_sums(sums: Path, packaged: Path, host: Path) -> bytes:
+def signed_sums(sums: Path, packaged: Path, host: Path, asked: str) -> bytes:
     trusted = keys(packaged.read_text()) + host_keys(host)
     if not trusted:
         raise Refused(
             f"no release key in {packaged} or {host}, so no signature can be"
             f" checked: add the owner's key to {host}, or pass --sha256 with the"
-            " tarball's SHA-256 from a source you trust"
+            " tarball's SHA-256 from a source you trust. For a release you built"
+            f" yourself, that is HEX here, the tarball's line in out/release/{SUMS}"
+            f" where you built it: {asked} --sha256 HEX"
         )
     signature = sums.with_name(f"{SUMS}.sig")
     if not (sums.is_file() and signature.is_file()):
@@ -75,10 +79,16 @@ def signed_sums(sums: Path, packaged: Path, host: Path) -> bytes:
     return body
 
 
+def found(tarball: Path) -> None:
+    if not tarball.exists():
+        raise Refused(f"no such file: {tarball}; --from names a release tarball")
+    if not tarball.is_file():
+        raise Refused(f"{tarball} is not a file; --from names a release tarball")
+
+
 def kept(tarball: Path, private: Path) -> Path:
     """Copies the tarball and its sums where only root writes, before the check."""
-    if not tarball.is_file():
-        raise Refused(f"{tarball} is not a release tarball, which hostbox checks")
+    found(tarball)
     for name in (SUMS, f"{SUMS}.sig"):
         if (tarball.parent / name).is_file():
             shutil.copy(tarball.parent / name, private)
@@ -90,13 +100,14 @@ def verify(
     given: str | None,
     signers: Path | None = None,
     host: Path | None = None,
+    asked: str = "hostbox host upgrade --from TARBALL",
 ) -> str:
-    """Answers the tarball's SHA-256 once a signed SHA256SUMS or `given` vouches."""
-    if not tarball.is_file():
-        raise Refused(f"{tarball} is not a release tarball, which hostbox checks")
+    """Answers the tarball's SHA-256 once a signed SHA256SUMS or `given` vouches.
+    `asked` is the command that asked, for the refusal to give again whole."""
+    found(tarball)
     if given is None:
         packaged, host = signers or SIGNERS, host or Path(HOST_SIGNERS)
-        sums = signed_sums(tarball.with_name(SUMS), packaged, host)
+        sums = signed_sums(tarball.with_name(SUMS), packaged, host, asked)
         expected, said = listed(sums, tarball.name), f"the signed {SUMS}"
     else:
         expected, said = given.lower(), "--sha256"

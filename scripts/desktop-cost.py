@@ -334,7 +334,7 @@ def delete(machine):
 def noted(out, what, *args):
     try:
         what(*args)
-    except Exception as e:  # noqa: BLE001, it is what the run found
+    except Exception as e:  # it is what the run found
         out["errors"].append({"at": time.time(), "said": f"{what.__name__}: {e}"})
 
 

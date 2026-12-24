@@ -1,3 +1,5 @@
+"""Run host commands and install files through a testable system interface."""
+
 import grp
 import os
 import stat
@@ -40,16 +42,18 @@ def environment(argv: Sequence[str]) -> dict[str, str] | None:
     return kept | {"DOCKER_HOST": f"unix://{SOCKET}"}
 
 
-def strict(argv: Sequence[str], heard: Callable[[str], None] | None = None) -> str:
+def strict(
+    argv: Sequence[str], heard: Callable[[str], None] | None = None, *, timeout=None
+) -> str:
     """Its stdout. With `heard`, each line on its stderr goes there as it comes."""
     if heard:
         return streamed(argv, heard)
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            env=environment(argv),
+            env=environment(argv), timeout=timeout,
         )  # fmt: skip
-    except OSError as why:
+    except (OSError, subprocess.TimeoutExpired) as why:
         raise Failed(f"{argv[0]}: {why}") from why
     if done.returncode:
         said = (done.stderr or done.stdout).strip()

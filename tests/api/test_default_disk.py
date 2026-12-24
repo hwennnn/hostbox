@@ -90,16 +90,25 @@ def test_the_default_is_never_more_than_the_budget(served):
 def test_the_cli_says_when_a_default_disk_got_less(capsys):
     from hostbox.cli.commands import create
     from hostbox.cli.parser import build
+    from hostbox.client.client import Client
 
-    class Answering:
+    class Answering(Client):
         def create(self, body):
-            return {"id": "op"}
+            return {"type": "create", "id": "op", "state": "queued", "machineId": "m1"}
 
-        def settle(self, answer):
-            return {"name": "m", "state": "running", "spec": {"persistentDiskGiB": 3}}
+        def request(self, method, path, **kwargs):
+            assert (method, path) == ("GET", "/v1/operations/op")
+            machine = {
+                "id": "m1", "name": "m", "state": "running",
+                "spec": {"persistentDiskGiB": 3},
+            }
+            return {
+                "id": "op", "type": "create", "state": "succeeded",
+                "machineId": "m1", "machine": machine,
+            }
 
     for argv, said in ((["create"], True), (["create", "--disk-gib", "3"], False)):
-        create(Answering(), build().parse_args(argv))
+        create(Answering("http://127.0.0.1", None), build().parse_args(argv))
         out, err = capsys.readouterr()
         assert out == "m running\n"
         assert ("its disk is 3 GiB, under the default 5 GiB" in err) is said, err

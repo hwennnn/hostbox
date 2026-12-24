@@ -1,3 +1,5 @@
+"""Choose a runtime and size its pool from measured host resources."""
+
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -54,8 +56,8 @@ or another machine it needs a bug in KVM or in Firecracker."""
 NESTED_LINE = "This host is a virtual machine. Guests run nested: same wall, slower."
 APPLE_WHY = "Apple's hypervisor stops this virtual machine at its 60th microVM"
 APPLE_FIX = (
-    "use a Linux host with KVM, a VPS or a server, since no setting on the Mac "
-    "changes it"
+    "use a Linux host with KVM, a VPS or a server, or accept that limit with "
+    "--runtime firecracker"
 )
 SIXTY_LINE = (
     "This host stops every machine at its 60th microVM start since the virtual "

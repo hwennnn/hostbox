@@ -1,3 +1,5 @@
+"""Validate machine and snapshot requests and submit lifecycle operations."""
+
 import asyncio
 import json
 import logging
@@ -98,6 +100,7 @@ def stored(row: t.Idempotency) -> Response:
 
 
 async def keyed(request: Request, raw: bytes, answer) -> Response:
+    """Commit the change and its replayable response in one transaction."""
     key = request.headers.get("idempotency-key", "")
     if not (1 <= len(key) <= 128 and key.isascii() and key.isprintable()):
         message = "send an Idempotency-Key of 1 to 128 printable ASCII characters"
@@ -172,6 +175,7 @@ async def act(
     request: Request, raw: bytes, kind: Kind, read, grace=None, fail_fast=False,
     accepted=lambda *_: None,
 ) -> Response:  # fmt: skip
+    """Apply a lifecycle request and return the machine or its pending operation."""
     state = request.app.state
     runtime = state.runtime
 

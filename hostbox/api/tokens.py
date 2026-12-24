@@ -1,3 +1,5 @@
+"""Issue, list and revoke API credentials."""
+
 import hashlib
 import secrets
 from dataclasses import replace

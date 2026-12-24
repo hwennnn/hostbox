@@ -6,8 +6,9 @@ import os
 import shlex
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
-from hostbox.host.mac import MADE
+from hostbox.host.mac import LOOPBACK, MADE, PORT
 
 with open(
     os.path.join(os.path.dirname(os.environ["FAKE_SSH_LOG"]), "lima.log"), "a"
@@ -16,6 +17,9 @@ with open(
 if sys.argv[1:2] == ["list"]:
     status = os.environ.get("FAKE_LIMA_STATUS", "Running")
     vm = {"name": "hostbox", "status": status, "config": {"message": MADE}}
+    forwarded = urlsplit(os.environ["FAKE_SSH_URL"]).port
+    rule = LOOPBACK | {"guestPort": PORT, "hostPort": forwarded}
+    vm["config"]["portForwards"] = [rule]
     sys.exit(print(json.dumps(vm)))
 words = sys.argv[sys.argv.index("hostbox") + 1 :]
 if words == ["cat", "/etc/ssh/ssh_host_ed25519_key.pub"]:

@@ -14,7 +14,11 @@ README = (ROOT / "README.md").read_text()
 def readme_steps():
     block = re.search(r"<!-- first-run -->(.+?)<!-- /first-run -->", README, re.DOTALL)
     assert block, "README.md has no <!-- first-run --> block"
-    return [(name, json.loads(args)) for name, args in CALL.findall(block[1])]
+    # The journey calls its fresh machine demo. The guide uses its returned ID.
+    calls = CALL.findall(block[1])
+    assert all(json.loads(args)["machine"] == "ID" for _, args in calls[1:])
+    assert json.loads(calls[-1][1])["confirm"] == "ID"
+    return [(name, json.loads(args.replace('"ID"', '"demo"'))) for name, args in calls]
 
 
 def test_the_readme_quick_start_is_the_journey():
@@ -42,4 +46,10 @@ def test_the_first_run_tables_are_what_the_acceptance_test_typed():
             assert f"`{line}`" in hosts, line
     assert "<" not in printed
     quick = README.split("## Quick start\n")[1].split("\n## ")[0]
-    assert "hostbox connect local" in quick and "HOSTBOX_HOST" not in quick
+    for page in (quick, (ROOT / "SETUP.md").read_text()):
+        before, pairing, _ = page.partition("hostbox connect local")
+        assert "sg hostbox" not in page
+        assert pairing and (
+            "unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR "
+            "HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT"
+        ) in before

@@ -1,6 +1,7 @@
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -19,7 +20,17 @@ from hostbox.cli.host import STOPPED, URL, applying, asked, wait_for_hostboxd
 from hostbox.cli.terminal import inert
 from hostbox.client import keychain
 from hostbox.client.client import HostboxError
-from hostbox.client.hosts import choosing, client_at, default, load, mark, saved
+from hostbox.client.hosts import (
+    choosing,
+    client_at,
+    default,
+    load,
+    mark,
+    on_this_machine,
+    plain_loopback,
+    same_server,
+    saved,
+)
 from hostbox.dirs import dirs
 from hostbox.host import mac, opt
 from hostbox.host.box import Failed, strict
@@ -132,7 +143,8 @@ def release(source: Path, private: Path, given: str | None) -> tuple[Path, str]:
     if "-linux-arm64." not in source.name:
         raise Refused(f"{source} is not a linux-arm64 tarball, which a Mac's host runs")
     tarball = kept(source, private)
-    return tarball, verify(tarball, given)
+    asked = f"hostbox host install --from {shlex.quote(str(source))}"
+    return tarball, verify(tarball, given, asked=asked)
 
 
 def install(
@@ -145,6 +157,8 @@ def install(
             raise Refused(ROOT)
         if args.expose:
             raise Refused(EXPOSE)
+        if why := elsewhere("host install"):
+            raise Refused(why)
         vm = mac.plan(found.cpus, found.memory, found.machine, found.macos, found.disk)
         with TemporaryDirectory() as private:
             with mac.STEPS("copying and checking the release on this Mac"):
@@ -181,6 +195,36 @@ def vm_host() -> str | None:
         return None
 
 
+def elsewhere(verb: str, lima: str = mac.NAME) -> str | None:
+    """Why a verb that acts on this Mac's virtual machine does not: the environment
+    names another server, which the person may take it to act on."""
+    named, url = (os.environ.get(f"HOSTBOX_{x}", "").strip() for x in ("HOST", "URL"))
+    try:
+        if named:
+            if load(named).get("lima") == lima:
+                return None
+        elif not url or same_server(url, at(lima)):
+            return None
+    except (HostboxError, OSError):
+        pass
+    name, said = ("HOSTBOX_HOST", named) if named else ("HOSTBOX_URL", url)
+    if not named and not plain_loopback(url):
+        said = "set to another address"
+    return (
+        f"hostbox {verb} acts on this Mac's virtual machine {lima}, at {at(lima)}, and "
+        f"{name} is {said}; nothing is changed. To act on {lima}, unset {name}"
+    )
+
+
+def at(lima: str) -> str:
+    """The address saved for the virtual machine, or the one an install gives it."""
+    with suppress(HostboxError, OSError):
+        for name in saved():
+            if (found := load(name)).get("lima") == lima:
+                return found["address"]
+    return URL
+
+
 def up(_: None, args, *, run=keep.bounded, ready=None, healthy=keep.healthy) -> int:
     lima = None if args.runtime else vm_host()
     if not lima or holder(dirs().run / "hostboxd.pid") is not None:
@@ -188,11 +232,19 @@ def up(_: None, args, *, run=keep.bounded, ready=None, healthy=keep.healthy) -> 
             print("hostbox: --at-login is for a Mac's host", file=sys.stderr)
             return 1
         return service.up(None, args)
+    if why := elsewhere("up", lima):
+        tell(f"{why}, or give --runtime to start a hostboxd here")
+        return 2
     try:
         if args.at_login or keep.plist().exists():  # It names this client's Python.
             keep.add(run)
         keep.mend(run, healthy, tell)
-        (ready or partial(wait_for_hostboxd, URL, LOOK))()
+        try:
+            (ready or partial(wait_for_hostboxd, URL, LOOK))()
+        except Failed as why:
+            if not reached(run, lima):
+                raise Failed(keep.unbooted(why)) from why
+            raise
         keep.load(run)
     except STOPPED as why:
         print(inert(f"hostbox: {why}"), file=sys.stderr)
@@ -203,19 +255,59 @@ def up(_: None, args, *, run=keep.bounded, ready=None, healthy=keep.healthy) -> 
     return 0
 
 
+def reached(run, lima: str) -> bool:
+    try:
+        run((*mac.SHELL[:-1], lima, "true"))
+        return True
+    except Failed:
+        return False
+
+
+def selects_daemon(name: str, url: str) -> bool:
+    """A lock proves a local daemon exists, not that the caller selected it."""
+    try:
+        here = (dirs().run / "hostboxd.url").read_text().strip()
+        if not plain_loopback(here):
+            return False
+        if url and (not plain_loopback(url) or not same_server(url, here)):
+            return False
+        if name:
+            selected = load(name)
+            return on_this_machine(selected) and same_server(selected["address"], here)
+        return bool(url)
+    except (HostboxError, OSError, ValueError):
+        return False
+
+
 def down(_: None, args, *, run=strict) -> int:
     """A developer hostboxd on this Mac holds the lock, and goes first."""
+    try:
+        held = holder(dirs().run / "hostboxd.pid") is not None
+    except PermissionError:
+        raise  # The CLI reports permission_denied without suggesting a new target.
+    except (OSError, ValueError):
+        return service.refused()
     lima = vm_host()
+    name, url = (os.environ.get(f"HOSTBOX_{k}", "") for k in ("HOST", "URL"))
+    if held and (name or url):
+        if selects_daemon(name, url):
+            return service.down(None, args)
+        tell("the selected host does not match this Mac's daemon; nothing stopped")
+        return 2
+    if lima and (why := elsewhere("down", lima)):
+        tell(why)
+        return 2
     try:  # First, so no keeper starts the machine behind the owner.
         if lima and keep.plist().exists():
             (keep.remove if args.at_login else keep.unload)(run)
     except STOPPED as why:
         print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
-    if not lima or holder(dirs().run / "hostboxd.pid") is not None:
+    if not lima or held:
         return service.down(None, args)
     try:
-        mac.step("stopping the virtual machine", run, ("limactl", "stop", lima), "")
+        if unclean := mac.shut_down(run, lima):
+            tell(unclean)
     except STOPPED as why:
         print(inert(f"hostbox: {why}"), file=sys.stderr)
         return 1
@@ -231,6 +323,9 @@ def inside(verb: tuple[str, ...], here, look=strict):
     def run(client, args) -> int:
         if not (lima := vm_host()):
             return here(client, args)
+        if why := elsewhere(" ".join(verb), lima):
+            tell(why)
+            return 2
         flags = [f"--{n}" for n in ("json", "isolation") if getattr(args, n, False)]
         argv = [*mac.SHELL[:-1], lima, "sudo", "hostbox", *verb, *flags]
         doctor, asked = verb == ("doctor",), getattr(args, "json", False)
@@ -272,6 +367,8 @@ def uninstall(_: None, args, *, run=strict) -> int:
     try:
         if os.geteuid() == 0:
             raise Refused(ROOT)
+        if why := elsewhere("host uninstall"):
+            raise Refused(why)
         lima = shutil.which("limactl") or not opt.installed()
         there = mac.found(run) if lima else None
         if there is None and not (args.purge and opt.installed()):
@@ -280,7 +377,8 @@ def uninstall(_: None, args, *, run=strict) -> int:
             mac.ours(there, checked=False)
             keep.remove(run)
         if not args.purge:
-            mac.step("stopping the virtual machine", run, ("limactl", "stop", mac.NAME))
+            if unclean := mac.shut_down(run):
+                tell(unclean)
             print(KEPT)
             return 0
         typed = args.confirm

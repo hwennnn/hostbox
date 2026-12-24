@@ -1,3 +1,5 @@
+"""Disable Linux process dumps before starting the egress proxy."""
+
 import ctypes
 import sys
 

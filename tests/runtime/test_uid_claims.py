@@ -204,3 +204,11 @@ def test_a_volume_with_no_labels_is_not_ours_to_empty(tmp_path):
     engine.volumes["hostbox-disk-m-a"] = {"Labels": None}
     asyncio.run(DockerRuntime("ours", engine, pool=pool).remove_disk("m-a"))
     assert pool.folder("m-a").is_dir()
+
+
+def test_unwritable_claims_never_advise_removing_shared_state(claims):
+    with patch("os.symlink", side_effect=PermissionError("denied")):
+        with pytest.raises(base.HostRefused) as refused:
+            uid_claims.claim(201000, "ours")
+    assert "remove " not in str(refused.value)
+    assert "shared" in str(refused.value)

@@ -141,11 +141,11 @@ def test_the_cli_on_a_host_finds_hostboxd_with_no_variables_set(systemd):
     assert root.returncode == 0, root.stderr
     refused = in_container(systemd, STRANGER)
     assert refused.returncode == 3, refused.stderr
-    assert "cannot read /etc/hostbox/token" in refused.stderr
+    assert "cannot verify the local hostboxd" in refused.stderr
     assert "Traceback" not in refused.stderr
     member = in_container(systemd, GROUP_USER)
     assert member.returncode == 3, member.stderr
-    assert "no access to /run/hostbox/hostboxd.pid" in member.stderr
+    assert "cannot verify the local hostboxd" in member.stderr
     assert "sudo" in member.stderr
     crashed = in_container(systemd, CRASH)
     assert crashed.stdout.split()[-1] == "active", crashed.stdout

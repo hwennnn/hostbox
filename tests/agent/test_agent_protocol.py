@@ -201,12 +201,13 @@ async def dies_within(seconds, pid):
 
 @pytest.mark.parametrize("arch", ["amd64", "arm64"])
 def test_agent_is_a_static_linux_binary_entered_at_its_fd_repair(tmp_path, arch):
-    guest_agent(tmp_path / "a", GOARCH=arch)
-    binary = (tmp_path / "a").read_bytes()
+    output = tmp_path / "guest agent"
+    guest_agent(output, GOARCH=arch)
+    binary = output.read_bytes()
     assert b"/ld-linux" not in binary
-    assert b"CGO_ENABLED=0" in go("version", "-m", tmp_path / "a")
+    assert b"CGO_ENABLED=0" in go("version", "-m", output)
     entry = int.from_bytes(binary[24:32], "little")
-    assert f"{entry:x} T main.entry" in go("tool", "nm", tmp_path / "a").decode()
+    assert f"{entry:x} T main.entry" in go("tool", "nm", output).decode()
 
 
 def test_mount_plan():

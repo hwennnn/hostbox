@@ -1,3 +1,5 @@
+"""Check outbound destinations and inject secrets at the proxy."""
+
 import asyncio
 import ipaddress
 import itertools

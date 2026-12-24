@@ -1,13 +1,12 @@
 import re
 
-from repo_docs import ROOT
+from repo_docs import ADVISORY, ROOT
 
 README = (ROOT / "README.md").read_text()
 SECURITY = (ROOT / "SECURITY.md").read_text()
 DOCKER_SENTENCE = (
     "on Docker, run only code you would run on that host as an unprivileged user."
 )
-ADVISORY = "https://github.com/hwennnn/hostbox/security/advisories/new"
 ENDS = re.compile(r"(?<=[.!?])\**\s+|\n\s*\n|\n(?=[-#*\d])")
 
 

@@ -1,3 +1,5 @@
+"""Run benchmarks and record the environment behind each measurement."""
+
 import asyncio
 import os
 import platform

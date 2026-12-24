@@ -1,3 +1,5 @@
+"""Represent HTTP failures in the API's standard error format."""
+
 from dataclasses import dataclass
 
 from fastapi.responses import JSONResponse

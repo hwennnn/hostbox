@@ -1,3 +1,5 @@
+"""Validate and unpack release artifacts and switch the active version."""
+
 import csv
 import hashlib
 import io

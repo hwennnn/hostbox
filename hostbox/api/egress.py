@@ -1,3 +1,5 @@
+"""Report outbound requests and refusals for one machine."""
+
 import asyncio
 import logging
 from datetime import UTC, datetime
@@ -50,7 +52,7 @@ async def refused_since(runtime, machine: t.Machine, began: datetime) -> list[st
         rows = (said or {}).get("connections") or ()
         named = [f"{r['host']}:{r['port']}" for r in reversed(rows)
                  if r["result"] == "refused" and r["at"] >= after]  # fmt: skip
-    except Exception as error:  # noqa: BLE001  a failed read never fails the exec
+    except Exception as error:  # a failed read never fails the exec
         logging.info("egress log after an exec: %r", error)
         return []
     return list(dict.fromkeys(named))

@@ -237,11 +237,32 @@ def test_a_chunked_body_over_the_cap_is_cut_and_leaves_nothing(fake, monkeypatch
 
 def test_a_full_disk_is_no_space_and_leaves_the_old_file(fake):
     on = Files(fake)
-    on.put(f"{HOME}/kept", b"old")
-    fake.run(cmd="fallocate -l 5119M /data/fill")
+    assert on.put(f"{HOME}/kept", b"old").status_code == 201
+    # Charge each file its full size but share one immutable MiB on the host.
+    disk = fake.runtime._host.disks[fake.machine["id"]]
+    assert fake.run(cmd="fallocate -l 1M /data/fill")["exitCode"] == 0
+    block = disk.files["/data/fill"]
+    assert len(block) == 2**20
+    for i in range(disk.size_gib * 1024 - 2):
+        disk.files[f"/data/fill-{i}"] = block
+    before = set(disk.files)
     assert code(on.put(f"{HOME}/kept", b"x" * 2**21)) == (507, "no_space")
     assert on.read(f"{HOME}/kept").content == b"old"
     assert on.names() == [f"{HOME}/kept"]
+    assert set(disk.files) == before
+
+
+def test_a_capped_exec_and_an_interrupted_download_leave_the_file_intact(fake):
+    on = Files(fake)
+    path = f"{HOME}/big"
+    assert fake.run(cmd=f"fallocate -l 2M {path}")["exitCode"] == 0
+    result = fake.run(cmd=f"cat {path}")
+    assert result["exitCode"] == 0 and result["truncated"] is True
+    assert result["stdout"] == "\0" * 2**20
+    with on.http.stream("GET", f"{on.base}/content", params={"path": path}) as read:
+        assert read.status_code == 200
+        assert next(read.iter_bytes(chunk_size=1024)) == bytes(1024)
+    assert on.read(path).content == bytes(2**21)
 
 
 def test_a_host_lost_mid_write_says_so_and_keeps_the_old_file(fake):
@@ -327,11 +348,35 @@ def test_a_stopped_machine_is_409(on, rig):
 
 
 def test_a_file_request_counts_as_activity(fake):
-    with fake.store.transaction() as tx:
-        before = tx.machine(fake.machine["id"]).last_activity_at
-    Files(fake).look()
-    with fake.store.transaction() as tx:
-        assert tx.machine(fake.machine["id"]).last_activity_at > before
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    machine_id = fake.machine["id"]
+    with fake.store.read() as tx:
+        before = tx.machine(machine_id).last_activity_at
+    entered = before + timedelta(microseconds=1)
+    finished = entered + timedelta(microseconds=1)
+
+    async def activity():
+        # Queue the read behind the touch, which the request need not await.
+        async with asyncio.timeout(5):
+            row = await fake.store.write(lambda tx: tx.machine(machine_id))
+            return row.last_activity_at
+
+    seen, run = [], fake.runtime.exec
+
+    async def observe(instance_id, spec):
+        seen.append(await activity())
+        handle = await run(instance_id, spec)
+        clock.now.return_value = finished
+        return handle
+
+    with patch.object(files, "datetime", wraps=files.datetime) as clock:
+        clock.now.return_value = entered
+        with patch.object(fake.runtime, "exec", observe):
+            assert Files(fake).look().status_code == 200
+    assert seen == [entered]
+    assert asyncio.run(activity()) == finished
 
 
 def test_nine_file_requests_at_once_on_one_machine_is_429(fake):

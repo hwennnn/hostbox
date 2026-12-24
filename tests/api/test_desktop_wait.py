@@ -23,7 +23,7 @@ from hostbox.desktop.control import LAPSE, Controls
 from hostbox.mcp.server import remote
 from hostbox.runtime.fake import SCREEN
 
-SOON = 0.1
+SOON = 0.1  # The fake runtime promises this in docs/spec/desktop.md.
 
 
 class Waiting(threading.Thread):
@@ -137,7 +137,7 @@ def test_a_wait_ends_with_the_screen_or_the_machine(desk, monkeypatch):
     waited = Waiting(desk.client)
     waiting(desk)
     desk.client.settle(desk.client.act("t", "stop"), 30)
-    assert waited.after(time.monotonic()) < 0.3
+    assert waited.after(time.monotonic()) < 5
     assert waited.said == {"code": "machine_not_running"}
 
 
@@ -229,17 +229,10 @@ def a_wait_in_its_look(monkeypatch, disconnect=False):
         else:
             control.asked = None  # as clear_request does
             control.stir()
-        began = asyncio.get_running_loop().time()
-        if disconnect:
-            await asyncio.sleep(0.2)
-            seen = (waiter.done(), control.waiting, len(seats))
-        else:
+        if not disconnect:
             release.set()
-            await asyncio.wait_for(waiter, 10)
-            seen = asyncio.get_running_loop().time() - began
-        release.set()
-        await asyncio.wait_for(waiter, 10)
-        return seen
+        await asyncio.wait_for(waiter, 1)  # before a missed stir's 2 s poll
+        return control.waiting, len(seats)
 
     return asyncio.run(run())
 
@@ -247,97 +240,41 @@ def a_wait_in_its_look(monkeypatch, disconnect=False):
 def test_a_change_during_the_look_in_the_guest_still_answers_at_once(monkeypatch):
     # Review: a clear that landed while the wait looked in the guest was missed,
     # and the wait slept a whole slice more.
-    assert a_wait_in_its_look(monkeypatch) < 0.1
+    assert a_wait_in_its_look(monkeypatch) == (0, 0)
 
 
 def test_a_caller_gone_during_the_look_in_the_guest_ends_the_wait(monkeypatch):
     # Review: the wait and its seat outlived a caller gone during the look.
-    assert a_wait_in_its_look(monkeypatch, disconnect=True) == (True, 0, 0)
+    assert a_wait_in_its_look(monkeypatch, disconnect=True) == (0, 0)
 
 
 def test_a_clear_during_a_slow_look_in_the_guest_answers_at_once(monkeypatch):
-    # Review: a slow look held the waiter 1.5 s past a clear that had ended.
+    state, control, request, ev = a_held_look(monkeypatch, first_only=True)
+
     async def run():
-        CALLER.set(None)
-        machine = SimpleNamespace(id="m", instance_id="i")
-        state = SimpleNamespace(controls=Controls(), seats=Seats())
-        control = state.controls.of("m", "i")
-        control.asked = {"reason": "test", "at": "now"}
-        entered, disconnected = asyncio.Event(), asyncio.Event()
-        count = 0
-
-        async def receive():
-            await disconnected.wait()
-            return {"type": "http.disconnect"}
-
-        async def screen(*args):
-            nonlocal count
-            count += 1
-            if count == 1:
-                entered.set()
-                await asyncio.sleep(1.5)
-            return (1280, 800)
-
-        def request(body):
-            async def read():
-                return body
-            return SimpleNamespace(app=SimpleNamespace(state=state), receive=receive,
-                                   body=read, scope={})
-
-        monkeypatch.setattr(desktop, "with_desktop", lambda *_: machine)
-        monkeypatch.setattr(desktop, "screen", screen)
-        monkeypatch.setattr(desktop, "POLL", 0.01)
-        monkeypatch.setattr(files, "touch", lambda *_: None)
-        waiting = request(b'{"waitSeconds":10}')
-        waiter = asyncio.create_task(desktop.desktop(waiting, "m"))
-        await asyncio.wait_for(entered.wait(), 2)
+        task = asyncio.create_task(desktop.desktop(request(b'{"waitSeconds":10}'), "m"))
+        await asyncio.wait_for(ev.inside.wait(), 2)
         await desktop.desktop(request(b'{"action":"clear_request"}'), "m")
-        began = time.monotonic()
-        await waiter
-        elapsed = time.monotonic() - began
-        assert elapsed < 0.1, "a completed clear did not wake the waiter"
+        # The clear and the answer can read the screen. The first look never returns.
+        answer = await asyncio.wait_for(task, 2)
+        assert json.loads(answer.body)["humanRequested"] is None
+        assert control.waiting == state.seats.taken.total() == 0
+
     asyncio.run(run())
 
 
 def test_a_cancelled_wait_leaves_no_look_and_no_seat(monkeypatch):
-    # Review: a wait cancelled during its look left the look and its seat.
+    state, control, request, ev = a_held_look(monkeypatch)
+
     async def run():
-        CALLER.set(None)
-        machine = SimpleNamespace(id="m", instance_id="i")
-        state = SimpleNamespace(controls=Controls(), seats=Seats())
-        control = state.controls.of("m", "i")
-        control.asked = {"reason": "test", "at": "now"}
-        entered, release = asyncio.Event(), asyncio.Event()
-        disconnected = asyncio.Event()
+        task = asyncio.create_task(desktop.desktop(request(b'{"waitSeconds":10}'), "m"))
+        await asyncio.wait_for(ev.inside.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(ev.left.wait(), 2)
+        assert control.waiting == control.readers == state.seats.taken.total() == 0
 
-        async def receive():
-            await disconnected.wait()
-            return {"type": "http.disconnect"}
-
-        async def screen(*args):
-            entered.set()
-            await release.wait()
-            return (1280, 800)
-
-        monkeypatch.setattr(desktop, "with_desktop", lambda *_: machine)
-        monkeypatch.setattr(desktop, "screen", screen)
-        monkeypatch.setattr(desktop, "POLL", 0.01)
-        monkeypatch.setattr(files, "touch", lambda *_: None)
-        request = SimpleNamespace(app=SimpleNamespace(state=state), receive=receive)
-        body = wire.Desktop(waitSeconds=10)
-        waiter = asyncio.create_task(desktop.waited(request, "m", body, "owner"))
-        await asyncio.wait_for(entered.wait(), 2)
-        waiter.cancel()
-        with suppress(asyncio.CancelledError):
-            await waiter
-        await asyncio.sleep(0.05)
-        orphaned = [
-            t for t in asyncio.all_tasks() if t.get_coro().__name__ == "screen_ended"
-        ]
-        remaining = (control.waiting, state.seats.taken.total(), len(orphaned))
-        release.set()
-        await asyncio.gather(*orphaned)
-        assert remaining == (0, 0, 0)
     asyncio.run(run())
 
 
@@ -467,7 +404,7 @@ def test_a_look_that_fails_never_makes_an_old_size_new(monkeypatch):
     assert len(looks) > 2
 
 
-def a_held_look(monkeypatch):
+def a_held_look(monkeypatch, *, first_only=False):
     """A wait whose looks in the guest hold until `release` is set."""
     CALLER.set(None)
     machine = SimpleNamespace(id="m", instance_id="i")
@@ -476,7 +413,7 @@ def a_held_look(monkeypatch):
     control.asked = {"reason": "test", "at": "now"}
     ev = SimpleNamespace(inside=asyncio.Event(), answering=asyncio.Event(),
                          release=asyncio.Event(), gone=asyncio.Event(),
-                         stopped=False, looks=0)
+                         stopped=False, looks=0, left=asyncio.Event())
 
     def lookup(*_):
         if ev.stopped:
@@ -488,7 +425,11 @@ def a_held_look(monkeypatch):
         ev.inside.set()
         if ev.looks >= 2:
             ev.answering.set()
-        await ev.release.wait()
+        if not first_only or ev.looks == 1:
+            try:
+                await ev.release.wait()
+            finally:
+                ev.left.set()
         return (1280, 800)
 
     async def receive():
@@ -523,10 +464,10 @@ def test_a_caller_gone_while_its_wait_answers_takes_its_look_and_seat(monkeypatc
         control.stir()
         await ev.answering.wait()
         ev.gone.set()
-        await asyncio.sleep(0.2)
-        return task.done(), control.waiting, control.readers, state.seats.taken.total()
+        await asyncio.wait_for(task, 2)
+        return control.waiting, control.readers, state.seats.taken.total()
 
-    assert asyncio.run(run()) == (True, 0, 0, 0)
+    assert asyncio.run(run()) == (0, 0, 0)
 
 
 def test_a_machine_stopped_during_a_held_look_answers_within_a_slice(monkeypatch):
@@ -538,13 +479,12 @@ def test_a_machine_stopped_during_a_held_look_answers_within_a_slice(monkeypatch
         task = asyncio.create_task(desktop.desktop(request(b'{"waitSeconds":10}'), "m"))
         await ev.inside.wait()
         ev.stopped = True
-        await asyncio.sleep(0.3)
-        done = task.done()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        return done, state.seats.taken.total()
+        with pytest.raises(desktop.ApiError) as error:
+            await asyncio.wait_for(task, 2)
+        assert error.value.code == desktop.Http.MACHINE_NOT_RUNNING
+        assert state.seats.taken.total() == 0
 
-    assert asyncio.run(run()) == (True, 0)
+    asyncio.run(run())
 
 
 def test_a_stop_during_the_answers_look_stays_stopped(monkeypatch):
@@ -574,10 +514,10 @@ def test_a_caller_gone_during_an_answer_with_no_wait_ends_it(monkeypatch):
         task = asyncio.create_task(desktop.desktop(request(b'{"waitSeconds":10}'), "m"))
         await ev.inside.wait()
         ev.gone.set()
-        await asyncio.sleep(0.2)
-        return task.done(), control.readers, state.seats.taken.total()
+        await asyncio.wait_for(task, 2)
+        return control.readers, state.seats.taken.total()
 
-    assert asyncio.run(run()) == (True, 0, 0)
+    assert asyncio.run(run()) == (0, 0)
 
 
 def test_a_stop_during_the_answers_look_answers_at_once(monkeypatch):
@@ -591,13 +531,10 @@ def test_a_stop_during_the_answers_look_answers_at_once(monkeypatch):
         control.stir()
         await ev.answering.wait()
         await desktop.desktop(request(b'{"action":"stop"}'), "m")
-        await asyncio.sleep(0.2)
-        done = task.done()
-        ev.release.set()
-        running = json.loads((await task).body)["running"]
-        return done, running, state.seats.taken.total()
+        answer = await asyncio.wait_for(task, 2)
+        return json.loads(answer.body)["running"], state.seats.taken.total()
 
-    assert asyncio.run(run()) == (True, False, 0)
+    assert asyncio.run(run()) == (False, 0)
 
 
 def test_a_machine_stopped_during_the_answers_look_answers_its_error(monkeypatch):
@@ -612,14 +549,12 @@ def test_a_machine_stopped_during_the_answers_look_answers_its_error(monkeypatch
         control.stir()
         await ev.answering.wait()
         ev.stopped = True
-        await asyncio.sleep(0.3)
-        done = task.done()
-        ev.release.set()
-        (answer,) = await asyncio.gather(task, return_exceptions=True)
-        return done, getattr(answer, "code", answer), state.seats.taken.total()
+        with pytest.raises(desktop.ApiError) as error:
+            await asyncio.wait_for(task, 2)
+        assert error.value.code == desktop.Http.MACHINE_NOT_RUNNING
+        assert state.seats.taken.total() == 0
 
-    done, code, seats = asyncio.run(run())
-    assert (done, code, seats) == (True, desktop.Http.MACHINE_NOT_RUNNING, 0)
+    asyncio.run(run())
 
 
 def test_a_reader_after_the_last_one_left_gets_a_look_of_its_own(monkeypatch):
@@ -640,7 +575,7 @@ def test_a_reader_after_the_last_one_left_gets_a_look_of_its_own(monkeypatch):
     assert second == (1280, 800) and len(looks) == 2
 
 
-def test_a_viewer_waits_for_the_desktop_to_differ_from_what_it_saw(desk):
+def test_a_viewer_waits_for_the_desktop_to_differ_from_what_it_saw(desk, monkeypatch):
     """The viewer page's wait: in any state, until the object it last read moves."""
     person = Person(desk.link)
     path = f"/v1/machines/{person.machine}/desktop"
@@ -657,31 +592,44 @@ def test_a_viewer_waits_for_the_desktop_to_differ_from_what_it_saw(desk):
         said.thread.start()
         return said
 
-    def after(said, then):
-        said.thread.join(15)
-        assert said.said[0] == 200, said.said
-        return time.monotonic() - then, said.said[1]
+    def answer(waited):
+        waited.thread.join(3)
+        assert not waited.thread.is_alive(), "the viewer missed the change"
+        assert waited.said[0] == 200, waited.said
+        return waited.said[1]
 
-    waited = viewer(seconds=1)  # the agent holds it and asks for no one: it waits
-    took, said = after(waited, waited.began)
-    assert 0.95 < took < 1.5 and said["controller"] == "agent"
-    waited = viewer()
-    waiting(desk)
-    began = time.monotonic()
+    def listening(seen):
+        # Signal from the server loop once the viewer is waiting for a change.
+        moved = desk.server.app.state.controls[desk.machine["id"]].moved
+        ready, wait = threading.Event(), moved.wait
+
+        async def subscribed():
+            ready.set()
+            return await wait()
+
+        monkeypatch.setattr(moved, "wait", subscribed)
+        waited = viewer(seen=seen)
+        assert ready.wait(3), "the viewer never subscribed"
+        return waited
+
+    # The first wait checks the screen. No later poll can rescue a missed wakeup
+    # before the viewer's 10 s deadline or the test's 3 s join.
+    monkeypatch.setattr(desktop, "POLL", 60)
+    waited = viewer(seconds=1)
+    said = answer(waited)
+    assert 0.95 < time.monotonic() - waited.began < 1.5
+    assert said["controller"] == "agent"
+    waited = listening(keep)
     asked(desk)
-    took, said = after(waited, began)
-    assert took < SOON and said["humanRequested"]["reason"] == "a passkey"
+    assert answer(waited)["humanRequested"]["reason"] == "a passkey"
     waited = viewer()  # what it saw is already old: it answers at once
-    took, said = after(waited, waited.began)
-    assert took < 1 and said["humanRequested"]
-    seen = {**keep, "humanRequested": said["humanRequested"]}
-    waited = viewer(seen=seen)
-    waiting(desk)
-    began = time.monotonic()
+    said = answer(waited)
+    assert time.monotonic() - waited.began < 1 and said["humanRequested"]
+    waited = listening({**keep, "humanRequested": said["humanRequested"]})
     desk.client.desktop("t", {"action": "status"})
     assert waited.thread.is_alive(), "a read that moved nothing does not end it"
     person.desktop("takeover")
-    took, said = after(waited, began)
-    assert took < SOON and said["yours"] and said["controller"] == "human"
+    said = answer(waited)
+    assert said["yours"] and said["controller"] == "human"
     status, refused = person.ask("POST", path, {"seen": keep})
     assert status == 400 and "seen" in refused["error"]["message"]

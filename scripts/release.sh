@@ -11,7 +11,15 @@ set -eu
 
 if ! sh "$(dirname "$0")/snapshot-pin.sh" check >/dev/null; then
     if [ -z "${HOSTBOX_OLD_SNAPSHOT:-}" ]; then
-        echo "release: refused; HOSTBOX_OLD_SNAPSHOT=1 rebuilds an old release on its own pin" >&2
+        cat >&2 <<'SAID'
+release: refused. Two ways on:
+  1. Build this commit on the pin it has, without those fixes:
+       HOSTBOX_OLD_SNAPSHOT=1 make release
+  2. Move the pin, and commit it, since a release holds only what a commit holds:
+       scripts/snapshot-pin.sh bump
+       git commit -m "build: move the Debian pin" templates/base/snapshot.sh
+       make release
+SAID
         exit 1
     fi
     echo "release: building on it anyway, since HOSTBOX_OLD_SNAPSHOT is set" >&2
@@ -29,6 +37,9 @@ esac
 
 root=$(pwd -P)
 out=$root/out/release
+# What the build records, for the next one to remove what a killed one left: beside the
+# release, as an installed hostbox's data belongs to root.
+export HOSTBOX_DATA_DIR="${HOSTBOX_DATA_DIR:-$root/out/data}"
 epoch=$(date +%s)
 if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
     commit=$(git rev-parse HEAD)
@@ -106,7 +117,12 @@ entry() {
 # bytes from the same files.
 mkdir -p "$stage/templates/source"
 sources=
-for template in $("$uv" run --frozen python -c 'from hostbox.domain.types import SOURCES; print(*SOURCES)'); do
+templates=$("$uv" run --frozen python -c 'from hostbox.domain.types import SOURCES; print(*SOURCES)')
+[ "$templates" = "dev desktop agent" ] || {
+    echo "release: expected dev desktop agent, got '$templates'" >&2
+    exit 1
+}
+for template in $templates; do
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
         -cf "$stage/templates/source/$template.tar" -C templates "$template"
     sources="$sources${sources:+, }$(entry "$template" "templates/source/$template.tar")"

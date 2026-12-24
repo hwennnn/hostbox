@@ -1,3 +1,5 @@
+"""Define the runtime contract and failures the engine can recover from."""
+
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager

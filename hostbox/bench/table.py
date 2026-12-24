@@ -1,3 +1,5 @@
+"""Turn recorded benchmark runs into Markdown comparison tables."""
+
 import json
 from collections import Counter
 from collections.abc import Iterator
@@ -33,6 +35,14 @@ def groups(file: Path) -> Iterator[list[dict]]:
     yield from found.values()
 
 
+def machine(host: dict) -> str:
+    """What the host is, and not its name, which the published docs do not say."""
+    arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(host["arch"], host["arch"])
+    kind = "VM" if host["virtual"] else "machine"
+    gib = round(host["memory_bytes"] / 2**30)
+    return f"{arch} {kind}, {host['cpus']} CPUs, {gib} GiB"
+
+
 def samples_a_side(run: dict) -> int:
     return max(Counter(sample["side"] for sample in run["samples"]).values())
 
@@ -55,7 +65,7 @@ def row(root: Path, file: Path, runs: list[dict]) -> str:
     ]
     rate = middle(rates) + (f", raw {middle(raw_rates)}" if raw_rates else "")
     cells = (
-        file.parent.name, scenario, runtime, first["commit"], len(runs),
+        machine(first["host"]), scenario, runtime, first["commit"], len(runs),
         samples_a_side(first), sum(run["error_count"] for run in runs),
         spread([run["percentiles"]["p50"] for run in good]),
         middle([run["percentiles"]["p95"] for run in good]),

@@ -1,3 +1,5 @@
+"""Format proxy refusals for command output."""
+
 from hostbox.egress.proxy import literal
 
 

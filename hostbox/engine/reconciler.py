@@ -1,3 +1,5 @@
+"""Compare runtime inventory with stored intent and recover interrupted work."""
+
 import asyncio
 import errno
 import logging
@@ -117,7 +119,9 @@ class _Tick(NamedTuple):
         rows = self.before.machines.values()
         ran = {m.instance_id for m in rows if m.state in HAD_A_GUEST and m.instance_id}
         up = {i.instance_id for i in self.listed.instances if i.phase != "exited"}
-        return before & ran | (set() if ran & up else ran)
+        if ran & up:
+            return before & ran  # Only losses already attributed to a host restart.
+        return ran
 
     def violations(self) -> Counter[str]:
         listed, busy = self.listed, self.busy()
@@ -135,6 +139,8 @@ class _Tick(NamedTuple):
 
 
 class Reconciler:
+    """Repair drift only when database reads agree across a runtime listing."""
+
     def __init__(
         self, store: Store, runtime: base.Runtime, converger: Converger, *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -225,6 +231,7 @@ class Reconciler:
         return _Tick(before, listed, after)
 
     async def tick(self, measure: bool = False) -> dict[str, object]:
+        """Renew guest leases, repair drift and report what remains unclaimed."""
         async with self._ticking:
             began = monotonic()
             await self._renew_leases()
@@ -529,12 +536,13 @@ class Reconciler:
 
     async def _drop_stray_slots(self, seen: _Tick) -> None:
         listed = {i.instance_id for i in seen.listed.instances}
+        busy = seen.busy()
         for id, slot in seen.before.slots.items():
             row = seen.before.machines.get(id)
             same = seen.after.slots.get(id) == slot
             same = same and seen.after.machines.get(id) == row
             stray = row is None or row.state in HOLDS_NO_SLOT
-            if not (same and stray) or id in seen.busy():
+            if not (same and stray) or id in busy:
                 continue
             with suppress(base.RuntimeUnavailable):
                 if slot.instance_id in listed:

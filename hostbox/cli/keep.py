@@ -80,8 +80,21 @@ def mend(run, healthy=healthy, say=None) -> str:
         except Failed:
             run((*STOP[:2], "--force", mac.NAME))
     said = f"limactl start {mac.NAME} says why"
-    mac.step("starting the virtual machine", run, (*mac.START, mac.NAME), said)
+    try:
+        mac.step("starting the virtual machine", run, (*mac.START, mac.NAME), said)
+    except Failed as why:
+        if mac.status(run, mac.NAME) == "Running":
+            raise Failed(unbooted(why)) from why
+        raise
     return "started the virtual machine"
+
+
+def unbooted(why: Exception) -> str:
+    return (
+        f"the virtual machine {mac.NAME} started and never finished booting: "
+        f"{mac.console()} says where it stopped. hostbox down, then hostbox up, "
+        f"boots it again. ({why})"
+    )
 
 
 def loaded(run) -> bool:

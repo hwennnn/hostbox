@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 from argparse import Namespace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import monotonic, sleep
 from unittest.mock import ANY
@@ -88,6 +89,7 @@ def full(tmp_path):
     runtime.ensure_instance = held
     agent = Local(server.url, offered())
     agent.hold, agent.url, agent.runtime = hold, server.url, runtime
+    agent.converger = server.app.state.converger
     yield agent
     hold.set()
     server.stop()
@@ -162,6 +164,23 @@ def test_jobs_wait_spends_its_timeout_on_the_wake_and_the_job(full, monkeypatch)
     assert given == {"wake": [2], "job": [2, 0.5]}
 
 
+def test_jobs_wait_reports_lost_memory_once_before_the_lost_job(full, capsys):
+    job = suspended_with_a_job(full)
+    client = Client(full.url, "hbo_t")
+    # A failed resume must be later than readyAt, which has whole-second precision.
+    full.converger._now = lambda: datetime.now(UTC) + timedelta(seconds=2)
+    full.runtime._host.images.clear()
+    with pytest.raises(HostboxError, match="resume_failed"):
+        client.settle(client.act("t", "resume"))
+    args = Namespace(machine="t", job=job, timeout=10, json=True)
+    assert cli_jobs.wait(client, args) == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"id": job, "status": "lost"}
+    warning, lost = output.err.splitlines()
+    assert "t could not resume its saved memory" in warning
+    assert f"job {job} is lost" in lost
+
+
 def test_jobs_wait_exits_timed_out_on_a_wake_that_outlasts_the_timeout(
     full, monkeypatch, capsys
 ):
@@ -170,7 +189,9 @@ def test_jobs_wait_exits_timed_out_on_a_wake_that_outlasts_the_timeout(
     given = asked(monkeypatch, took=2)
     assert cli_jobs.wait(Client(full.url, "hbo_t"), args) == cli_jobs.TIMED_OUT
     assert given == {"wake": [2], "job": [2]}
-    said = json.loads(capsys.readouterr().out)
+    output = capsys.readouterr()
+    assert output.err == ""
+    said = json.loads(output.out)
     assert said["type"] == "resume" and said["state"] in ("queued", "running"), said
     full.hold.set()
 

@@ -1,3 +1,5 @@
+"""Manage named secrets without returning stored values to callers."""
+
 import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal

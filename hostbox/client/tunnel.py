@@ -1,3 +1,5 @@
+"""Reach a remote hostboxd through an SSH tunnel."""
+
 import json
 import os
 import re

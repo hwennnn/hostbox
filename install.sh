@@ -36,23 +36,107 @@ mac_preflight() {
     [ "$(id -u)" -ne 0 ] || stop "on a Mac this runs without sudo: what it makes lives under your home"
     client=$(dirname "$tarball")/hostbox-$VERSION-client-darwin-$(uname -m | sed 's/x86_64/amd64/').tar.gz
     [ -f "$client" ] || stop "no $(basename "$client") beside $tarball"
-    opt=$HOME/.hostbox/opt/$VERSION
-    then=$opt/venv/bin/hostbox
+    root=$HOME/.hostbox/opt
     link=$HOME/.local/bin/hostbox
+    previous=
     if [ -e "$link" ] || [ -L "$link" ]; then
-        case "$(readlink "$link" 2>/dev/null)" in
-            "$HOME/.hostbox/opt/"*) ;;
-            *) stop "$link is not hostbox's own: move it away, then run this again" ;;
-        esac
+        previous=$(readlink "$link" 2>/dev/null || :)
+        old=${previous%/venv/bin/hostbox}
+        if [ "$previous" != "$old/venv/bin/hostbox" ] ||
+           [ "${old%/*}" != "$root" ] || [ -L "$old" ] ||
+           ! printf '%s\n' "${old##*/}" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9._-]*$' ||
+           [ ! -x "$old/python/bin/python3" ] || [ ! -f "$previous" ]; then
+            stop "$link is not hostbox's own: move it away, then run this again"
+        fi
     fi
     want=
     for word in "$@"; do
         [ "${last:-}" = --sha256 ] && want=$word
         last=$word
     done
-    case " $* " in *" --client "*) then=: ;; esac
+    client_only=no
+    case " $* " in *" --client "*) client_only=yes ;; esac
     path="; add $HOME/.local/bin to PATH"
     case ":$PATH:" in *":$HOME/.local/bin:"*) path= ;; esac
+}
+
+# Keep the previous client callable while the replacement builds at its final path.
+prepare_client() {
+    mkdir -p "$root" "$HOME/.local/bin"
+    swap=
+    saved=
+    plist=$HOME/Library/LaunchAgents/hostbox.plist
+    domain=gui/$(id -u)
+    opt=$(mktemp -d "$root/$VERSION.XXXXXXXX")
+    trap 'discard_client; rm -rf "$work"' EXIT
+    swap=$(mktemp -d "$HOME/.local/bin/.hostbox.XXXXXXXX")
+    then=$opt/venv/bin/hostbox
+    ln -s "$then" "$swap/new"
+    if [ -n "$previous" ]; then ln -s "$previous" "$swap/old"; fi
+    if [ "$client_only" = yes ]; then then=:; fi
+}
+
+login_state() {
+    if launchctl print "$domain/hostbox" >/dev/null 2>&1; then
+        echo loaded
+    elif [ "$?" = 113 ]; then
+        echo unloaded
+    else
+        echo unknown
+    fi
+}
+
+# Host setup can rewrite and reload the login item before the command switches.
+save_login() {
+    if [ "$client_only" = yes ]; then return; fi
+    [ ! -L "$plist" ] || stop "refusing a linked login item"
+    if [ -e "$plist" ]; then
+        [ -f "$plist" ] || stop "expected a login item file"
+        state=$(login_state)
+        [ "$state" != unknown ] || stop "cannot check the hostbox login item"
+        cp -p "$plist" "$swap/login"
+        saved=$state
+    fi
+}
+
+restore_login() {
+    [ -n "$saved" ] || return 0
+    current=$(login_state)
+    if cmp -s "$swap/login" "$plist" && [ "$current" = "$saved" ]; then return 0; fi
+    if [ "$current" = loaded ]; then
+        launchctl bootout "$domain/hostbox" || return 1
+    fi
+    cp -p "$swap/login" "$plist" || return 1
+    [ "$current" != unknown ] || return 1
+    if [ "$saved" = loaded ]; then launchctl bootstrap "$domain" "$plist"; fi
+}
+
+discard_client() {
+    if [ "$(readlink "$link" 2>/dev/null)" = "$opt/venv/bin/hostbox" ]; then
+        if [ -n "$previous" ]; then mv -f "$swap/old" "$link" || :
+        else rm -f "$link"; fi
+    fi
+    if ! restore_login; then
+        echo "hostbox: could not restore login item, keeping $swap/login and $opt" >&2
+        return 0
+    fi
+    if [ "$(readlink "$link" 2>/dev/null)" != "$opt/venv/bin/hostbox" ]; then
+        rm -rf "$opt"
+    fi
+    if [ -n "${swap:-}" ]; then rm -rf "$swap"; fi
+}
+
+activate_client() {
+    [ -x "$opt/venv/bin/hostbox" ] || stop "missing client command"
+    mv -f "$swap/new" "$link"
+    trap 'rm -rf "$work"' EXIT
+    rm -rf "$swap" || echo "hostbox: could not clean up $swap" >&2
+    # A stopped job still names its interpreter on disk. A loaded one may
+    # outlive its plist. Only prune when both are known to be absent.
+    if [ -n "$previous" ] && [ ! -e "$plist" ] && [ ! -L "$plist" ] &&
+       [ "$(login_state)" = unloaded ]; then
+        rm -rf "$old" || echo "hostbox: could not remove $old" >&2
+    fi
 }
 
 main() {
@@ -101,16 +185,15 @@ tar --no-same-owner --no-same-permissions -xzf "$tarball" -C "$work" --strip-com
 Darwin() {
 echo "${want:-$digest}  $tarball" | check
 echo "$(listed "$client")  $client" | check
-rm -rf "$opt"
-mkdir -p "$opt" "$HOME/.local/bin"
+prepare_client
 tar --no-same-owner --no-same-permissions -xzf "$client" -C "$opt" --strip-components=1
 "$opt/python/bin/python3" -m venv --without-pip "$opt/venv"
 "$opt/python/bin/python3" -m pip --python "$opt/venv/bin/python" install --quiet \
     --no-index --find-links "$opt/wheels" hostbox
-ln -sfn "$opt/venv/bin/hostbox" "$link"
-find "$HOME/.hostbox/opt" -mindepth 1 -maxdepth 1 -name '[0-9]*.*' ! -name "$VERSION" -exec rm -rf {} +
-echo "hostbox: the client is $HOME/.local/bin/hostbox$path" >&2
+save_login
 "$then" host install --from "$tarball" --sha256 "$digest" "$@"
+activate_client
+echo "hostbox: the client is $HOME/.local/bin/hostbox$path" >&2
 }
 
 main "$@"

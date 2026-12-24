@@ -1,3 +1,5 @@
+"""Run guest commands and return captured output or a stream of events."""
+
 import asyncio
 import json
 import logging
@@ -231,7 +233,11 @@ async def before_the_token_ends(state, opened, handle: ExecHandle, request=None)
 
 
 async def collect(handle: ExecHandle, kept: dict[str, bytearray], cut: set) -> None:
-    async for stream, data in handle.output():
+    # Pipe-backed commands must drain to completion. A runtime with stored
+    # output can instead supply one extra byte per stream to detect truncation.
+    prefix = getattr(handle, "output_prefix", None)
+    output = prefix(OUTPUT_CAP + 1) if prefix is not None else handle.output()
+    async for stream, data in output:
         room = OUTPUT_CAP - len(kept[stream])
         kept[stream] += data[:room]
         if len(data) > room:
@@ -328,4 +334,5 @@ async def exec_machine(request: Request, id: str) -> Response:
         raise ApiError(Http.HOST_UNAVAILABLE, MAY_HAVE_RUN) from error
     text = {name: data.decode(errors="replace") for name, data in kept.items()}
     told = await egress_told(run, machine, status)
-    return JSONResponse(run.ending(status) | text | {"truncated": bool(cut)} | told)
+    truncated = status.truncated or bool(cut)
+    return JSONResponse(run.ending(status) | text | {"truncated": truncated} | told)

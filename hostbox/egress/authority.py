@@ -1,3 +1,5 @@
+"""Issue certificates for proxied TLS connections using OpenSSL."""
+
 import secrets
 import ssl
 import subprocess

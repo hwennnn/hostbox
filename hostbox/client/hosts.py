@@ -1,3 +1,5 @@
+"""Save host profiles and select the connection for a command."""
+
 import fcntl
 import json
 import os
@@ -15,8 +17,12 @@ from hostbox.client.client import (
     Client,
     HostboxError,
     HostKeyRefused,
+    daemon_identity,
     made_here,
     stored_token,
+)
+from hostbox.client.client import (
+    plain_loopback as plain_loopback,
 )
 from hostbox.client.tunnel import (
     HERE,
@@ -26,6 +32,7 @@ from hostbox.client.tunnel import (
     lima_status,
     parse_ssh,
 )
+from hostbox.dirs import dirs
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -52,8 +59,12 @@ def load(name: str) -> dict:
 
 
 def torn(path: Path, name: str) -> HostboxError:
-    said = f"{path} is torn, so {name} cannot be reached; hostbox connect saves it "
-    said += f"again with --name {name}, or delete the file"
+    if name == "local":
+        said = f"{path} is torn. Repair it or restore it from a trusted backup "
+        said += "before running hostbox connect local"
+    else:
+        said = f"{path} is torn, so {name} cannot be reached; hostbox connect saves it "
+        said += f"again with --name {name}, or delete the file"
     return HostboxError(made_here("not_found", said, False), 404)
 
 
@@ -152,10 +163,23 @@ def chosen(given: str | None) -> str | None:
 def the_usual_port(url: str) -> bool:
     """tailscale serve and a bare HOSTBOX_TOKEN both reach the loopback port
     8817, and only that one."""
-    split, usual = urlsplit(url), urlsplit(DEFAULT_URL)
-    return (split.scheme, split.port) == (usual.scheme, usual.port) and (
-        split.hostname in LOOPBACK_NAMES
-    )
+    return same_server(url, DEFAULT_URL)
+
+
+def same_server(one: str, other: str) -> bool:
+    def place(url: str) -> tuple:
+        split = urlsplit(url)
+        here = split.hostname in LOOPBACK_NAMES
+        return (
+            split.scheme, None if here else split.hostname, here, split.port,
+            split.path or "/", split.query, split.fragment,
+            split.username, split.password,
+        )
+
+    try:
+        return place(one) == place(other)
+    except ValueError:  # Its port is not one.
+        return False
 
 
 @contextmanager
@@ -246,19 +270,23 @@ def reach(name: str | None, typed: str = "", agent: bool = False) -> Iterator[Cl
     saved, given = load(name), os.environ.get("HOSTBOX_TOKEN", "").strip()
     token = given if given.startswith("hba_") else saved["token"]
     mine = not given and not agent and on_this_machine(saved)
-    owner = owner_here() if mine else None
+    identity = daemon_identity(dirs(), saved["address"]) if mine else None
+    local = identity[0] if identity else None
+    owner = owner_here() if local else None
+    if owner and daemon_identity(dirs(), local) != identity:
+        owner = None
     held = not given and not agent and "lima" in saved and "owner" in saved
-    address = through(saved) if held else saved["address"]
-    place = saved["owner"] if address != saved["address"] else None
+    address = through(saved) if held else local or saved["address"]
+    place = saved["owner"] if held and address != saved["address"] else None
     with client_at(address, owner or token, place) as client:
         client.lima, client.address = saved.get("lima"), saved["address"]
         client.sent = "owner" if owner else "env" if token == given else "saved"
         try:
             yield client
         except HostboxError as error:
-            if given or agent or error.code != "permission_denied" or not typed:
+            if given or agent or error.code != "permission_denied":
                 raise
-            if mine and not owner:
+            if mine and not owner and typed and the_usual_port(address):
                 said = f"{error.message}; only the owner token may: run {typed}"
             elif loopback(saved) and not {"scope", "machine"} & saved.keys():
                 # Its file does not say what it was saved for, so it keeps its token.

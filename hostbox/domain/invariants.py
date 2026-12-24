@@ -1,3 +1,5 @@
+"""Check consistency within the store and against the running host."""
+
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 

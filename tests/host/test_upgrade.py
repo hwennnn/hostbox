@@ -1083,3 +1083,320 @@ def test_with_no_install_id_unhold_removes_nothing(box, machine, installed):
     machine.containers.add("hostbox-hold-base-aaaaaaaaaaaa")
     unhold(box)
     assert not [call for call in machine.calls if call[:2] == ("docker", "rm")]
+
+
+@pytest.fixture
+def published(box, installed, newer, synced):
+    from hostbox.dirs import Dirs
+
+    host.upgrade(box, newer, FACTS)
+    where = Dirs(box.at(own.CONFIG_DIR), box.at(own.DATA), box.at(own.RUN))
+    where.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (where.run / "hostboxd.pid").write_text(str(os.getpid()))
+    where.publish("http://127.0.0.1:8931")
+    return where.run / "hostboxd.identity"
+
+
+def test_rollback_leaves_runtime_acceptable_to_previous_checker(
+    box, published, newer, machine, monkeypatch
+):
+    # The preceding release has exactly these runtime proofs, without identity.
+    previous = tuple(row for row in own.RUN_FILES if row[0] != "hostboxd.identity")
+    with monkeypatch.context() as old:
+        old.setattr(own, "RUN_FILES", previous)
+        with pytest.raises(Refused, match="hostboxd.identity"):
+            own.check_host(box)
+    assert host.rollback(box) == "0.1.0"
+    monkeypatch.setattr(own, "RUN_FILES", previous)
+    own.check_host(box)
+    assert not published.exists()
+    assert published.with_suffix(".pid").exists()
+    assert published.with_suffix(".url").exists()
+    host.upgrade(box, newer, FACTS)
+    assert version(box) == "0.2.0" and machine.running
+
+
+@pytest.mark.parametrize(
+    "case", ["foreign", "symlink", "live", "other port", "hardlink", "stale"]
+)
+def test_rollback_preserves_uncertain_identity(box, published, case, tmp_path):
+    held = None
+    if case == "foreign":
+        published.write_text("unrelated")
+    elif case == "symlink":
+        published.symlink_to(published.rename(tmp_path / "other"))
+    elif case == "live":
+        held = hold(published.with_suffix(".pid"))
+    elif case == "stale":
+        os.utime(published, (1, 1))
+    elif case == "other port":
+        published.with_suffix(".url").write_text("http://127.0.0.1:9999")
+    else:
+        os.link(published, tmp_path / "keep")
+    before = published.read_bytes()
+    try:
+        with pytest.raises((Failed, Refused)):
+            host.rollback(box)
+        assert version(box) == "0.2.0"
+        assert published.read_bytes() == before
+        assert published.is_symlink() == (case == "symlink")
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def test_rollback_cannot_retire_a_restarted_daemon(box, published, monkeypatch):
+    stop = host.stop_hostboxd
+    locked = []
+
+    def restarted(box):
+        stop(box)
+        locked.append(hold(published.with_suffix(".pid")))
+
+    monkeypatch.setattr(host, "stop_hostboxd", restarted)
+    try:
+        with pytest.raises(Refused, match="cannot verify"):
+            host.rollback(box)
+        assert published.exists() and version(box) == "0.2.0"
+    finally:
+        for fd in locked:
+            os.close(fd)
+
+
+@pytest.fixture
+def failed_restart(box, published):
+    from hostbox.client.client import daemon_identity
+    from hostbox.dirs import Dirs
+
+    where = Dirs(box.at(own.CONFIG_DIR), box.at(own.DATA), published.parent)
+    pid, url = published.with_suffix(".pid"), published.with_suffix(".url")
+    # systemd preserves both records. The next start claims the PID, then fails to bind.
+    published.write_text(where.binding(os.getpid() + 1, url.read_text()))
+    for path in (published, url):
+        os.utime(path, (1, 1))
+    fd = hold(pid)
+    assert fd is not None
+    try:
+        assert daemon_identity(where) is None
+    finally:
+        os.close(fd)
+
+    return published
+
+
+def test_rollback_after_failed_restart(box, failed_restart, machine, monkeypatch):
+    published = failed_restart
+    pid, url = published.with_suffix(".pid"), published.with_suffix(".url")
+    link = host.point_link
+
+    def guarded(box, version):
+        assert not machine.running and not published.exists()
+        assert hold(pid) is None
+        link(box, version)
+
+    start = host.start
+
+    def restarting(box, changed):
+        fd = hold(pid)
+        assert fd is not None
+        os.close(fd)
+        start(box, changed)
+
+    monkeypatch.setattr(host, "start", restarting)
+    monkeypatch.setattr(host, "point_link", guarded)
+    assert host.rollback(box) == "0.1.0"
+    assert not published.exists() and machine.running
+    assert pid.read_text() == str(os.getpid())
+    assert url.read_text() == "http://127.0.0.1:8931"
+
+
+@pytest.mark.parametrize("case", [
+    "owner", "writable", "wrong config", "bad pid", "other port",
+    "partial", "missing url", "link", "hardlink", "restart",
+])
+def test_failed_restart_still_requires_proof(
+    box, failed_restart, case, tmp_path, monkeypatch
+):
+    path = failed_restart
+    url = path.with_suffix(".url")
+    pid = path.with_suffix(".pid")
+    if case == "owner":
+        lstat = Path.lstat
+
+        def foreign_owner(entry):
+            info = lstat(entry)
+            if entry != path:
+                return info
+            values = list(info)
+            values[4] = info.st_uid + 1
+            return os.stat_result(values)
+
+        monkeypatch.setattr(Path, "lstat", foreign_owner)
+    elif case == "writable":
+        url.chmod(0o666)
+    elif case in ("wrong config", "bad pid", "other port"):
+        fields = path.read_text().split()
+        fields[{"wrong config": 1, "bad pid": 2, "other port": 3}[case]] = (
+            "http://127.0.0.1:9999" if case == "other port" else "0"
+        )
+        path.write_text(" ".join(fields))
+        os.utime(path, (1, 1))
+    elif case == "partial":
+        # New identity written but URL publication never ran.
+        old = f" {os.getpid() + 1} "
+        path.write_text(path.read_text().replace(old, f" {os.getpid()} "))
+    elif case == "missing url":
+        url.unlink()
+    elif case == "link":
+        url.symlink_to(url.rename(tmp_path / "old"))
+    elif case == "hardlink":
+        os.link(pid, tmp_path / "alias")
+    elif case == "restart":
+        stop = host.stop_hostboxd
+
+        def restarted(box):
+            stop(box)
+            held.append(hold(pid))
+
+        monkeypatch.setattr(host, "stop_hostboxd", restarted)
+    held = []
+    before = path.read_bytes()
+    try:
+        with pytest.raises(Refused):
+            host.rollback(box)
+        assert version(box) == "0.2.0" and path.read_bytes() == before
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def test_new_identity_with_url_tied_to_pid_is_incomplete(box, published):
+    for suffix in (".pid", ".url"):
+        os.utime(published.with_suffix(suffix), (10, 10))
+    os.utime(published, (11, 11))
+    with pytest.raises(Refused):
+        host.rollback(box)
+    assert published.exists() and version(box) == "0.2.0"
+
+
+def test_retry_after_retirement_refuses_competing_start(box, published, monkeypatch):
+    pid = published.with_suffix(".pid")
+
+    def fail(*args):
+        raise Failed("interrupted")
+
+    with monkeypatch.context() as first:
+        first.setattr(host, "point_link", fail)
+        with pytest.raises(Failed, match="interrupted"):
+            host.rollback(box)
+    assert not published.exists()
+    probe = hold(pid)
+    assert probe is not None
+    os.close(probe)
+
+    stop = host.stop_hostboxd
+    held = []
+
+    def competing(box):
+        stop(box)
+        held.append(hold(pid))
+        assert held[-1] is not None
+
+    with monkeypatch.context() as second:
+        second.setattr(host, "stop_hostboxd", competing)
+        second.setattr(host, "restore", lambda *args: pytest.fail("raced restore"))
+        try:
+            with pytest.raises(Refused):
+                host.rollback(box)
+        finally:
+            for fd in held:
+                os.close(fd)
+    assert version(box) == "0.2.0"
+    guarded_rollback(box, pid, monkeypatch)
+
+
+@pytest.mark.parametrize("missing", ["identity", "pid", "run"])
+def test_legacy_rollback_excludes_first_start(box, published, monkeypatch, missing):
+    pid = published.with_suffix(".pid")
+    published.unlink()
+    if missing != "identity":
+        pid.unlink()
+    if missing == "run":
+        published.with_suffix(".url").unlink()
+        published.parent.rmdir()
+    guarded_rollback(box, pid, monkeypatch)
+
+
+def guarded_rollback(box, pid, monkeypatch):
+    calls = []
+
+    def guard(module, name):
+        original = getattr(module, name)
+
+        def checked(*args):
+            if name != "read" or calls:
+                assert pid.exists() and hold(pid) is None
+            calls.append(name)
+            return original(*args)
+
+        monkeypatch.setattr(module, name, checked)
+
+    guard(host.undo, "read")
+    guard(host, "restore")
+    guard(host, "point_link")
+    start = host.start
+
+    def released(*args):
+        fd = hold(pid)
+        assert fd is not None
+        os.close(fd)
+        calls.append("start")
+        start(*args)
+
+    monkeypatch.setattr(host, "start", released)
+    assert host.rollback(box) == "0.1.0"
+    assert calls == ["read", "read", "restore", "point_link", "start"]
+
+
+@pytest.mark.parametrize("case", ["missing pid", "equal wrong pid", "url replaced"])
+def test_rollback_refuses_incomplete_proof(box, published, case, monkeypatch):
+    pid = published.with_suffix(".pid")
+    url = published.with_suffix(".url")
+    if case == "missing pid":
+        pid.unlink()
+    elif case == "equal wrong pid":
+        pid.write_text(str(os.getpid() + 1))
+        for path in (published, pid, url):
+            os.utime(path, (10, 10))
+    else:
+        read = Path.read_text
+
+        def swapped(path, *args, **kwargs):
+            text = read(path, *args, **kwargs)
+            if path == url:
+                replacement = url.with_suffix(".new")
+                replacement.write_text(text)
+                replacement.replace(url)
+            return text
+
+        monkeypatch.setattr(Path, "read_text", swapped)
+    with pytest.raises(Refused):
+        host.rollback(box)
+    assert published.exists() and version(box) == "0.2.0"
+    if case == "missing pid":
+        assert not pid.exists()
+
+
+@pytest.mark.parametrize("case", ["writable pid", "writable run", "alias"])
+def test_legacy_guard_refuses_unsafe_lock(box, published, case, tmp_path):
+    pid = published.with_suffix(".pid")
+    published.unlink()
+    if case == "writable pid":
+        pid.chmod(0o666)
+    elif case == "writable run":
+        pid.parent.chmod(0o777)
+    else:
+        os.link(pid, tmp_path / "alias")
+    with pytest.raises(Refused):
+        host.rollback(box)
+    assert version(box) == "0.2.0"

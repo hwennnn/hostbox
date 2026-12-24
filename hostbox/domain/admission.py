@@ -1,3 +1,5 @@
+"""Allocate pool capacity in priority order, oldest request first."""
+
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime

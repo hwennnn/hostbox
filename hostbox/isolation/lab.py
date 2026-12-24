@@ -1,3 +1,5 @@
+"""Coordinate isolation checks and collect evidence from neighbouring guests."""
+
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,7 @@ NEIGHBOUR_WORK = (
 SPENT = "cat /sys/fs/cgroup/cpu.stat; head -n 1 /proc/stat"
 CPU_ROSE, STEAL_MOVED = 1.3, 0.1
 DISK_GIB = 1
+MACHINE_MIB = 256
 ROOMLESS = "no room for its machines: "
 
 
@@ -58,6 +61,40 @@ def crowd_room(client: Client, crowd: int) -> str | None:
         f"{who}, need {need * DISK_GIB} GiB, and the disk budget of {budget} GiB has "
         f"{free:.1f} GiB free: disks and snapshots hold {held} GiB, and template "
         f"roots {roots:.1f} GiB"
+    )
+
+
+def busy(client: Client, attacks, crowd: int) -> str | None:
+    """Why other machines leave no room now for the row that makes the most at once, or
+    None. Its creates would wait in the queue behind them, and say nothing. A pool too
+    small with nothing on it is each row's to say."""
+    mem = vcpus = need = 0
+    for attack in attacks:
+        lone = 2 + (crowd if attack.needs_crowd else 0)  # a neighbour, a third, a crowd
+        need = max(need, lone + 1)
+        mem = max(mem, lone * MACHINE_MIB + attack.mem_mib)
+        vcpus = max(vcpus, lone + attack.vcpus)
+    slots = client.request("GET", "/v1/pool")["slots"]
+    if not (held := slots["held"]):
+        return None
+    most = slots["maxInstances"]
+    if (over := held + need - most) > 0 and need <= most:
+        first = "your machine" if held == 1 else f"{min(over, held)} of them"
+        which = f"stop {first} first"
+    elif (
+        slots["memReservedMiB"] + mem > slots["memBudgetMiB"] >= mem
+        or slots["vcpusReserved"] + vcpus > slots["vcpuBudget"] >= vcpus
+    ):
+        which = "stop them first" if held > 1 else "stop your machine first"
+    else:
+        return None
+    machines = "1 machine holds" if held == 1 else f"{held} machines hold"
+    return (
+        f"no room for the check: it runs up to {need} machines at once, of {mem} MiB "
+        f"and {vcpus} vCPUs in all, and {machines} {held} of {most} slots, "
+        f"{slots['memReservedMiB']} of {slots['memBudgetMiB']} MiB, and "
+        f"{slots['vcpusReserved']} of {slots['vcpuBudget']} vCPUs: {which} on "
+        "the host being checked. Stopping a machine keeps its disk"
     )
 
 
@@ -174,7 +211,7 @@ class Lab:
     def proxy(self) -> str:
         return f"hostbox-egress-{self.client.host()['installId']}"
 
-    def machine(self, role: str, mem_mib: int = 256, vcpus: int = 1) -> str:
+    def machine(self, role: str, mem_mib: int = MACHINE_MIB, vcpus: int = 1) -> str:
         if role not in self.made:
             name = f"attack-{self.run_id}-{role}"
             self.made[role] = name

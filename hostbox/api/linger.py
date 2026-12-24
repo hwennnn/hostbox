@@ -1,3 +1,5 @@
+"""Drain unread request bytes so early HTTP responses reach the client."""
+
 import h11
 from uvicorn.protocols.http.h11_impl import H11Protocol
 

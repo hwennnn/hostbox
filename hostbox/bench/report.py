@@ -1,3 +1,5 @@
+"""Summarize timing samples and check performance ceilings."""
+
 from dataclasses import dataclass, field
 from math import ceil
 from statistics import median

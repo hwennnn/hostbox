@@ -32,7 +32,8 @@ def day(stamp: str | None, otherwise: str) -> str:
 def headline(x: dict) -> str:
     parts = [f"Token {x['name']}", f"scope {x['scope']}"]
     if x["scope"] == "own":
-        parts.append(f"{x['maxMachines']} machines")
+        most = x["maxMachines"]
+        parts.append(f"{most} machine{'s' * (most > 1)} at most")
     if x["machineId"]:
         parts.append(f"machine {x['machineId']}")
     parts.append(f"expires {x['expiresAt'][:10]}" if x["expiresAt"] else "no expiry")

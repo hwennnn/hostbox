@@ -5,6 +5,7 @@ against its manifest, with no checkout."""
 import asyncio
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tarfile
@@ -28,8 +29,10 @@ from hostbox.cli import template
 from hostbox.cli.host import URL
 from hostbox.cli.main import main
 from hostbox.client.client import Client
+from hostbox.dirs import INSTALL, Dirs
 from hostbox.host.box import Box
 from hostbox.host.own import CONFIG, DATA, DATABASE, TEMPLATES, TOKEN
+from hostbox.lock import hold
 from hostbox.runtime.firecracker import FirecrackerRuntime
 
 AGENT = b"\x7fELF the release's hostbox-agent"
@@ -85,7 +88,16 @@ def host(release, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(Client, "_plainly", Client._through_httpx)
     monkeypatch.setitem(HOSTBOXD, "sent", [])
     del docker.tags["hostbox-template-base:aaaaaaaaaaaa"]
-    return folder, docker, box, loaded, exports
+    # Only the transport is fake. Reclaim still verifies the installed daemon.
+    where = Dirs(*(box.at(str(path)) for path in INSTALL))
+    where.run.mkdir(parents=True, mode=0o700)
+    fd = hold(where.run / "hostboxd.pid")
+    assert fd is not None
+    try:
+        where.publish(URL)
+        yield folder, docker, box, loaded, exports
+    finally:
+        os.close(fd)
 
 
 HOSTBOXD = {"answer": None, "sent": []}
@@ -275,7 +287,7 @@ def test_with_hostboxd_down_a_build_removes_no_root_and_says_what_will(host, cap
     assert main(["template", "build", "dev"]) == 0
     err = capsys.readouterr().err
     assert "Removed no older root of dev, since cannot reach hostboxd" in err
-    assert "sudo hostbox admin gc --templates --yes" in err
+    assert "hostbox admin gc --templates" in err and "--templates --yes" not in err
     assert len(listed(box)) == 2
     assert {url for url, *_ in HOSTBOXD["sent"]} == {f"{URL}/v1/admin/gc"}
 

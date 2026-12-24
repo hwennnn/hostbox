@@ -1,3 +1,5 @@
+"""Schedule idle and expiry actions and trim old records."""
+
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
@@ -25,6 +27,8 @@ class Plan(NamedTuple):
 
 
 class Reaper:
+    """Plan from a consistent read, then submit only plans still current."""
+
     def __init__(
         self, store: Store, runtime: base.Runtime, converger: Converger, *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -45,7 +49,9 @@ class Reaper:
             rows, ends = tx.live_machines(), tx.lease_ends()
             busy = {o.machine_id: o.type for o in tx.active_operations()}
         plans = []
-        for row in filter(lambda row: not self._unsure(row), rows):
+        for row in rows:
+            if self._unsure(row):
+                continue  # Reconciliation may still correct the recorded run.
             signals = Signals(
                 active=busy.get(row.id), lease_ends=ends.get(row.id), draining=draining
             )
@@ -64,7 +70,7 @@ class Reaper:
         return outcome if isinstance(outcome, tuple) else None
 
     def acted(self, plan: Plan, written: bool) -> None:
-        """What follows a plan's commit, run once it commits."""
+        """Wake the driver only after a successful compare-and-swap."""
         metrics = self._converger.metrics
         if not written:
             metrics.reaper_stale_writes.inc()
@@ -77,13 +83,15 @@ class Reaper:
         for plan in plans:
             if not (asked := self.asked(plan)):
                 continue
-            submit = partial(Transaction.submit, read=plan.machine, row=asked[0])
-            submit = partial(submit, operation=asked[1])
+            machine, operation = asked
+            submit = partial(
+                Transaction.submit, read=plan.machine, row=machine, operation=operation
+            )
             if not await self._store.write(submit, partial(self.acted, plan)):
                 stale += 1
                 continue
             actions.append({
-                "machineId": plan.machine.id, "operationId": asked[1].id,
+                "machineId": plan.machine.id, "operationId": operation.id,
                 "type": plan.kind, "trigger": plan.trigger,
             })  # fmt: skip
         return {"actions": actions, "staleWrites": stale}
@@ -101,9 +109,9 @@ class Reaper:
         await self._store.write(purge)
 
     async def trim(self) -> int:
-        """Retention of `events`, `operations`, `tokens`, and `audit`, a batch a
-        commit, so no commit holds the loop long. The trail's commit also writes the
-        entries held."""
+        """Trim history in small commits so requests can use the writer between
+        batches. The audit pass also persists buffered entries.
+        """
         gone = 0
         for _ in range(TRIM_BATCHES):
             trim = partial(Transaction.trim_events, now=self._now())

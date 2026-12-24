@@ -12,7 +12,19 @@ import pytest
 import weaken
 from cli_rig import Rig
 from tally import *  # noqa: F403 - the suite's last line
-from tidy import docker, forget_netns, forget_template, forget_volumes, netns_found
+from tidy import (
+    docker,
+    forget_claims,
+    forget_install,
+    forget_netns,
+    forget_template,
+    forget_volumes,
+    make_claims,
+    netns_found,
+    pause_service,
+    recover,
+    stop_rig,
+)
 
 from hostbox.cli.template import image
 from hostbox.client.client import Client
@@ -54,6 +66,7 @@ class IsolationRig(Rig):
         super().__init__(home, DOCKER_SOCKET=find_docker_socket(), **given)
         self.weakening, self.runtime = weakening, runtime
         self.data = home / ".hostbox"
+        self.firewall = weaken.can_load_firewall()
 
     def launch(self, *argv):
         return [sys.executable, str(WEAKEN), self.weakening, *argv]
@@ -62,25 +75,22 @@ class IsolationRig(Rig):
         token = (self.home / ".hostbox/token").read_text()
         return Lab(Client(self.url, token), template, **options)
 
-    def clean(self):
-        self.stop()
+    def clean(self, original=None):
+        recover([self.clear], self.restore, original=original)
+
+    def restore(self):
+        if self.firewall:
+            weaken.load_firewall()
+
+    def clear(self):
+        stop_rig(self)
         store = Store(self.home / ".hostbox/hostbox.sqlite3")
         if self.runtime == "firecracker":
             left = FirecrackerRuntime(store.meta.install_id, self.home / ".hostbox")
             for vm in left._vms():
                 left._reclaim(vm)
             return
-        labelled = f"label=hostbox.install={store.meta.install_id}"
-        containers = docker("ps", "-aq", "--filter", labelled).split()
-        volumes = docker("volume", "ls", "-q", "--filter", labelled).split()
-        if containers:
-            docker("rm", "-f", *containers)
-        if volumes:
-            docker("volume", "rm", *volumes)
-        if networks := docker("network", "ls", "-q", "--filter", labelled).split():
-            docker("network", "rm", *networks)
-        if weaken.can_load_firewall():
-            weaken.load_firewall()
+        forget_install(store.meta.install_id, docker)
 
 
 class Installed:
@@ -95,18 +105,26 @@ class Installed:
         pass
 
 
-def started(home, weakening, runtime, template, **given):
+def started(home, weakening, runtime, template, *, track=None, **given):
     data = home / ".hostbox"
     data.mkdir()
     given = dict.fromkeys(NAMES, str(data)) | given
     pool = f'disk_pool = "{POOL}"\ncgroup_parent = "hostbox.slice"' if POOL else ""
     if runtime == "docker":
         (data / "config.toml").write_text(CONFIG.format(pool=pool))
-        return IsolationRig(home, weakening, runtime, **given).up("--runtime", runtime)
-    (data / "config.toml").write_text(CONFIG.format(pool=""))
-    shutil.copytree(template[1], data / "templates", copy_function=os.link)
-    given = {"HOSTBOX_TEST_PYTHON": net.PYTHON} | given
-    return IsolationRig(home, weakening, runtime, **given).up("--runtime", runtime)
+    else:
+        (data / "config.toml").write_text(CONFIG.format(pool=""))
+        shutil.copytree(template[1], data / "templates", copy_function=os.link)
+        given = {"HOSTBOX_TEST_PYTHON": net.PYTHON} | given
+    rig = IsolationRig(home, weakening, runtime, **given)
+    if track is not None:
+        track.append(rig)
+        return rig.up("--runtime", runtime)
+    try:
+        return rig.up("--runtime", runtime)
+    except BaseException as error:
+        rig.clean(original=error)
+        raise
 
 
 def with_guest_root(rootfs):
@@ -160,7 +178,12 @@ def host_listener():
 
 @pytest.fixture(scope="module")
 def runtime(request):
-    return request.param
+    """On Docker each hostboxd claims its guests' uids where every other on the host
+    can see it, in a folder the suite makes when no hostbox has."""
+    made = request.param == "docker" and not INSTALLED and make_claims()
+    yield request.param
+    if made:
+        forget_claims()
 
 
 @pytest.fixture(scope="session")
@@ -263,38 +286,55 @@ def controls(tmp_path_factory, runtime, template):
         if weakening in done:
             return done[weakening]
         rig = started(tmp_path_factory.mktemp(weakening), weakening, runtime, template)
+        original = None
         try:
             lab = rig.lab(template[0], **options(rig, runtime) | ALONE.get(runtime, {}))
             done[weakening] = judge(lab)
         except Exception as why:  # noqa: BLE001 - both tests report it
+            original = why
             done[weakening] = ("did not run", f"the control did not run: {why!r}")
         finally:
-            rig.clean()
+            rig.clean(original=original)
         return done[weakening]
 
     return control
+
+
+def manage(action):
+    show = ["show", "--property=ActiveState", "--value"]
+    args = show if action == "state" else [action]
+    result = subprocess.run(
+        ["systemctl", *args, "hostboxd"], check=True, capture_output=True,
+        text=True, timeout=90,
+    )
+    return result.stdout.strip()
 
 
 @pytest.fixture
 def weakened(tmp_path, runtime, template):
     if os.environ.get("HOSTBOX_ISOLATION_CONTROLS") != "1":
         pytest.skip(NO_CONTROLS)
-    rigs, stopped = [], []
+    rigs, restart = [], None
+    firewall = weaken.can_load_firewall()
 
     def lab_without(weakening):
-        if INSTALLED and weakening in weaken.FIREWALL_RULES:
-            # The installed hostboxd would load the whole table again within 2 s.
-            subprocess.run(["systemctl", "stop", "hostboxd"], check=True)
-            stopped.append(weakening)
-        rigs.append(started(tmp_path, weakening, runtime, template))
-        given = options(rigs[-1], runtime)
-        return rigs[-1].lab(template[0], **given | ALONE.get(runtime, {}))
+        nonlocal restart
+        if INSTALLED and weakening in weaken.FIREWALL_RULES and not restart:
+            if not firewall:
+                raise RuntimeError("cannot restore the firewall on this host")
+            restart = pause_service(manage)
+        rig = started(tmp_path, weakening, runtime, template, track=rigs)
+        given = options(rig, runtime)
+        return rig.lab(template[0], **given | ALONE.get(runtime, {}))
 
-    yield lab_without
-    for rig in rigs:
-        rig.clean()
-    if stopped:
-        subprocess.run(["systemctl", "start", "hostboxd"], check=True)
+    def restore():
+        if firewall and (rigs or restart):
+            weaken.load_firewall()
+
+    try:
+        yield lab_without
+    finally:
+        recover([rig.clear for rig in rigs], restore, restart)
 
 
 def options(rig, runtime):

@@ -49,6 +49,10 @@ class Lima:
                 return "limactl version 2.2.1\n"
             case ("limactl", "list", *_):
                 return json.dumps(self.listed) + "\n"
+            case (*_, "systemctl", "poweroff"):
+                self.listed = self.listed | {"status": "Stopped"}
+            case ("limactl", "start", *_):
+                self.listed = self.listed | {"status": "Running"}
             case (*_, "host", "status", "--json"):
                 said = {
                     "isolation": "Isolation: shared kernel.",
@@ -207,13 +211,14 @@ def test_up_and_down_on_a_mac_start_and_stop_its_virtual_machine(
     saved_in_lima(tmp_path)
     lima = Lima(tmp_path)
     args = build().parse_args([verb])
-    lima.listed = RUNNING | {"status": "Stopped"}
+    lima.listed = RUNNING | {"status": "Stopped" if verb == "up" else "Running"}
     given = {"ready": lambda: lima.calls.append(("ready",)), "healthy": lambda: False}
     given = given if verb == "up" else {}
     assert getattr(mac, verb)(None, args, run=lima, **given) == 0
     start = [("limactl", "start", "--tty=false", "hostbox"), ("ready",)]
     acted = [c for c in lima.calls if {"start", "stop", "ready"} & {*c[:2]}]
-    assert acted == (start if verb == "up" else [("limactl", "stop", "hostbox")])
+    assert acted == (start if verb == "up" else [])
+    assert lima.listed["status"] == ("Running" if verb == "up" else "Stopped")
     assert "hostbox" in capsys.readouterr().out
 
 
@@ -239,7 +244,7 @@ def test_uninstall_on_a_mac_keeps_the_vm_and_purge_deletes_it(
     lima = Lima(tmp_path)
     uninstall = partial(mac.uninstall, run=lima)
     assert uninstall(None, build().parse_args(["host", "uninstall"])) == 0
-    assert lima.calls[-1] == ("limactl", "stop", "hostbox")
+    assert lima.listed["status"] == "Stopped"
     assert "hostbox up starts it" in capsys.readouterr().out
     refused = build().parse_args(["host", "uninstall", "--purge", "--confirm", "x"])
     assert uninstall(None, refused) == 1

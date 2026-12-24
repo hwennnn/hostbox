@@ -1,4 +1,5 @@
 import json
+import re
 from html.parser import HTMLParser
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ from test_lifecycle_contract import code, serving
 from test_pool_page import DENIED, OTHER, OWN, browser, running
 
 from hostbox.store.store import Store
+from hostbox.web import page as pages
 from hostbox.web.page import SCRIPT
 
 
@@ -135,6 +137,29 @@ def test_drain_asks_once_and_the_banner_resumes(owner):
     assert json.loads(resume["data-body"]) == {"resume": True}
     assert code(press(owner, resume, OTHER)) == DENIED
     assert press(owner, resume).json()["draining"] is False
+
+
+def test_reap_and_drain_say_what_they_do(owner):
+    page = owner.get("/").text
+    told = {"Reap now": "Stop what is idle", "Drain": "Before an upgrade"}
+    for label, said in told.items():
+        assert re.search(rf'title="{said}[^"]*">{label}</button>', page), label
+
+
+def test_the_tab_counts_the_tokens_that_still_work_as_the_figure_does(owner):
+    made = [owner.post("/v1/admin/tokens", json={"name": n}).json() for n in ("a", "b")]
+    owner.request("DELETE", f"/v1/admin/tokens/{made[0]['id']}", json={})
+    page = owner.get("/").text
+    assert re.search(r"Tokens <span[^>]*>1</span>", page)
+    assert re.search(r'id="f-tokens">1<', page)
+
+
+@pytest.mark.parametrize(
+    ("uid", "said"), [(0, "sudo hostbox pair"), (501, "hostbox pair")]
+)
+def test_the_sign_in_page_gives_the_command_that_works_there(monkeypatch, uid, said):
+    monkeypatch.setattr(pages.os, "geteuid", lambda: uid)
+    assert f"Run <code>{said}</code> on the host" in pages.signin("devbox")
 
 
 def test_the_script_sends_what_a_button_declares_and_never_confirms_by_dialog():

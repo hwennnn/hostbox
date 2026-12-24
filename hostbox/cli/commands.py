@@ -63,8 +63,39 @@ def create_body(args) -> dict:
     )  # fmt: skip
 
 
+QUIET_SECONDS = 2
+QUEUED = (
+    "hostbox: no room yet{}, so this waits in the queue. Free capacity on the "
+    "same host to let it proceed. Ctrl-C leaves this queued"
+)
+
+
+def settled(client: Client, answer: dict) -> dict:
+    """What an accepted operation ends as. One still in the queue after 2 seconds says
+    so once, on stderr, since it can wait for as long as other machines run."""
+    if "machineId" not in answer:
+        return answer
+    operation = client.wait(answer, QUIET_SECONDS)
+    if operation["state"] == "queued":
+        try:
+            room = f" ({pool_line(client.pool())})"
+        except HostboxError:  # a token of one machine may not read the pool
+            room = ""
+        print(QUEUED.format(room), file=sys.stderr)
+    return client.settle(operation)
+
+
+def pool_line(state: dict) -> str:
+    slots = state["slots"]
+    return (
+        f"{slots['held']} of {slots['maxInstances']} slots, "
+        f"{slots['memReservedMiB']} of {slots['memBudgetMiB']} MiB, and "
+        f"{slots['vcpusReserved']} of {slots['vcpuBudget']} vCPUs are held"
+    )
+
+
 def report(client: Client, args, answer: dict) -> dict:
-    final = answer if getattr(args, "no_wait", False) else client.settle(answer)
+    final = answer if getattr(args, "no_wait", False) else settled(client, answer)
     if "machineId" in final:
         show(args, final, inert(f"{final['type']} {final['id']} {final['state']}"))
     else:
@@ -218,15 +249,39 @@ def confirmed(args, what: str) -> bool:
         return True
     if not sys.stdin.isatty():
         args.parser.error("rm needs --yes when stdin is not a terminal")
-    said = input(f"Delete {inert(what)} for good? [y/N] ")
+    print(f"Delete {inert(what)} for good? [y/N] ", end="", file=sys.stderr, flush=True)
+    said = input()
     return said.strip().lower() in ("y", "yes")
 
 
 def rm(client: Client, args) -> int:
-    if not confirmed(args, f"{args.machine} and its disk"):
+    """Each machine named is read before the first goes, so a name mistyped in the
+    middle leaves them all."""
+    names = list(dict.fromkeys(args.machine))
+    ids = dict.fromkeys(client.machine(name)["id"] for name in names)
+    disks = "its disk" if len(ids) == 1 else "their disks"
+    if not confirmed(args, f"{', '.join(names)} and {disks}"):
         print("Nothing was deleted.", file=sys.stderr)
         return 1
-    report(client, args, client.delete(args.machine, confirm=args.machine))
+    aggregate = args.json and len(args.machine) > 1
+    results = []
+    for identity in ids:
+        try:
+            answer = client.delete(identity, confirm=identity)
+            if aggregate:
+                results.append(settled(client, answer))
+            else:
+                report(client, args, answer)
+        except HostboxError as error:
+            if not aggregate:
+                raise
+            from hostbox.cli.main import exit_code
+
+            results.append({"id": identity, "error": error.error})
+            show(args, results, "")
+            return exit_code(error)
+    if aggregate:
+        show(args, results, "")
     return 0
 
 
@@ -249,7 +304,10 @@ def snapshot_ls(client: Client, args) -> None:
          s["id"])
         for s in snapshots
     ]  # fmt: skip
-    text = table(rows) if snapshots else "No snapshots. Run hostbox snapshot save."
+    text = table(rows) if snapshots else (
+        "No snapshots. Make one of a stopped machine: "
+        "hostbox snapshot save MACHINE --name NAME"
+    )
     show(args, {"snapshots": snapshots}, text)
 
 

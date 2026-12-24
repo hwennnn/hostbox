@@ -1,3 +1,5 @@
+"""Manage machines as containers with independent persistent volumes."""
+
 import asyncio
 import base64
 import contextlib
@@ -397,6 +399,21 @@ def copy_body(
     }, declared, COVERED)  # fmt: skip
 
 
+@contextlib.contextmanager
+def _owned_stream(writer, kind):
+    """Close before releasing the sender lock or retrying a watcher."""
+    try:
+        yield
+    except BaseException as primary:
+        try:
+            writer.close()
+        except Exception:
+            primary.add_note(f"Docker {kind} stream close also failed")
+        raise
+    else:
+        writer.close()
+
+
 async def helper_said(reader: asyncio.StreamReader) -> bytes:
     """The last 64 KiB a helper wrote: the size it ends with, or why it failed."""
     kept = b""
@@ -603,12 +620,19 @@ def _unlabelled(container: dict[str, Any]) -> bool:
 
 
 def _whole(labels: dict[str, str], name: str, unset: int) -> int | None:
-    said = labels.get(name, str(unset))
-    ok = said.isascii() and said.isdecimal() and int(said) >= unset
-    return int(said) if ok else None
+    text = labels.get(name, str(unset))
+    if not text.isascii() or not text.isdecimal():
+        return None
+    try:
+        value = int(text)
+    except ValueError:  # Decimal strings can exceed Python's integer digit limit.
+        return None
+    return value if value >= unset else None
 
 
 class DockerRuntime:
+    """Manage guest containers and persistent volumes through the Docker API."""
+
     kind = "docker"
     templates_in_data = False
 
@@ -994,7 +1018,7 @@ class DockerRuntime:
         while True:
             try:
                 reader, writer = await self.engine.request("GET", path, stream=True)
-                try:
+                with _owned_stream(writer, "event"):
                     while line := await reader.readline():
                         if (event := json.loads(line)).get("Type") not in kinds:
                             continue
@@ -1004,8 +1028,6 @@ class DockerRuntime:
                         if event.get("Type") == "container":
                             for woken in self._woken:
                                 woken.set()
-                finally:
-                    writer.close()
             except (base.RuntimeUnavailable, OSError, ValueError) as why:
                 logging.warning("cannot watch the engine for prunes: %s", why)
             await asyncio.sleep(again)
@@ -1197,20 +1219,36 @@ class DockerRuntime:
         body = copy_body(
             image, source, target, self.install_id, parent, uids, script, declared
         )
+
+        async def remove_helper():
+            self._copying.discard(name)
+            await request("DELETE", f"{path}?v=1&force=1")
+
         self._copying.add(name)
         try:
             await request("POST", f"/containers/create?name={name}", body)
             attach = f"{path}/attach?stream=1&stdout=1&stderr=1"
             reader, writer = await request("POST", attach, attach=True)
-            await request("POST", f"{path}/start")
-            said = await helper_said(reader)
+            try:
+                await request("POST", f"{path}/start")
+                said = await helper_said(reader)
+            except BaseException:
+                # A broken attach must not mask the start error or cancellation.
+                with suppress(Exception):
+                    writer.close()
+                raise
             writer.close()
             _, ended = await request("POST", f"{path}/wait")
-        finally:
-            self._copying.discard(name)
-            await request("DELETE", f"{path}?v=1&force=1")
-        if ended is None or ended["StatusCode"]:
-            raise base.RuntimeUnavailable(f"{name} failed: {said[-200:]!r}")
+            if ended is None or ended["StatusCode"]:
+                raise base.RuntimeUnavailable(f"{name} failed: {said[-200:]!r}")
+        except BaseException as primary:
+            # An engine outage during cleanup must not turn cancellation into a retry.
+            try:
+                await remove_helper()
+            except Exception:
+                primary.add_note("Docker copy helper removal also failed")
+            raise
+        await remove_helper()
         return said
 
     async def ensure_disk(self, machine_id, size_gib, source) -> None:
@@ -1435,8 +1473,13 @@ class DockerRuntime:
                     raise base.RuntimeUnavailable(f"{files} {GONE}")
                 await self._same(files, moving)
             except BaseException as why:
-                await self._remove_volumes(id, [moving])
-                await pool.remove(id, "snapshots")
+                try:
+                    await self._remove_volumes(id, [moving])
+                    await pool.remove(id, "snapshots")
+                except Exception:
+                    if not isinstance(why, asyncio.CancelledError):
+                        raise
+                    why.add_note("Snapshot migration cleanup also failed")
                 if type(why) is base.RuntimeUnavailable:
                     raise base.MoveFailed(str(why), code="copy_failed") from why
                 raise
@@ -1892,15 +1935,14 @@ class DockerRuntime:
     async def _said(self, container, argv, user, given: bytes = b"") -> bytes:
         """What argv prints on stdout. One that fails raises."""
         ran, reader, writer = await self._start(container, argv, user, stdin=True)
-        writer.write(given)
-        writer.write_eof()
-        try:
-            async with asyncio.timeout(30):
-                said = [(kind, data) async for kind, data in frames(reader)]
-        except TimeoutError as error:
-            raise base.RuntimeUnavailable(f"{argv[0]} did not end") from error
-        finally:
-            writer.close()
+        with _owned_stream(writer, "attached"):
+            writer.write(given)
+            writer.write_eof()
+            try:
+                async with asyncio.timeout(30):
+                    said = [(kind, data) async for kind, data in frames(reader)]
+            except TimeoutError as error:
+                raise base.RuntimeUnavailable(f"{argv[0]} did not end") from error
         for _ in range(20):  # a stream can end just before the engine records it
             ended = (await self.engine.request("GET", f"/exec/{ran}/json"))[1]
             if not ended.get("Running") and ended.get("ExitCode") is not None:
@@ -2078,16 +2120,15 @@ class DockerRuntime:
                 raise base.RuntimeUnavailable(f"{self.proxy} is not running")
             networks = await self._list("networks", egress.HOSTS)
             reader, writer = await self._attach(self.proxy)
-            sent, tag = self._policy(networks), token_hex(8)
-            try:
-                writer.write(egress.asked(sent, tag))
-                async with asyncio.timeout(POLICY_SECONDS):
-                    said = await proxy_said(reader, tag)
-            except TimeoutError:
-                # Given up, so the lock goes to the next sender, which reads anew.
-                raise base.RuntimeUnavailable("the proxy took no policy") from None
-            finally:
-                writer.close()
+            with _owned_stream(writer, "attached"):
+                sent, tag = self._policy(networks), token_hex(8)
+                try:
+                    writer.write(egress.asked(sent, tag))
+                    async with asyncio.timeout(POLICY_SECONDS):
+                        said = await proxy_said(reader, tag)
+                except TimeoutError:
+                    # The next sender takes the lock and reads the policy anew.
+                    raise base.RuntimeUnavailable("the proxy took no policy") from None
             if not said.get("ok"):
                 SAID.debug("the proxy took no policy on try %d: %r", tried, said)
                 await asyncio.sleep(0.1)
@@ -2117,13 +2158,11 @@ class DockerRuntime:
         while True:
             try:
                 reader, writer = await self.engine.request("GET", path, stream=True)
-                try:
+                with _owned_stream(writer, "event"):
                     await self._egress()
                     while await reader.readline():
                         SAID.debug("the engine reported a start of the proxy")
                         await self._egress()
-                finally:
-                    writer.close()
             except (base.RuntimeUnavailable, OSError, ValueError) as why:
                 if not isinstance(why, _Unbuilt):  # which the build says once
                     logging.warning("the proxy's policy waits for the engine: %s", why)

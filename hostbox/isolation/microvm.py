@@ -1,3 +1,5 @@
+"""Define checks specific to the microVM isolation boundary."""
+
 import json
 import os
 import subprocess

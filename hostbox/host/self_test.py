@@ -1,3 +1,5 @@
+"""Verify guest execution and record the result for later upgrades."""
+
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager

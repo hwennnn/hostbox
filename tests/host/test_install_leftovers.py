@@ -3,10 +3,11 @@ import re
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from shlex import quote
 
 import pytest
 from install_fakes import FACTS
-from test_install_sh import STUB_TAR, sha256, stand_ins, without_the_preflight
+from test_install_sh import sha256, stand_ins, stub_tar, without_the_preflight
 
 from hostbox.cli import host as cli
 from hostbox.cli.main import main
@@ -47,15 +48,15 @@ def test_install_sh_keeps_uvs_cache_in_its_own_folder_and_removes_it(tmp_path):
     sums = tmp_path / "SHA256SUMS"
     sums.write_text(f"{sha256(b'release')}  {tarball.name}\n")
     calls = tmp_path / "uv-calls"
-    uv = f'printf \'#!/bin/sh\\necho "$@" >>"{calls}"\\n\' >"$2/uv"'
-    stub = STUB_TAR.replace("printf '#!/bin/sh\\n' >\"$2/uv\"", uv)
-    stand_ins(tmp_path, stub % (tmp_path / "handed"))
+    uv = f"""printf '%s\\0' "$@" >>{quote(str(calls))}; echo >>{quote(str(calls))}"""
+    stand_ins(tmp_path, stub_tar(uv=uv))
     given = {"SHA256": sha256(sums.read_bytes()), "tarball": tarball, "sums": sums,
              "platform": "Linux"}  # fmt: skip
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-c", without_the_preflight(**given)], env=env)
     assert done.returncode == 0
-    made = [line.split() for line in calls.read_text().splitlines()]
+    lines = calls.read_text().splitlines()
+    made = [line.removesuffix("\0").split("\0") for line in lines]
     assert [argv[:2] for argv in made] == [["venv", "--quiet"], ["pip", "install"]]
     caches = {Path(argv[argv.index("--cache-dir") + 1]) for argv in made}
     assert len(caches) == 1 and caches.pop().parent == Path(made[0][-1]).parent

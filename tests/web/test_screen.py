@@ -1,5 +1,6 @@
 import re
 from argparse import Namespace
+from unittest.mock import Mock
 
 import httpx
 from test_open import followed
@@ -64,12 +65,15 @@ def test_desktop_open_opens_the_screen_page_with_a_code_and_no_ticket(
     assert not any("/access" in call or "/desktop" in call for call in asked), asked
 
 
-def test_handback_says_when_another_session_still_holds_the_controls():
+def test_handback_says_when_another_session_still_holds_the_controls(capsys):
     shown = {"running": True, "width": 1280, "height": 800, "controller": "human"}
-    held = desktop.said({**shown, "yours": False})
-    assert "another session: hand back in its viewer, or close it" in held
+    client = Mock(spec=Client)
+    client.desktop.return_value = {**shown, "yours": False}
     given = parser.build().parse_args(["desktop", "handback", "desk"])
-    assert given.machine == "desk" and given.run.__name__ == "run"
+    given.run(client, given)
+    client.desktop.assert_called_once_with("desk", {"action": "handback"})
+    held = capsys.readouterr().out
+    assert "another session: hand back in its viewer, or close it" in held
     back = desktop.said({**shown, "controller": "agent", "yours": False})
     assert back.endswith("agent holds the controls")
 

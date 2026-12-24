@@ -1,3 +1,5 @@
+"""Collect host facts for installation and diagnostics."""
+
 import fcntl
 import http.client
 import json

@@ -1,3 +1,5 @@
+"""Reserve host UID ranges for guest isolation."""
+
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
@@ -50,8 +52,8 @@ def claim(uid: int, owner: str) -> bool:
     except PermissionError as error:
         raise HostRefused(
             f"cannot claim uid {uid}: uid {os.geteuid()} cannot write {CLAIMS}, and "
-            "the claims are for the whole host: run hostboxd as root, as the "
-            "installed service does"
+            "these claims are shared across the host. Leave them in place and "
+            "ask the host administrator to check the installed service and permissions"
         ) from error
     except OSError as error:
         raise RuntimeUnavailable(f"cannot claim uid {uid}: {error!r}") from error

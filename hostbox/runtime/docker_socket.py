@@ -1,7 +1,10 @@
+"""Speak the Docker Engine HTTP API over a Unix socket."""
+
 import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 
 from hostbox.runtime.base import NotSent, RuntimeUnavailable
@@ -53,34 +56,46 @@ class Engine:
         head = f"{method} /v{API}{path} HTTP/{version}\r\n"
         head += f"Content-Type: application/{'x-tar' if tar else 'json'}\r\n"
         head += f"Content-Length: {len(payload)}\r\n\r\n"
-        failed = NotSent
+        writer = None
         try:
             async with asyncio.timeout(timeout):
                 socket_path = self.socket or find_docker_socket() or ""
                 reader, writer = await asyncio.open_unix_connection(socket_path)
-                failed = RuntimeUnavailable
                 writer.write(head.encode() + payload)
                 ending = reader.readuntil(b"\r\n\r\n") if ahead else reader.read()
                 raw = await ending
-        except (OSError, TimeoutError, asyncio.IncompleteReadError) as error:
-            raise failed(f"{method} {path}: {error!r}") from error
-        head, _, reply = raw.partition(b"\r\n\r\n")
-        try:
-            status = int(head.split()[1])
-        except (IndexError, ValueError):
-            writer.close()
-            said = f"{method} {path}: no answer {raw[:200]!r}"
-            raise RuntimeUnavailable(said) from None
-        if status >= 400 and (ahead or status not in (404, 409)):
-            writer.close()
-            try:
-                said = json.loads(reply)["message"] or f"HTTP {status}"
-            except (ValueError, KeyError, TypeError):
-                said = f"HTTP {status}"
-            raise RuntimeUnavailable(said, f"{method} {path}: ", status)
+            result = _response(method, path, raw, ahead, bare)
+        except BaseException as error:
+            # Close without waiting on a failed peer or masking cancellation.
+            if writer is not None:
+                with suppress(Exception):
+                    writer.close()
+            if isinstance(error, (OSError, asyncio.IncompleteReadError)):
+                failed = NotSent if writer is None else RuntimeUnavailable
+                raise failed(f"{method} {path}: {error!r}") from error
+            raise
         if ahead:
             return reader, writer
         writer.close()
-        if bare:
-            return status, (head.decode(errors="replace"), reply)
-        return status, json.loads(reply) if reply[:1] in (b"{", b"[") else None
+        return result
+
+
+def _response(method: str, path: str, raw: bytes, ahead: bool, bare: bool):
+    """Validate the response before a streaming caller takes the connection."""
+    head, _, reply = raw.partition(b"\r\n\r\n")
+    try:
+        status = int(head.split()[1])
+    except (IndexError, ValueError):
+        said = f"{method} {path}: no answer {raw[:200]!r}"
+        raise RuntimeUnavailable(said) from None
+    if status >= 400 and (ahead or status not in (404, 409)):
+        try:
+            said = json.loads(reply)["message"] or f"HTTP {status}"
+        except (ValueError, KeyError, TypeError):
+            said = f"HTTP {status}"
+        raise RuntimeUnavailable(said, f"{method} {path}: ", status)
+    if ahead:
+        return None
+    if bare:
+        return status, (head.decode(errors="replace"), reply)
+    return status, json.loads(reply) if reply[:1] in (b"{", b"[") else None

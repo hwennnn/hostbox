@@ -3,12 +3,11 @@ import signal
 import socket
 import subprocess
 import sys
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from mcp_agent import Agent
-from test_open import browser_at, followed
+from test_open import browser_at, followed, local_page
 from test_owner import ON, connect
 
 SIGN_IN = 'id="signin"'
@@ -64,7 +63,7 @@ def test_desktop_open_on_an_ssh_host_serves_the_viewer_here_until_ctrl_c(
     assert made.returncode == 0, made.stderr
     assert owner("desktop", "start", "d", **ON).returncode == 0
     seen, browser_bin = browser_at(tmp_path)
-    env = owner.env(**ON | {"HOSTBOX_TOKEN": "", "BROWSER": f"{browser_bin} %s"})
+    env = owner.env(**ON | {"HOSTBOX_TOKEN": "", "BROWSER": browser_bin})
     opening = subprocess.Popen(
         [sys.executable, "-m", "hostbox", "desktop", "open", "d"], env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -73,6 +72,8 @@ def test_desktop_open_on_an_ssh_host_serves_the_viewer_here_until_ctrl_c(
         printed = opening.stdout.readline()
         assert printed, opening.stderr.read()
         argv, held = json.loads(seen.read_text())
+        opened = local_page(argv[1])
+        assert opened.is_file() and opened.parent == owner.home / ".hostbox/open"
         page, _, code = followed(argv[1], held).partition("#")
         assert code and code not in argv[1] and "#" not in page
         split = urlsplit(page)
@@ -95,6 +96,6 @@ def test_desktop_open_on_an_ssh_host_serves_the_viewer_here_until_ctrl_c(
         opening.kill()
     assert opening.returncode == 0, err
     assert f"Serving {here} through SSH" in err and "Ctrl-C" in err
-    assert not Path(urlsplit(argv[1]).path).exists()
+    assert not opened.exists()
     with socket.socket() as probe:
         assert probe.connect_ex(("127.0.0.1", split.port)) != 0

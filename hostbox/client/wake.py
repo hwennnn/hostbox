@@ -1,3 +1,5 @@
+"""Start or resume a machine and report loss of saved memory."""
+
 from collections.abc import Callable
 from time import monotonic, sleep
 

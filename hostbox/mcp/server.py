@@ -1,3 +1,5 @@
+"""Dispatch tool calls and serve the embedded desktop view."""
+
 import json
 import logging
 import secrets

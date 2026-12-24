@@ -3,15 +3,26 @@ import logging
 import re
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from rig import EPOCH, Rig, bounded
-from test_docker_disk_faults import EVERY_OPERATION, Copier, QuotaFree, VolumeEngine
+from test_docker_disk_faults import (
+    EVERY_OPERATION,
+    Copier,
+    HelperEngine,
+    QuotaFree,
+    VolumeEngine,
+)
 
 from hostbox.domain import types as t
 from hostbox.runtime import base
-from hostbox.runtime.docker import SNAPSHOT_BYTES, prunable, snapshot_volumes
+from hostbox.runtime.docker import (
+    SNAPSHOT_BYTES,
+    DockerRuntime,
+    prunable,
+    snapshot_volumes,
+)
 
 FILES, SEAL = snapshot_volumes("sn_1")
 MOVING, MOVED = "hostbox-moving-sn_1", "hostbox-moved-sn_1"
@@ -288,3 +299,119 @@ async def test_a_pool_with_no_room_for_a_folder_waits_the_hour_too(tmp_path):
     await rig.reconciler.moving
     assert rig.reconciler.unmoved == {} and await runtime.unpooled() == []
     rig.store.close()
+
+
+@pytest.mark.parametrize("failure", ["volume", "pool"])
+@bounded
+async def test_cancelled_move_stops_even_when_cleanup_fails(tmp_path, failure):
+    runtime, engine = await old_snapshot(tmp_path / "pool", "sn_2")
+    rig = Rig(tmp_path / "state.db", runtime_of=lambda _: runtime)
+    seal = engine.volumes[SEAL]
+    copying = asyncio.Event()
+    attempted = []
+
+    async def copy(source, target, uids):
+        attempted.append(source)
+        if source != FILES:
+            raise AssertionError("second snapshot started after cancellation")
+        copying.set()
+        await asyncio.Future()
+
+    runtime._copy = copy
+    moving = asyncio.create_task(rig.reconciler._move({"sn_1", "sn_2"}))
+    try:
+        await copying.wait()
+        released = runtime._moves["sn_1"]
+        error = base.RuntimeUnavailable("private engine detail")
+        if failure == "volume":
+            owner = runtime._owner
+
+            async def lookup(name):
+                if name == MOVING:
+                    raise error
+                return await owner(name)
+
+            runtime._owner = lookup
+        else:
+            runtime.pool.remove = AsyncMock(side_effect=error)
+        moving.cancel("stop migration")
+        with pytest.raises(asyncio.CancelledError, match="stop migration") as caught:
+            await moving
+        assert caught.value.__notes__ == ["Snapshot migration cleanup also failed"]
+        assert released.is_set() and not runtime._moves
+        assert attempted == [FILES] and not rig.reconciler.unmoved
+        assert engine.volumes[SEAL] is seal and MOVED not in engine.volumes
+        assert runtime.held[FILES] == "m_1 files"
+    finally:
+        if not moving.done():
+            moving.cancel()
+            await asyncio.gather(moving, return_exceptions=True)
+        rig.store.close()
+
+
+@pytest.mark.parametrize("stage", ["helper", "volume", "pool"])
+@bounded
+async def test_interrupted_move_recovers(tmp_path, stage):
+    runtime, old = await old_snapshot(tmp_path / "pool", "sn_2")
+    runtime.engine = engine = HelperEngine()
+    engine.volumes = old.volumes
+    rig = Rig(tmp_path / "state.db", runtime_of=lambda _: runtime)
+    pending = (EPOCH, "prior", "other")
+    rig.reconciler.unmoved["sn_2"] = pending
+    blocked, writer = asyncio.Event(), Mock()
+    original, remove = engine.request, runtime.pool.remove
+    name = f"copy-{MOVING}"
+
+    async def block(*args):
+        blocked.set()
+        await asyncio.Future()
+
+    async def request(method, path, body=None, attach=False):
+        if attach:
+            engine.strand(name, runtime.install_id, MOVING)
+            return Mock(readexactly=block), writer
+        if method == "DELETE" and name in path and engine.helpers:
+            writer.close.assert_called_once_with()
+            assert not runtime._copying
+            raise base.RuntimeUnavailable("private helper detail")
+        if method == "DELETE" and path == f"/volumes/{MOVING}":
+            await block()
+        return await original(method, path, body)
+
+    async def copy(source, target, uids):
+        assert source == FILES
+        if stage == "helper":
+            return await DockerRuntime._copy(runtime, source, target, uids)
+        if stage == "pool":
+            runtime.pool.remove = block
+        raise base.RuntimeUnavailable("copy failed")
+
+    runtime.list_templates = AsyncMock(return_value=["image"])
+    runtime.plain = AsyncMock(return_value=[])
+    engine.request, runtime._copy = request, copy
+    moving = asyncio.create_task(rig.reconciler._move({"sn_1", "sn_2"}))
+    try:
+        await blocked.wait()
+        released = runtime._moves["sn_1"]
+        moving.cancel("stop move")
+        with pytest.raises(asyncio.CancelledError, match="stop move") as caught:
+            await moving
+        if stage == "helper":
+            assert caught.value.__notes__ == [
+                "Docker copy helper removal also failed",
+                "Snapshot migration cleanup also failed",
+            ]
+            assert name in engine.helpers
+        assert released.is_set() and not runtime._moves and not runtime._copying
+        assert rig.reconciler.unmoved == {"sn_2": pending}
+        assert SEAL in engine.volumes and MOVED not in engine.volumes
+        engine.request, runtime.pool.remove = original, remove
+        del runtime._copy
+        assert await runtime.pool_snapshot("sn_1")
+        assert not engine.helpers and in_the_pool(engine, tmp_path / "pool")
+        assert await restores(runtime, "m_2")
+    finally:
+        if not moving.done():
+            moving.cancel()
+            await asyncio.gather(moving, return_exceptions=True)
+        rig.store.close()

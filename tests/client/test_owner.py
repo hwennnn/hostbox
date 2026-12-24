@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -28,7 +29,8 @@ def keychain(ssh, tmp_path, monkeypatch):
     """The fake security and secret-tool sit beside the fake ssh, on PATH."""
     for tool in ("security", "secret-tool"):
         wrapper = ssh.parent / tool
-        wrapper.write_text(f'#!/bin/sh\nexec {sys.executable} {FAKE} {tool} "$@"\n')
+        command = shlex.join([sys.executable, str(FAKE), tool])
+        wrapper.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
         wrapper.chmod(0o755)
     monkeypatch.setenv("FAKE_KEYCHAIN", str(tmp_path / "keychain.json"))
     return tmp_path / "keychain.json"
@@ -301,26 +303,37 @@ def impostor(install_id, seen):
 
 
 def test_a_server_that_claims_the_install_id_is_sent_no_owner_credential(
-    owner, remote, keychain, monkeypatch
+    owner, remote, keychain, monkeypatch, capsys
 ):
     _, saved = connect(owner, "--owner")
     ((handle, value),) = items(keychain).items()
     path, seen = owner.home / ".hostbox/hosts/devbox.toml", []
     real = tomllib.loads(saved)["install_id"]
-    gone = {"FAKE_SSH_GONE": "user@host", "HOSTBOX_TOKEN": "hba_" + "c" * 43}
     with impostor(real, seen) as url:
-        lied = owner("connect", "local", "--name", "devbox", HOSTBOX_URL=url, **gone)
-        assert not [x for x in seen if value in x], seen
-        assert lied.returncode == 0 and "Revoked" not in lied.stderr, lied.stderr
-        assert f"sudo hostbox token revoke {handle}" in lied.stderr
-        assert handle in items(keychain) and handle in path.read_text()
+        lied = owner(
+            "connect", "local", "--name", "devbox", HOSTBOX_URL=url,
+            HOSTBOX_TOKEN="hba_" + "c" * 43,
+        )  # fmt: skip
+        assert lied.returncode == 2 and "cannot verify" in lied.stderr
+        assert not seen and "Revoked" not in lied.stderr
+        assert path.read_text() == saved and handle in items(keychain)
         assert handle not in revoked(remote)
+
         real_at = connecting.client_at
         monkeypatch.setenv("HOME", str(owner.home))
         monkeypatch.setattr(
             connecting, "client_at",
             lambda at, *more: real_at(url if "evil" in at else at, *more),
         )  # fmt: skip
+        # Explicit pairing may replace the entry. Keep the old handle for retry
+        # when the original SSH host cannot be reached to revoke it.
+        with monkeypatch.context() as offline:
+            offline.setenv("FAKE_SSH_GONE", "user@host")
+            assert main(["connect", "https://evil.example", "--pair", "7K3M-Q9XA"]) == 0
+        err = capsys.readouterr().err
+        assert "Revoked" not in err and f"sudo hostbox token revoke {handle}" in err
+        assert handle in items(keychain) and handle in path.read_text()
+        assert handle not in revoked(remote)
         assert main(["connect", "https://evil.example", "--pair", "7K3M-Q9XA"]) == 0
         assert not [x for x in seen if value in x], seen
     assert tomllib.loads(path.read_text())["address"] == "https://evil.example"

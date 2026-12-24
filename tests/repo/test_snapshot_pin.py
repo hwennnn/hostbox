@@ -52,7 +52,13 @@ def test_release_refuses_a_stale_pin_before_it_builds(tmp_path):
     argv = ["sh", "scripts/release.sh"]
     done = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True)
     assert done.returncode == 1
-    assert "HOSTBOX_OLD_SNAPSHOT=1" in done.stderr
+    # Both ways on, and the second in an order that ends in a release: a pin moved and
+    # not committed is refused next.
+    said = done.stderr
+    assert "HOSTBOX_OLD_SNAPSHOT=1 make release" in said
+    steps = ("snapshot-pin.sh bump\n", "git commit ", "make release\n")
+    after = said[said.index("  2. ") :]
+    assert sorted(steps, key=after.index) == list(steps)
     assert not (tmp_path / "out").exists()
     env["HOSTBOX_OLD_SNAPSHOT"] = "1"
     done = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True)
@@ -61,14 +67,12 @@ def test_release_refuses_a_stale_pin_before_it_builds(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-DUE_DAYS = 3  # the gate fails this many days before a release refuses the pin
-
-
-def judged(script):
+def judged(script, *, release=False):
     """What the gate says of the pin's age and whether it fails, or None if fresh."""
     done = subprocess.run(["sh", str(script), "check"], capture_output=True, text=True)
     if done.returncode:
-        return done.stderr.strip(), True
+        stale = done.returncode == 1 and "days old, past" in done.stderr
+        return done.stderr.strip(), release or not stale
     days = int(done.stdout)
     if days <= MAX_DAYS - 7:
         return None
@@ -78,15 +82,15 @@ def judged(script):
         f"it in {left} days: run scripts/snapshot-pin.sh bump, rebuild base and dev, "
         "and commit the pin"
     )
-    return said, left <= DUE_DAYS
+    return said, False
 
 
 @pytest.mark.parametrize(
     ("days_old", "fails"),
-    [(-1, True), (MAX_DAYS - 7, None), (MAX_DAYS - DUE_DAYS, False)]
-    + [(MAX_DAYS + 1 - DUE_DAYS, True), (MAX_DAYS, True), (MAX_DAYS + 1, True)],
+    [(-1, True), (MAX_DAYS - 7, None), (MAX_DAYS - 6, False),
+     (MAX_DAYS, False), (MAX_DAYS + 1, False)],
 )
-def test_the_gate_warns_a_week_ahead_and_fails_3_days_ahead(tmp_path, days_old, fails):
+def test_the_gate_warns_about_age_but_rejects_a_future_pin(tmp_path, days_old, fails):
     tree(tmp_path, days_old)
     said = judged(tmp_path / "scripts/snapshot-pin.sh")
     assert (said and said[1]) == fails
@@ -94,8 +98,13 @@ def test_the_gate_warns_a_week_ahead_and_fails_3_days_ahead(tmp_path, days_old, 
         assert "scripts/snapshot-pin.sh bump" in said[0]
 
 
-def test_the_pin_is_bumped_before_a_release_refuses_it():
-    if said := judged(SCRIPT):
+def test_only_a_release_fails_for_age(tmp_path):
+    tree(tmp_path, MAX_DAYS + 1)
+    assert judged(tmp_path / "scripts/snapshot-pin.sh", release=True)[1]
+
+
+def test_the_snapshot_pin_in_this_checkout():
+    if said := judged(SCRIPT, release=os.getenv("RELEASE") == "true"):
         if said[1]:
             pytest.fail(said[0], pytrace=False)
         warnings.warn(said[0], stacklevel=1)

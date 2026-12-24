@@ -1,3 +1,5 @@
+"""Describe the serving host's capacity, limits and isolation boundary."""
+
 from dataclasses import dataclass
 
 from hostbox.domain import types as t

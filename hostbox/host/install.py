@@ -1,3 +1,5 @@
+"""Plan and apply installation, upgrade and removal on a Linux host."""
+
 import json
 import os
 import re
@@ -7,7 +9,7 @@ import sqlite3
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing, suppress
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from os.path import lexists
@@ -75,6 +77,7 @@ from hostbox.host.own import (
     check_schema,
     check_stack,
     database_id,
+    guard_restart,
     homes,
     installed_here,
     installed_version,
@@ -86,6 +89,7 @@ from hostbox.host.own import (
     remove_leftovers,
     remove_temporaries,
     remove_tree,
+    retire_identity,
     saying,
     snapshot,
     spare,
@@ -158,13 +162,16 @@ KEPT = (
 )
 Wall = VirtualMachine | SharedKernel
 EXPOSE_LATER = 'to reach it inside your tailnet later, run "sudo hostbox host expose"'
-PAIR_LATER = 'run "sudo hostbox pair" on the host for a code'
+PAIR_LATER = 'run "sudo hostbox pair --host=." on the host for a code'
 THEN = "then: hostbox token create laptop"
+THEN_THERE = f"{THEN}, or on this host: sudo hostbox token create laptop"
 THEN_HERE = "then, on this host: sudo hostbox token create laptop"
 
 
 @dataclass(frozen=True)
 class Options:
+    """Record which changes the operator has allowed during installation."""
+
     force: bool = False
     adopt: bool = False
     resize: bool = False
@@ -180,6 +187,8 @@ class Options:
 
 @dataclass(frozen=True)
 class Done:
+    """Describe the installed host and the changes made by this run."""
+
     install_id: str
     statement: str
     url: str | None
@@ -1119,35 +1128,41 @@ def rollback(box: Box, confirm: Callable[[list[str]], bool] | None = None) -> st
     state = box.run(("systemctl", "show", "-p", "ActiveState", "--value", "hostboxd"))
     running = state.strip() in ("active", "activating", "reloading")
     stop_hostboxd(box)
-    found = undo.read(database, backup) if backed else found
-    if confirm and (more := undo.since(lines, found, previous)) and not confirm(more):
-        if running:  # as it was, which a half-done upgrade leaves stopped
-            box.run(("systemctl", "start", "hostboxd"))
-        kept = "runs again" if running else "stays stopped"
-        raise Refused(f"nothing is changed, and hostboxd {kept} as it was")
-    made: set[str] | str = set()
-    if saved_config(box).get("runtime") == "docker":
-        made = builds.since(box.at(DATA), previous, current)
-        unhold(box)  # a release that knows no holders cannot remove a held version
-        if not proves_execs(box.at(OPT) / previous):  # nor prove the kept exec ids
-            remove_tree(box, EXECS)
-    if not moving:
-        write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
-    if backed:
-        undo.carry(backup, found.revoked)
-        restore(box, backup, database)
-    changed = lay_down(box, files) if files else unapplied(box)
-    config = saved_config(box)
-    try:
-        settle(box, changed, saved_pool(config["pool"], config["limits"]))
-        remove(box, APPLYING)
-        # Before the link: a rollback killed here is finished by the old version,
-        # which knows nothing of these tags.
-        tag_latest(box, Release.at(box.at(OPT) / previous / "release"))
-        point_link(box, previous)
-        start(box, changed)
-    except Failed as why:
-        raise Failed(f"{why}. {FINISH}") from why
+    with ExitStack() as stopped:
+        fd = guard_restart(box, stopped)
+        found = undo.read(database, backup) if backed else found
+        more = undo.since(lines, found, previous) if confirm else []
+        if confirm and more and not confirm(more):
+            stopped.close()
+            if running:
+                box.run(("systemctl", "start", "hostboxd"))
+            kept = "runs again" if running else "stays stopped"
+            raise Refused(f"nothing is changed, and hostboxd {kept} as it was")
+        retire_identity(box, fd)
+        made: set[str] | str = set()
+        if saved_config(box).get("runtime") == "docker":
+            made = builds.since(box.at(DATA), previous, current)
+            unhold(box)  # a release that knows no holders cannot remove a held version
+            if not proves_execs(box.at(OPT) / previous):  # nor prove the kept exec ids
+                remove_tree(box, EXECS)
+        if not moving:
+            write(box, UPGRADING, json.dumps({"from": previous, "to": current}))
+        if backed:
+            undo.carry(backup, found.revoked)
+            restore(box, backup, database)
+        changed = lay_down(box, files) if files else unapplied(box)
+        config = saved_config(box)
+        try:
+            settle(box, changed, saved_pool(config["pool"], config["limits"]))
+            remove(box, APPLYING)
+            # Before the link: a rollback killed here is finished by the old version,
+            # which knows nothing of these tags.
+            tag_latest(box, Release.at(box.at(OPT) / previous / "release"))
+            point_link(box, previous)
+            stopped.close()
+            start(box, changed)
+        except Failed as why:
+            raise Failed(f"{why}. {FINISH}") from why
     remove(box, UPGRADING)
     on_disk(box)
     for line in undo.left(found):
@@ -1558,7 +1573,7 @@ def connect_lines(
     url: str | None, user: str, address: str, terminal: bool, pair: Callable[[], str]
 ) -> str:
     if url is None:
-        return f"hostbox connect ssh://{user}@{address}\n{THEN}\n{EXPOSE_LATER}"
+        return f"hostbox connect ssh://{user}@{address}\n{THEN_THERE}\n{EXPOSE_LATER}"
     if terminal:
         return f"hostbox connect {url} --pair {pair()}\n{THEN_HERE}"
     return f"hostbox connect {url}\n{PAIR_LATER}\n{THEN_HERE}"

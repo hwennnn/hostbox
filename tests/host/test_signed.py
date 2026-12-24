@@ -104,6 +104,16 @@ def test_with_no_key_a_release_is_refused_and_says_why(tmp_path, release):
         signed.verify(release, None, empty, host)
 
 
+def test_a_release_built_here_is_told_the_whole_line_to_run(tmp_path, release):
+    """No release is signed yet, so everyone who upgrades to a build reads it."""
+    empty, asked = tmp_path / "empty", "sudo hostbox host upgrade --from ./x.tar.gz"
+    empty.write_text("")
+    with pytest.raises(Refused) as refused:
+        signed.verify(release, None, empty, tmp_path / "absent", asked)
+    assert str(refused.value).endswith(f"{asked} --sha256 HEX")
+    assert "out/release/SHA256SUMS" in str(refused.value)
+
+
 @pytest.mark.parametrize("spoil", ["owner", "group", "other", "folder"])
 def test_a_host_file_root_does_not_own_alone_is_refused(
     tmp_path, release, monkeypatch, spoil
@@ -127,6 +137,14 @@ def test_a_given_sha256_stands_in_for_the_signature(tmp_path, release):
     assert signed.verify(release, digest.upper(), empty) == digest
     with pytest.raises(Refused, match="--sha256"):
         signed.verify(release, "0" * 64, empty)
+
+
+def test_a_path_with_nothing_there_says_so(tmp_path):
+    gone = tmp_path / NAME
+    checks = lambda: signed.verify(gone, None), lambda: signed.kept(gone, tmp_path)
+    for check in checks:
+        with pytest.raises(Refused, match=f"no such file: {gone}"):
+            check()
 
 
 def test_an_unpacked_release_is_refused(tmp_path):

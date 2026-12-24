@@ -1,3 +1,5 @@
+"""Collect pool, operation and runtime metrics for Prometheus."""
+
 from collections import Counter as Tally
 from collections.abc import Collection, Iterable, Mapping
 from functools import partial

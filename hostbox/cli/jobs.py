@@ -2,11 +2,10 @@ import json
 import sys
 
 from hostbox.cli.commands import given
-from hostbox.cli.guest import command, fresh, waking
+from hostbox.cli.guest import command, wake, waking
 from hostbox.cli.terminal import inert, write
 from hostbox.client import jobs
 from hostbox.client.client import Client
-from hostbox.client.wake import woken
 
 TIMED_OUT = 124
 LOST = "hostbox: job {id} is lost: its machine stopped before the command ended"
@@ -74,7 +73,7 @@ def wait(client: Client, args) -> int:
     def once(seconds: float | None, ref: str) -> dict:
         return jobs.wait(client, ref, args.job, seconds)
 
-    job = woken(client, args.machine, once, args.timeout, fresh)
+    job = wake(client, args.machine, once, args.timeout)
     if "machineId" in job:
         said = f"hostbox: {args.machine} is still waking: {job['type']} {job['id']}"
         print(json.dumps(job, indent=2) if args.json else inert(said))

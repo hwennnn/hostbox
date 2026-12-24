@@ -1,24 +1,49 @@
 [project]
 name = "hostbox"
 version = "0.1.0"
-description = "Self-hosted computers for agents"
+description = "Self-hosted computers for agents: Linux machines with a disk that lasts, driven over MCP, HTTP, or the command line"
+readme = "PACKAGE.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.13,<3.14"
-dependencies = [
-    "fastapi",
-    "httpx",
-    "prometheus-client>=0.26.0",
-    "pydantic",
-    "uvicorn",
-    "websockets>=17.4",
+authors = [{ name = "hwennnn" }]
+keywords = ["ai-agents", "agents", "sandbox", "mcp", "microvm", "firecracker", "docker", "self-hosted"]
+# PEP 639 forbids a "License ::" classifier beside the SPDX expression above.
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Emulators",
+    "Topic :: System :: Systems Administration",
 ]
+# A release bundles CPython 3.13, so that is the one version tested.
+requires-python = ">=3.13,<3.14"
+# Each lower bound is the version the tests ran on.
+dependencies = [
+    "fastapi>=0.162.0,<1",
+    "httpx>=0.28.1,<1",
+    "prometheus-client>=0.26.0,<1",
+    "pydantic>=2.14.3,<3",
+    "uvicorn>=0.54.0,<1",
+    "websockets>=17.4,<18",
+]
+
+[project.urls]
+Homepage = "https://hwennnn.github.io/hostbox/"
+Documentation = "https://hwennnn.github.io/hostbox/"
+Repository = "https://github.com/hwennnn/hostbox"
+Issues = "https://github.com/hwennnn/hostbox/issues"
+Changelog = "https://github.com/hwennnn/hostbox/blob/main/CHANGELOG.md"
 
 [project.scripts]
 hostbox = "hostbox.cli.main:main"
 
 [dependency-groups]
-dev = ["hostbox-sdk", "hypothesis", "import-linter", "pytest", "ruff", "shellcheck-py"]
+dev = ["hostbox-sdk", "hypothesis", "import-linter", "pytest", "pytest-xdist", "ruff", "shellcheck-py"]
 
 [tool.uv.workspace]
 members = ["sdk/python"]
@@ -35,10 +60,10 @@ module-root = ""
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]
-per-file-ignores = { "sdk/python/src/hostbox_sdk/errors.py" = ["E701"] }
 
 [tool.pytest.ini_options]
-addopts = "--strict-markers"
+addopts = "--strict-markers --durations=25"
+faulthandler_timeout = 300
 testpaths = ["tests", "sdk/python/tests", "sdk/typescript/tests"]
 pythonpath = ["tests/api", "tests/cli", "tests/conformance", "tests/crash", "tests/isolation", "tests/journey", "tests/mcp", "tests/store", "tests/web"]
 markers = [

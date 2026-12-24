@@ -1,3 +1,5 @@
+"""Run lifecycle operations and commit results against the expected revision."""
+
 import asyncio
 import logging
 from collections import Counter
@@ -66,11 +68,11 @@ def _said(error: Exception) -> str:
 
 
 class _Stale(Exception):
-    pass
+    """The stored intent changed. Read it again before choosing another step."""
 
 
 class _Parked(Exception):
-    pass
+    """A slot grant or snapshot completion will wake this machine."""
 
 
 @dataclass
@@ -117,6 +119,8 @@ def network(machine: t.Machine) -> base.NetworkSpec:
 
 
 class Converger:
+    """Drive one task per machine, reloading intent after each runtime step."""
+
     def __init__(
         self, store: Store, runtime: base.Runtime, budget: t.Budget, *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -135,6 +139,7 @@ class Converger:
         self._steps: dict[t.MachineId, tuple[t.OperationId, list[list]]] = {}
         self._image_users: Counter[t.MachineId] = Counter()
         self._admitting: set[asyncio.Task[None]] = set()
+        self.lifespan_ended = False
         self.draining = False
         self.saving: set[t.SnapshotId] = set()
         self.disk_removed: Callable[[t.MachineId], None] = lambda _: None
@@ -143,8 +148,12 @@ class Converger:
         self.metrics = Metrics()
 
     def kick(self, machine_id: t.MachineId) -> None:
-        """The task runs in a context of its own: an answer that kicked it waits for
-        no commit of its own."""
+        """Start a driver if needed. Its writes belong to its own context so the
+        triggering request can return without waiting for the driver to flush.
+        """
+        # A pending task on a closed loop would block recover() on the next start.
+        if self.lifespan_ended:
+            return
         if machine_id not in self._tasks or self._tasks[machine_id].done():
             task = asyncio.create_task(self._drive(machine_id), context=Context())
             self._tasks[machine_id] = task
@@ -155,6 +164,7 @@ class Converger:
             del self._tasks[machine_id]
 
     def recover(self) -> None:
+        """Restart drivers for every queued or running operation in the store."""
         with self._store.read() as tx:
             for operation in tx.active_operations():
                 self.kick(operation.machine_id)
@@ -168,8 +178,12 @@ class Converger:
         self.recover()
 
     async def settle(self) -> None:
-        tasks = lambda: [*self._tasks.values(), *self._admitting]  # noqa: E731
-        while running := [x for x in tasks() if not x.done()]:
+        """Wait for drivers and any further work they schedule during admission."""
+        while True:
+            tasks = [*self._tasks.values(), *self._admitting]
+            running = [task for task in tasks if not task.done()]
+            if not running:
+                return
             await asyncio.gather(*running)
 
     def cancel(self) -> None:
@@ -208,10 +222,11 @@ class Converger:
                 listing_error = error
                 seen, listed = _assumed(machine, now), False
             drained = self._drained(machine)
-            gave_up = attempt.gave_up(now) or self._never_fits(machine) or drained
+            too_large = self._never_fits(machine)
+            gave_up = attempt.gave_up(now) or too_large or drained
             starting = operation.type in (t.OperationType.CREATE, t.OperationType.START)
             why = reason or ("runtime did not become ready" if starting else None)
-            if self._never_fits(machine):
+            if too_large:
                 why = "machine no longer fits the pool"
             if drained:
                 why = "host is draining"
@@ -466,6 +481,10 @@ class Converger:
         await self._write(op.machine_id, op.id, begin)
 
     def admit_soon(self) -> None:
+        # A writer callback can outlive the loop's last chance to run a new task.
+        # On restart recover() kicks every active operation, including waiters.
+        if self.lifespan_ended:
+            return
         task = asyncio.create_task(self.admit(), context=Context())
         self._admitting.add(task)
         task.add_done_callback(self._admitting.discard)
@@ -549,7 +568,8 @@ class Converger:
             waiting, retired = done
             for id in waiting:
                 self.kick(id)
-            if retired:
+            # The next reconciliation sweeps the committed deleting row.
+            if retired and not self.lifespan_ended:
                 self.snapshot_retired()
             if step.operation.state in ENDED:
                 self.metrics.ended(machine, step.operation)

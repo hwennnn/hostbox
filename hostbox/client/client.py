@@ -1,3 +1,5 @@
+"""Send HTTP requests, decode event streams and handle API errors."""
+
 import json
 import os
 import re
@@ -11,7 +13,8 @@ from time import monotonic, sleep
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
-from hostbox.dirs import dirs
+from hostbox.dirs import Dirs, dirs
+from hostbox.lock import holder
 
 DEFAULT_URL = "http://127.0.0.1:8817"
 LOOPBACK_NAMES = ("127.0.0.1", "localhost")
@@ -80,6 +83,14 @@ def refused(status: int, body: bytes) -> HostboxError:
     except (ValueError, KeyError, TypeError):
         said = f"HTTP {status} with no error body"
         return HostboxError(made_here("internal", said, False), status)
+
+
+def refused_connect(cause: BaseException | None) -> bool:
+    while cause is not None:
+        if isinstance(cause, OSError) and cause.errno == ECONNREFUSED:
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def plain_shape(url: str, transport=None):
@@ -177,6 +188,91 @@ def stored_token() -> str | None:
         raise HostboxError(made_here("permission_denied", said, False), 403) from why
 
 
+def plain_loopback(url: str) -> bool:
+    """Only a local address with a port, safe to repeat without exposing secrets."""
+    match = re.fullmatch(r"http://(?:127[.]0[.]0[.]1|localhost):([0-9]{1,5})/?", url)
+    return bool(match and 0 < int(match[1]) <= 65535)
+
+
+def local_endpoint(requested: str = "", *, required: bool = False) -> str | None:
+    """Only the running daemon's recorded numeric loopback endpoint may get its key."""
+    found = daemon_identity(dirs(), requested, required=required)
+    return found[0] if found else None
+
+
+def daemon_identity(
+    where: Dirs, requested: str = "", *, required: bool = False
+) -> tuple[str, int, int, int] | None:
+    from hostbox.dirs import INSTALL
+
+    run = where.run
+    try:
+        record, lock = run / "hostboxd.url", run / "hostboxd.pid"
+        owner = where.config.stat().st_uid
+        for path in (where.config, run, record, lock):
+            info = path.lstat()
+            if info.st_uid != owner or info.st_mode & 0o022 or path.is_symlink():
+                return None
+        if not record.is_file() or not lock.is_file():
+            return None
+        pid = holder(lock)
+        # A new daemon takes the lock before it binds and publishes its port.
+        stamp = lock.stat()
+        if not pid or not 0 < pid < 2**31:
+            return None
+        if record.stat().st_mtime_ns < stamp.st_mtime_ns:
+            return None
+        address = record.read_text().strip()
+        if not plain_loopback(address) or not address.startswith("http://127.0.0.1:"):
+            return None
+        if requested and (
+            not plain_loopback(requested)
+            or urlsplit(requested).port != urlsplit(address).port
+        ):
+            return None
+        binding = run / "hostboxd.identity"
+        try:
+            info = binding.lstat()
+        except FileNotFoundError:
+            # Older daemons have no binding. Only conventional directory pairs
+            # establish a relationship without one.
+            installed = (where.config, run) == (INSTALL.config, INSTALL.run)
+            if where.config != run and not installed:
+                return None
+        else:
+            if (info.st_uid != owner or info.st_mode & 0o022 or binding.is_symlink()
+                    or not binding.is_file() or info.st_mtime_ns < stamp.st_mtime_ns
+                    or binding.read_text() != where.binding(pid, address)):
+                return None
+        if holder(lock) != pid:
+            return None
+        now = lock.stat()
+        if (now.st_ino, now.st_mtime_ns) != (stamp.st_ino, stamp.st_mtime_ns):
+            return None
+        return address, pid, stamp.st_ino, stamp.st_mtime_ns
+    except PermissionError as why:
+        if required:
+            raise uncertain(denied=True) from why
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def own_url() -> str:
+    return local_endpoint() or DEFAULT_URL
+
+
+def uncertain(*, denied=False) -> HostboxError:
+    said = (
+        "cannot verify the local hostboxd. Check the host selection and service. "
+        "If the runtime directory is private, use hostbox connect ssh://USER@ADDR "
+        "with a trusted SSH login that can run sudo hostbox pair on the host"
+    )
+    if denied:
+        return HostboxError(made_here("permission_denied", said, False), 403)
+    return HostboxError(made_here("bad_request", said, False), 400)
+
+
 def backoff(attempt: int) -> float:
     return FIRST_BACKOFF_SECONDS * 2**attempt * uniform(0.5, 1)
 
@@ -232,10 +328,23 @@ class Client:
             self.made.close()
 
     @classmethod
-    def from_env(cls) -> "Client":
-        given, url = os.environ.get("HOSTBOX_TOKEN", "").strip(), "HOSTBOX_URL"
-        kept = None if given else stored_token()
-        client = cls(os.environ.get(url, DEFAULT_URL), given or kept)
+    def from_env(cls, *, local: bool = False) -> "Client":
+        given = os.environ.get("HOSTBOX_TOKEN", "").strip()
+        url = os.environ.get("HOSTBOX_URL", "")
+        if given and not local:
+            client = cls(url or DEFAULT_URL, given)
+            client.sent = "env"
+            return client
+        identity = daemon_identity(dirs(), url, required=True)
+        endpoint = identity[0] if identity else None
+        if not endpoint and (local or (url and not plain_loopback(url))):
+            raise uncertain()
+        kept = stored_token() if endpoint and not given else None
+        if kept and daemon_identity(dirs(), url) != identity:
+            raise uncertain()
+        if local and not (given or kept):
+            raise HostboxError(made_here("missing_key", "no local token", False), 403)
+        client = cls(endpoint or url or DEFAULT_URL, given or kept)
         client.sent = "env" if given else "owner" if kept else None
         return client
 
@@ -315,11 +424,9 @@ class Client:
     def stopped(self, cause: BaseException | None) -> HostboxError | None:
         """Nothing on the Mac listens on the port while its virtual machine is stopped,
         so a refused connect names it, and nothing reached hostboxd."""
-        while self.lima and cause is not None:
-            if isinstance(cause, OSError) and cause.errno == ECONNREFUSED:
-                said = f"the virtual machine {self.lima} is stopped: {UP}"
-                return HostboxError(made_here("host_unavailable", said, False))
-            cause = cause.__cause__ or cause.__context__
+        if self.lima and refused_connect(cause):
+            said = f"the virtual machine {self.lima} is stopped: {UP}"
+            return HostboxError(made_here("host_unavailable", said, False))
         return None
 
     def unreached(self, cause: Exception, safe: bool) -> HostboxError:
@@ -327,12 +434,15 @@ class Client:
             said = f"cannot reach hostboxd in the virtual machine: {cause}"
             return HostboxError(made_here("host_unavailable", said, False))
         died = f" in the virtual machine {self.lima}, which may have died: {UP} again"
-        hint = died if self.lima else "; is it up?"
-        said = f"cannot reach hostboxd at {self.url}{hint} ({cause})"
-        error = made_here("host_unavailable", said, safe)
+        said = f"cannot reach hostboxd at {self.url}{died if self.lima else ''}"
+        # Nothing took the connection, so nothing was sent, and nothing ran.
+        again = safe or refused_connect(cause)
+        error = made_here("host_unavailable", f"{said} ({cause})", again)
         return self.stopped(cause) or HostboxError(error)
 
     def lost(self, cause: Exception, what: str, again: bool) -> HostboxError:
+        if refused_connect(cause):
+            return self.unreached(cause, again)
         said = f"lost hostboxd at {self.url}; {what} ({cause})"
         error = made_here("host_unavailable", said, again)
         return self.stopped(cause) or HostboxError(error)

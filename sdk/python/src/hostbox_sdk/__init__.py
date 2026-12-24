@@ -1,3 +1,5 @@
+"""Synchronous hostbox client, machine handles, execution results and API errors."""
+
 from .client import ExecResult as ExecResult
 from .client import Exit as Exit
 from .client import Hostbox as Hostbox

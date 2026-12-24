@@ -1,3 +1,5 @@
+"""Relay traffic between a local connection and a guest port."""
+
 import asyncio
 
 from websockets.asyncio.client import connect

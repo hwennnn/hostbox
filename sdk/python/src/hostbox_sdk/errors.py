@@ -1,3 +1,5 @@
+"""Map stable HTTP and operation error codes to catchable exceptions."""
+
 class HostboxError(Exception):
     """A refusal from hostboxd, or a failed operation. Branch on `code`."""
 
@@ -14,40 +16,202 @@ class HostboxError(Exception):
         self.operation_id: str | None = error.get("operationId")
 
 
-class BadRequest(HostboxError): code = "bad_request"
-class UnknownField(HostboxError): code = "unknown_field"
-class SpecNotAllowed(HostboxError): code = "spec_not_allowed"
-class FeatureDisabled(HostboxError): code = "feature_disabled"
-class MissingKey(HostboxError): code = "missing_key"
-class InvalidKey(HostboxError): code = "invalid_key"
-class InvalidTicket(HostboxError): code = "invalid_ticket"
-class PermissionDenied(HostboxError): code = "permission_denied"
-class NotFound(HostboxError): code = "not_found"
-class MissingParent(HostboxError): code = "missing_parent"
-class OperationConflict(HostboxError): code = "operation_conflict"
-class IdempotencyConflict(HostboxError): code = "idempotency_conflict"
-class MachineNotRunning(HostboxError): code = "machine_not_running"
-class MachineNotStopped(HostboxError): code = "machine_not_stopped"
+class BadRequest(HostboxError):
+    """The request has invalid syntax or field values."""
+
+    code = "bad_request"
+
+
+class UnknownField(HostboxError):
+    """The request contains a field the server does not recognize."""
+
+    code = "unknown_field"
+
+
+class SpecNotAllowed(HostboxError):
+    """The requested machine settings fall outside the host policy."""
+
+    code = "spec_not_allowed"
+
+
+class FeatureDisabled(HostboxError):
+    """The host has disabled this feature."""
+
+    code = "feature_disabled"
+
+
+class MissingKey(HostboxError):
+    """The request lacks an authentication credential."""
+
+    code = "missing_key"
+
+
+class InvalidKey(HostboxError):
+    """The supplied credential was rejected."""
+
+    code = "invalid_key"
+
+
+class InvalidTicket(HostboxError):
+    """The access ticket is invalid or has expired."""
+
+    code = "invalid_ticket"
+
+
+class PermissionDenied(HostboxError):
+    """The credential lacks permission for this action."""
+
+    code = "permission_denied"
+
+
+class NotFound(HostboxError):
+    """The requested resource could not be found."""
+
+    code = "not_found"
+
+
+class MissingParent(HostboxError):
+    """The destination directory does not exist."""
+
+    code = "missing_parent"
+
+
+class OperationConflict(HostboxError):
+    """Another operation conflicts with this request."""
+
+    code = "operation_conflict"
+
+
+class IdempotencyConflict(HostboxError):
+    """The same idempotency key was used for a different request."""
+
+    code = "idempotency_conflict"
+
+
+class MachineNotRunning(HostboxError):
+    """The action requires a running machine."""
+
+    code = "machine_not_running"
+
+
+class MachineNotStopped(HostboxError):
+    """The action requires a stopped machine."""
+
+    code = "machine_not_stopped"
+
+
 class DeleteConfirmationRequired(HostboxError):
+    """X-Confirm-Delete must match the machine or snapshot ID or name."""
+
     code = "delete_confirmation_required"
-class NameTaken(HostboxError): code = "name_taken"
-class UnsupportedOnRuntime(HostboxError): code = "unsupported_on_runtime"
-class DesktopNotRunning(HostboxError): code = "desktop_not_running"
-class ControlHeld(HostboxError): code = "control_held"
-class NotAFile(HostboxError): code = "not_a_file"
-class TooLarge(HostboxError): code = "too_large"
-class QuotaExceeded(HostboxError): code = "quota_exceeded"
-class ConcurrencyLimit(HostboxError): code = "concurrency_limit"
-class Internal(HostboxError): code = "internal"
-class NoCapacity(HostboxError): code = "no_capacity"
-class HostUnavailable(HostboxError): code = "host_unavailable"
-class NoSpace(HostboxError): code = "no_space"
-class Superseded(HostboxError): code = "superseded"
-class StartFailed(HostboxError): code = "start_failed"
-class ResumeFailed(HostboxError): code = "resume_failed"
-class SuspendFailed(HostboxError): code = "suspend_failed"
-class DiskFailed(HostboxError): code = "disk_failed"
-class EgressFailed(HostboxError): code = "egress_failed"
+
+
+class NameTaken(HostboxError):
+    """Another resource already uses this name."""
+
+    code = "name_taken"
+
+
+class UnsupportedOnRuntime(HostboxError):
+    """The selected runtime cannot perform this action."""
+
+    code = "unsupported_on_runtime"
+
+
+class DesktopNotRunning(HostboxError):
+    """The desktop is unavailable on this machine."""
+
+    code = "desktop_not_running"
+
+
+class ControlHeld(HostboxError):
+    """Another client holds the desktop controls."""
+
+    code = "control_held"
+
+
+class NotAFile(HostboxError):
+    """The requested path does not refer to a regular file."""
+
+    code = "not_a_file"
+
+
+class TooLarge(HostboxError):
+    """The request or file exceeds the size limit."""
+
+    code = "too_large"
+
+
+class QuotaExceeded(HostboxError):
+    """The request would exceed a quota."""
+
+    code = "quota_exceeded"
+
+
+class ConcurrencyLimit(HostboxError):
+    """Too many requests are already in progress."""
+
+    code = "concurrency_limit"
+
+
+class Internal(HostboxError):
+    """The server encountered an unexpected failure."""
+
+    code = "internal"
+
+
+class NoCapacity(HostboxError):
+    """The pool cannot currently accommodate this request."""
+
+    code = "no_capacity"
+
+
+class HostUnavailable(HostboxError):
+    """The host or its runtime could not be reached."""
+
+    code = "host_unavailable"
+
+
+class NoSpace(HostboxError):
+    """The host lacks enough free storage."""
+
+    code = "no_space"
+
+
+class Superseded(HostboxError):
+    """A newer request replaced the operation."""
+
+    code = "superseded"
+
+
+class StartFailed(HostboxError):
+    """The guest failed to start."""
+
+    code = "start_failed"
+
+
+class ResumeFailed(HostboxError):
+    """The guest could not be restored from suspension."""
+
+    code = "resume_failed"
+
+
+class SuspendFailed(HostboxError):
+    """The guest could not be suspended."""
+
+    code = "suspend_failed"
+
+
+class DiskFailed(HostboxError):
+    """The operation failed while managing the guest disk."""
+
+    code = "disk_failed"
+
+
+class EgressFailed(HostboxError):
+    """The host could not configure outbound access."""
+
+    code = "egress_failed"
 
 
 BY_CODE = {kind.code: kind for kind in HostboxError.__subclasses__()}

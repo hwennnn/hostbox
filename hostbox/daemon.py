@@ -1,3 +1,5 @@
+"""Start hostboxd, select a runtime and serve the API."""
+
 import asyncio
 import logging
 import logging.config
@@ -428,7 +430,6 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         raise NotYet(f"cannot listen on {ADDRESS}:{port}: {error}") from error
     served = listener.getsockname()[1]
     url = f"http://{ADDRESS}:{served}"
-    (where.run / "hostboxd.url").write_text(url)
     if detach and (pid := os.fork()):
         listener.close()
         return confirmed(url, pid, log)
@@ -436,6 +437,7 @@ def up(asked: str | None = None, detach: bool = False) -> dict | None:
         detached(log)
         logs(level)
         claim(lock)
+    where.publish(url)
     store = Store(where.data / "hostbox.sqlite3")
     runtime, facts = started_runtime(
         kind, config, store.meta.install_id, granting(store), allowing(store),

@@ -1,3 +1,5 @@
+"""Inspect, stream and atomically replace files inside a guest."""
+
 import asyncio
 import logging
 import posixpath

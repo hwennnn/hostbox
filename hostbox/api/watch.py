@@ -1,3 +1,5 @@
+"""Expose pool capacity, metrics and machine activity."""
+
 import asyncio
 import json
 import re

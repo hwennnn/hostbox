@@ -1,3 +1,5 @@
+"""Account for persistent guest storage in the host disk pool."""
+
 import asyncio
 import os
 import shutil

@@ -286,3 +286,14 @@ def test_admin_never_drops_the_host_it_was_given(hostbox):
 )
 def test_admin_usage_is_refused(hostbox, argv):
     assert hostbox(*argv).returncode == 2
+
+
+def test_rm_deletes_every_machine_named_and_none_when_one_is_unknown(hostbox):
+    for name in ("a", "b", "c"):
+        assert hostbox("create", "--name", name, "--stopped").returncode == 0
+    wrong = hostbox("rm", "a", "nope", "b", "--yes")
+    assert wrong.returncode == 4 and "nope" in wrong.stderr
+    assert len(json.loads(hostbox("ls", "--json").stdout)["machines"]) == 3
+    assert hostbox("rm", "a", "b", "a", "--yes").returncode == 0
+    [left] = json.loads(hostbox("ls", "--json").stdout)["machines"]
+    assert left["name"] == "c"

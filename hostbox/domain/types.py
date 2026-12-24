@@ -1,3 +1,5 @@
+"""Immutable records shared by the lifecycle rules and the store."""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime

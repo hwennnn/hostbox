@@ -1,3 +1,5 @@
+"""Serve dashboard pages and open browser sessions."""
+
 from datetime import UTC, datetime
 from hmac import compare_digest
 from importlib.metadata import version

@@ -1,3 +1,5 @@
+"""Keep a rolling day of resource samples for machine metrics."""
+
 import asyncio
 import logging
 from collections import deque

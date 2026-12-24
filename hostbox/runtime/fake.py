@@ -1,3 +1,5 @@
+"""Simulate guests and inject failures for local runs and tests."""
+
 import asyncio
 import inspect
 import json
@@ -60,6 +62,7 @@ DANGLING = ("|", "||", "&&", ">", "<")
 DIRECTORIES = ("/", "/data", "/data/home", "/tmp", "/usr")
 MOD_TIME = 1_800_000_000
 JOBS = "/data/.hostbox/jobs"
+EXIT_BYTES = len(b"255\n")
 JOB_LOG_PAGE = 768 * 2**10
 FILE_TYPE, DIR_BITS = 0o100000, 0o40755
 SCREEN = "/run/hostbox-desktop/size"
@@ -104,6 +107,8 @@ class Crashed(BaseException):
 
 @dataclass
 class FaultPlan:
+    """Choose where a test simulates a runtime failure or a daemon crash."""
+
     fail_next: set[str] = field(default_factory=set)
     crash_after: set[str] = field(default_factory=set)
     stop_restore: Literal["load", "removal"] | None = None
@@ -119,15 +124,42 @@ KILLED = base.ExitStatus(137, 9, False, False)
 TIMED_OUT = base.ExitStatus(124, None, True, False)
 
 
+MIB = 2**20
+ZERO_BLOCK = bytes(MIB)
+
+
+@dataclass(frozen=True)
+class _ZeroFile:
+    """The fake stores a zero prefix by length, even across snapshots."""
+
+    size: int
+    tail: bytes = b""
+
+    def __len__(self) -> int:
+        return self.size + len(self.tail)
+
+    def __add__(self, data: bytes) -> "_ZeroFile":
+        return _ZeroFile(self.size, self.tail + data)
+
+    def page(self, start: int, limit: int) -> bytes:
+        zeros = min(limit, max(0, self.size - start))
+        offset = max(0, start - self.size)
+        return ZERO_BLOCK[:zeros] + self.tail[offset : offset + limit - zeros]
+
+
+type _Content = bytes | _ZeroFile
+
+
 @dataclass
 class _Process:
-    stdout: bytes = b""
+    stdout: _Content = b""
     stderr: bytes = b""
     stop: Callable[[], object] = lambda: None
     status: base.ExitStatus | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
-    parts: tuple[tuple[Literal["stdout", "stderr"], bytes], ...] = ()
+    parts: tuple[tuple[Literal["stdout", "stderr"], _Content], ...] = ()
     saved: Future[None] | None = None
+    stopped: bool = False
 
     def end(self, status: base.ExitStatus) -> None:
         if self.status is None:
@@ -136,10 +168,33 @@ class _Process:
             self.status = status
             self.ended.set()
 
-    async def output(self) -> AsyncIterator[tuple[Literal["stdout", "stderr"], bytes]]:
+    def output(self) -> AsyncIterator[tuple[Literal["stdout", "stderr"], bytes]]:
+        return self.output_prefix(None)
+
+    async def output_prefix(
+        self, limit: int | None
+    ) -> AsyncIterator[tuple[Literal["stdout", "stderr"], bytes]]:
+        """Read at most limit bytes per stream, or all bytes for streaming."""
         await self.ended.wait()
-        for part in self.parts or (("stdout", self.stdout), ("stderr", self.stderr)):
-            yield part
+        if self.stopped:
+            return
+        parts = self.parts or (("stdout", self.stdout), ("stderr", self.stderr))
+        remaining = {"stdout": limit, "stderr": limit}
+        for stream, data in parts:
+            room = remaining[stream]
+            size = len(data)
+            if room is not None:
+                size = min(size, room)
+                remaining[stream] = room - size
+            if isinstance(data, _ZeroFile):
+                # A disconnect can start a second drain after kill().
+                for start in range(0, size, MIB):
+                    await asyncio.sleep(0)
+                    if self.stopped:
+                        return
+                    yield stream, data.page(start, min(MIB, size - start))
+            else:
+                yield stream, data[:size]
 
     async def wait(self) -> base.ExitStatus:
         await self.ended.wait()
@@ -148,6 +203,9 @@ class _Process:
         return self.status
 
     async def kill(self) -> None:
+        self.stopped = isinstance(self.stdout, _ZeroFile) or any(
+            isinstance(data, _ZeroFile) for _, data in self.parts
+        )
         self.end(KILLED)
         await self.wait()
 
@@ -231,6 +289,23 @@ def _is_mib(size: str) -> bool:
     return size.endswith("M") and size[:-1].isdecimal()
 
 
+class _SizeError(Exception):
+    """Reject a size before launch, even inside a job wrapper."""
+
+
+def _mib(size: str) -> int:
+    # Bound both integer conversion and the signed byte count used by len().
+    digits = size[:-1].lstrip("0") or "0"
+    if len(digits) > 12:
+        raise _SizeError
+    return int(digits)
+
+
+def _zeros(size: str) -> _Content:
+    length = _mib(size) * MIB
+    return ZERO_BLOCK[:length] if length <= MIB else _ZeroFile(length)
+
+
 def _at(spec: base.ExecSpec, path: str) -> str:
     return posixpath.normpath(posixpath.join(spec.cwd, path))
 
@@ -239,9 +314,47 @@ def _at(spec: base.ExecSpec, path: str) -> str:
 class _Disk:
     install_id: str
     size_gib: int
-    files: dict[str, bytes] = field(default_factory=dict)
+    files: dict[str, _Content] = field(default_factory=dict)
     modes: dict[str, int] = field(default_factory=dict)
     links: dict[str, str] = field(default_factory=dict)
+    job_locks: bool = True
+
+    def recover_jobs(self, known: Iterable[str]) -> None:
+        """Restore job markers from memory and from older fake disk layouts."""
+        # Unpickling skips __init__. The oldest disks had neither locks nor PIDs.
+        legacy = "job_locks" not in vars(self)
+        started = set(known)
+        evidence = re.compile(rf"{re.escape(JOBS)}/([^./][^/]*)/(log|exit)")
+        for path in self.files:
+            match = evidence.fullmatch(path)
+            if not match:
+                continue
+            job, record = match.groups()
+            folder = f"{JOBS}/{job}"
+            if f"{folder}/pid" in self.files:
+                continue
+            # An earlier upgrade recovered locks but left out the PID file.
+            locked = f"{folder}/lock" in self.files
+            if not legacy and not locked:
+                continue
+            ended = self.files.get(f"{folder}/exit", b"")
+            if ended:
+                if not isinstance(ended, _ZeroFile) and re.fullmatch(
+                    rb"[0-9]{1,3}\n?", ended
+                ):
+                    started.add(job)
+            elif record == "log":
+                # A lost job can have only its log and client-generated ID left.
+                if locked or re.fullmatch(r"job_[0-9a-f]{12}", job):
+                    started.add(job)
+
+        for job in started:
+            folder = f"{JOBS}/{job}"
+            self.files.setdefault(f"{folder}/lock", b"")
+            # A retry only checks existence. A legacy disk may have no free
+            # bytes beyond the live jobs' exit records. Keep real PIDs in memory.
+            self.files.setdefault(f"{folder}/pid", b"")
+        self.job_locks = True
 
 
 def _written(disk: _Disk) -> int:
@@ -253,11 +366,14 @@ class _Memory:
     running: dict[int, str] = field(default_factory=dict)
     counts: dict[int, int] = field(default_factory=dict)
     tokens: dict[int, str | None] = field(default_factory=dict)
-    tmp: dict[str, bytes] = field(default_factory=dict)
+    tmp: dict[str, _Content] = field(default_factory=dict)
     viewers: list[asyncio.Transport] = field(default_factory=list)
     jobs: dict[str, int] = field(default_factory=dict)
     clock_behind: float = 0.0
     clock_stopped_at: float | None = None
+
+    def next_pid(self) -> int:
+        return max(self.counts, default=1) + 1
 
     def __getstate__(self) -> dict[str, object]:
         return self.__dict__ | {"viewers": []}  # a viewer's connection dies with it
@@ -281,6 +397,8 @@ class _Instance:
 
 @dataclass
 class FakeHost:
+    """Share simulated host resources across runtime restarts."""
+
     disks: dict[str, _Disk] = field(default_factory=dict)
     instances: dict[str, _Instance] = field(default_factory=dict)
     images: dict[str, _Instance] = field(default_factory=dict)
@@ -322,6 +440,8 @@ def _with_faults(cls: type) -> type:
 
 @_with_faults
 class FakeRuntime:
+    """Simulate machines and a small command set without executing guest code."""
+
     kind = "fake"
     templates_in_data = True
 
@@ -343,8 +463,20 @@ class FakeRuntime:
         self._writer = ThreadPoolExecutor(1, thread_name_prefix="hostbox-state")
         self._last: tuple[bytes, Future[None]] | None = None
         self._host = host or self._load()
+        self._recover_jobs()
         self.templates = list(templates)
         self.proxy = Proxy()
+
+    def _recover_jobs(self) -> None:
+        jobs: dict[str, set[str]] = {}
+        for table in (self._host.instances, self._host.images):
+            for instance in self._mine(table).values():
+                known = jobs.setdefault(instance.spec.machine_id, set())
+                known.update(instance.memory.jobs)
+        for machine, disk in self._mine(self._host.disks).items():
+            disk.recover_jobs(jobs.get(machine, ()))
+        for snapshot in self._mine(self._host.snapshots).values():
+            snapshot.recover_jobs(())
 
     def _load(self) -> FakeHost:
         if self._state and self._state.exists():
@@ -560,7 +692,10 @@ class FakeRuntime:
         if instance is None or instance.status.phase != "ready":
             raise base.NotSent(f"{instance_id} is not running")
         self._tick(instance)
-        return self._run(instance, spec)
+        try:
+            return self._run(instance, spec)
+        except _SizeError:
+            return _finished(1, stderr=b"No space left on device: size too large")
 
     async def open_stream(
         self, instance_id: str, target: base.StreamTarget
@@ -590,34 +725,42 @@ class FakeRuntime:
         )
 
     def _tick(self, instance: _Instance) -> None:
-        disk = self._host.disks.get(instance.spec.machine_id)
-        files = disk.files if disk else {}
         memory = instance.memory
         for pid, script in memory.running.items():
             if script == COUNTER:
                 memory.counts[pid] += 1
                 line = f"{pid} {memory.counts[pid]}\n".encode()
-                files["/data/count"] = files.get("/data/count", b"") + line
+                self._write(instance, "/data/count", line, append=True)
             elif script == HIDDEN:
                 for path in HIDDEN_FILES:
-                    files[path] = files.get(path, b"") + b"x\n"
+                    self._write(instance, path, b"x\n", append=True)
 
-    def _files_at(self, instance: _Instance, path: str) -> dict[str, bytes] | None:
+    def _files_at(self, instance: _Instance, path: str) -> dict[str, _Content] | None:
         if path.startswith("/data/"):
             return self._host.disks[instance.spec.machine_id].files
         volatile = path.startswith(("/tmp/", "/run/"))
         return instance.memory.tmp if volatile else None
 
-    def _write(self, instance: _Instance, path: str, data: bytes) -> _Process:
+    def _write(
+        self, instance: _Instance, path: str, data: _Content, *, append: bool = False
+    ) -> _Process:
         files = self._files_at(instance, path)
         if files is None:
             return _finished(1, stderr=b"Read-only file system")
-        if path.startswith("/data/"):
-            disk = self._host.disks[instance.spec.machine_id]
-            used = sum(map(len, (disk.files | {path: data}).values()))
-            if used > disk.size_gib * 2**30:
-                return _finished(1, stderr=b"No space left on device")
-        files[path] = data
+        if files is instance.memory.tmp:
+            limit = instance.spec.mem_mib * MIB
+        else:
+            limit = self._host.disks[instance.spec.machine_id].size_gib * 2**30
+            # Running jobs still need an exit record. Derive the reservation
+            # from live PIDs so it survives restart and ends with the process.
+            memory = instance.memory
+            live = sum(pid in memory.running for pid in memory.jobs.values())
+            limit -= live * EXIT_BYTES
+        old = files.get(path, b"")
+        used = sum(map(len, files.values())) - (0 if append else len(old))
+        if len(data) > limit - used:
+            return _finished(1, stderr=b"No space left on device")
+        files[path] = old + data if append else data
         return _finished(0)
 
     def _run(self, instance: _Instance, spec: base.ExecSpec) -> _Process:
@@ -638,7 +781,7 @@ class FakeRuntime:
             return replace(_finished(0), parts=SCRIPTED[line])
         if line in (COUNTER, HIDDEN, TRAP_TERM, FLOOD, WRITES_THEN_HANGS, WEB):
             memory = instance.memory
-            pid = max(memory.counts, default=1) + 1
+            pid = memory.next_pid()
             memory.counts[pid] = 0
             memory.running[pid] = line
             memory.tokens[pid] = spec.env.get(base.EXEC_TOKEN)
@@ -668,16 +811,15 @@ class FakeRuntime:
                 return self._write(instance, _at(spec, path), data)
             case ["cat", ">" | ">>" as how, path]:
                 path = _at(spec, path)
-                kept = (self._files_at(instance, path) or {}).get(path, b"")
-                data = (kept if how == ">>" else b"") + (spec.stdin or b"")
-                return self._write(instance, path, data)
+                return self._write(
+                    instance, path, spec.stdin or b"", append=how == ">>"
+                )
             case ["head", "-c", size, "/dev/zero", ">", path] if _is_mib(size):
-                data = bytes(int(size[:-1]) * 2**20)
-                return self._write(instance, _at(spec, path), data)
+                return self._write(instance, _at(spec, path), _zeros(size))
             case ["head", "-c", size, "/dev/zero", "|", "tail", ">", "/dev/null"] if (
                 _is_mib(size)
             ):
-                too_big = int(size[:-1]) > instance.spec.mem_mib
+                too_big = _mib(size) > instance.spec.mem_mib
                 return _finished(137, oom_killed=True) if too_big else _finished(0)
             case _:
                 return self._run_words(instance, spec, words)
@@ -685,7 +827,7 @@ class FakeRuntime:
     def _run_words(
         self, instance: _Instance, spec: base.ExecSpec, words: list[str]
     ) -> _Process:
-        def read(path: str) -> bytes | None:
+        def read(path: str) -> _Content | None:
             return (self._files_at(instance, path) or {}).get(path)
 
         match words:
@@ -703,7 +845,8 @@ class FakeRuntime:
             case [*_, base.END_INPUT, pattern] if spec.user == "desktop":
                 memory = instance.memory
                 for pid, line in list(memory.running.items()):
-                    memory.running.pop(pid) if re.search(pattern, line) else None
+                    if re.search(pattern, line):
+                        memory.running.pop(pid)
                 return _finished(0)
             case [*_, base.KILL_BY_TOKEN, token]:
                 memory = instance.memory
@@ -722,7 +865,7 @@ class FakeRuntime:
                 self._links(instance)[_at(spec, path)] = target
                 return _finished(0)
             case ["head", "-c", size, "/dev/zero"] if _is_mib(size):
-                return _finished(0, bytes(int(size[:-1]) * 2**20))
+                return _finished(0, _zeros(size))
             case ["cat"]:
                 return _finished(0, spec.stdin or b"")
             case ["cat", "/proc/mounts"]:
@@ -743,8 +886,7 @@ class FakeRuntime:
             case ["echo", *text]:
                 return _finished(0, f"{' '.join(text)}\n".encode())
             case ["fallocate", "-l", size, path] if _is_mib(size):
-                data = bytes(int(size[:-1]) * 2**20)
-                return self._write(instance, _at(spec, path), data)
+                return self._write(instance, _at(spec, path), _zeros(size))
             case ["date", "+%s.%N"]:
                 now = time.time() - instance.memory.clock_behind
                 return _finished(0, f"{now:.9f}\n".encode())
@@ -771,7 +913,8 @@ class FakeRuntime:
                 return _finished(0, _png(tmp[SCREEN]))
             case ["stop"], _:
                 tmp.pop(SCREEN, None), tmp.pop(PAGE, None)
-                [viewer.close() for viewer in memory.viewers]
+                for viewer in memory.viewers:
+                    viewer.close()
                 return _finished(0)
             case [width, height], running:  # a running screen's browser runs
                 tmp[SCREEN] = tmp[SCREEN] if running else f"{width} {height}\n".encode()
@@ -861,6 +1004,8 @@ class FakeRuntime:
             return _finished(guest_files.MISSING)
         head = f"{self._bits(instance, path):x} {len(data)} {MOD_TIME}\n".encode()
         small = op == "read" or len(data) <= int(args[1])
+        if small and isinstance(data, _ZeroFile):
+            return replace(_finished(0), parts=(("stdout", head), ("stdout", data)))
         return _finished(0, head + data if small else head)
 
     def _job_helper(
@@ -871,37 +1016,97 @@ class FakeRuntime:
 
         def state(job: str) -> str:
             ended = files.get(f"{JOBS}/{job}/exit")
+            if isinstance(ended, _ZeroFile):
+                ended = None
             alive = "running" if memory.jobs.get(job) in memory.running else "lost"
             return f"{job} {f'exited({int(ended)})' if ended else alive}\n"
 
         match words:
             case ["ls"]:
-                found = sorted(p.split("/")[-2] for p in files if p.endswith("/log"))
+                lock_path = re.compile(rf"{re.escape(JOBS)}/([^./][^/]*)/lock")
+                found = sorted(
+                    match[1] for path in files if (match := lock_path.fullmatch(path))
+                )
                 return _finished(0, "".join(map(state, found)).encode())
-            case ["start", job, "--", *command] if f"{JOBS}/{job}/log" not in files:
+            case ["start", job, "--", *command]:
+                folder = f"{JOBS}/{job}"
+                # A bare lock can be left by an interrupted start. A process or
+                # output means the command ran, even if no PID file survived.
+                lock = f"{folder}/lock"
+                if job in memory.jobs or f"{folder}/pid" in files:
+                    files.setdefault(lock, b"")
+                    return _finished(0, state(job).encode())
+                if f"{folder}/log" in files or f"{folder}/exit" in files:
+                    if lock not in files:
+                        return _finished(44)
+                    return _finished(0, state(job).encode())
                 env = {k: v for k, v in spec.env.items() if k != base.EXEC_TOKEN}
                 asked = replace(spec, argv=command, env=env, timeout_seconds=86400)
-                run = self._run(instance, asked)
-                files[f"{JOBS}/{job}/log"] = run.stdout + run.stderr
+                pid = memory.next_pid()
+                # Reserve both markers before the command can fill the disk.
+                pid_path = f"{folder}/pid"
+                marker = b"%d\n" % pid
+                reserved = self._write(instance, pid_path, marker + bytes(EXIT_BYTES))
+                if reserved.status.exit_code:
+                    return reserved
+                before = len(instance.processes)
+                owned = lock not in files
+                files.setdefault(lock, b"")
+                try:
+                    run = self._run(instance, asked)
+                except BaseException:
+                    files.pop(pid_path, None)
+                    if owned:
+                        files.pop(lock, None)
+                    # Launch may have registered a process before raising.
+                    if len(instance.processes) > before:
+                        memory.tokens.pop(pid, None)
+                        memory.counts.pop(pid, None)
+                        instance.processes.pop().end(KILLED)
+                    raise
+                files[pid_path] = marker
                 if run.status is None:
-                    memory.jobs[job] = max(memory.running)
+                    memory.jobs[job] = pid
                 else:
-                    files[f"{JOBS}/{job}/exit"] = b"%d\n" % run.status.exit_code
+                    files[f"{folder}/exit"] = b"%d\n" % run.status.exit_code
+                log = f"{folder}/log"
+                wrote = self._write(instance, log, run.stdout + run.stderr)
+                if wrote.status.exit_code:
+                    files[log] = b""
+                    self._write(instance, log, wrote.stderr)
+                    if run.status is not None:
+                        files[f"{folder}/exit"] = b"1\n"
             case ["kill", _, name] if not hasattr(signal, f"SIG{name}"):
                 return _finished(45)
-            case [_, job, *_] if f"{JOBS}/{job}/log" not in files:
+            case [_, job, *_] if f"{JOBS}/{job}/lock" not in files:
                 return _finished(44)
             case ["logs", job, place] if place[0] == "+":
                 first = int(place) - 1
-                page = files[f"{JOBS}/{job}/log"][first : first + JOB_LOG_PAGE]
+                log = files.get(f"{JOBS}/{job}/log", b"")
+                if isinstance(log, _ZeroFile):
+                    page = log.page(first, JOB_LOG_PAGE)
+                else:
+                    page = log[first : first + JOB_LOG_PAGE]
                 return _finished(0, b64encode(page))
             case ["logs", job, lines]:
-                kept = files[f"{JOBS}/{job}/log"].splitlines(True)
-                return _finished(0, b"".join(kept[len(kept) - int(lines) :]))
+                log = files.get(f"{JOBS}/{job}/log", b"")
+                if isinstance(log, _ZeroFile):
+                    log = log.page(max(0, len(log) - MIB), MIB)
+                else:
+                    log = log[-MIB:]  # Match the final tail -c in hostbox-job.
+                kept = log.splitlines(True)
+                first = max(0, len(kept) - int(lines))
+                return _finished(0, b"".join(kept[first:]))
             case ["kill", job, name] if state(job).endswith(" running\n"):
-                memory.running.pop(memory.jobs[job])
                 code = 128 + getattr(signal, f"SIG{name}")
-                files[f"{JOBS}/{job}/exit"] = b"%d\n" % code
+                pid = memory.jobs[job]
+                command = memory.running.pop(pid)
+                ended = self._write(instance, f"{JOBS}/{job}/exit", b"%d\n" % code)
+                if ended.status.exit_code:
+                    # An older disk may have spent even the exit reservation.
+                    # Keep the kill retryable after the caller frees space.
+                    memory.running[pid] = command
+                    return ended
         return _finished(0, state(words[1]).encode())
 
     def _file_write(
@@ -909,8 +1114,8 @@ class FakeRuntime:
     ) -> _Process:
         files = self._files_at(instance, path) or {}
 
-        def wrote(data: bytes, at: str) -> _Process:
-            done = self._write(instance, at, data)
+        def wrote(data: bytes, at: str, *, append=False) -> _Process:
+            done = self._write(instance, at, data, append=append)
             failed = done.status.exit_code
             return _finished(guest_files.CANNOT, stderr=done.stderr) if failed else done
 
@@ -923,7 +1128,7 @@ class FakeRuntime:
                     return _finished(guest_files.NO_PARENT)
                 return wrote(b"", temporary)
             case "append", []:
-                return wrote(files[path] + spec.stdin, path)
+                return wrote(spec.stdin, path, append=True)
             case "commit", [temporary, mode]:
                 self._host.disks[instance.spec.machine_id].modes[path] = int(mode, 8)
                 self._links(instance).pop(path, None)

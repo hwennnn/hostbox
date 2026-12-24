@@ -1,3 +1,5 @@
+"""Reduce requests and runtime observations to durable state changes."""
+
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum

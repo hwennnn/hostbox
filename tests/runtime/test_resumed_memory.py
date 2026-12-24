@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from test_microvm_net import PROXIED, SPEC
@@ -196,3 +197,12 @@ def test_a_process_no_longer_the_instances_has_no_memory_written(
     monkeypatch.setattr(fc, "_owned", lambda *given: copies.append(given))
     assert resume(runtime, SPEC.network).phase == "ready" and copies == []
     assert "m-a: no mapping of its memory image was found" in caplog.text
+
+
+def test_missing_image_closes_the_open_memory_descriptor(tmp_path, monkeypatch):
+    files = Mock(O_RDWR=os.O_RDWR, O_CLOEXEC=os.O_CLOEXEC)
+    files.open.side_effect = [42, FileNotFoundError()]
+    monkeypatch.setattr(fc, "os", files)
+    with pytest.raises(FileNotFoundError):
+        fc._owned(1, SPANS, tmp_path / "missing", fresh=set())
+    files.close.assert_called_once_with(42)

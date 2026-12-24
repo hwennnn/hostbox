@@ -7,8 +7,12 @@ ROOT = Path(__file__).parents[2]
 PERF = ROOT / "docs/perf"
 
 
+HOST = {"arch": "aarch64", "virtual": True, "cpus": 4, "memory_bytes": 8307032064}
+
+
 def run(**fields):
     return {
+        "host": HOST,
         "scenario": "exec", "commit": "abc", "status": "ok", "error_count": 0,
         "sample_count": 4, "settings": {"samples": 2},
         "runtime": {"kind": "docker", "version": "29"},
@@ -35,6 +39,16 @@ def test_a_row_gives_the_median_and_range_of_the_runs(tmp_path):
     row = generated(tmp_path).splitlines()[-1]
     assert "| exec | docker 29 | abc | 2 |" in row
     assert "12.0 (10.0 to 14.0)" in row
+
+
+def test_a_row_says_what_the_host_is_and_not_its_name(tmp_path):
+    write(tmp_path, run())
+    row = generated(tmp_path).splitlines()[-1]
+    assert row.startswith("| arm64 VM, 4 CPUs, 8 GiB | exec |")
+    bare = HOST | {"arch": "x86_64", "virtual": False}
+    (tmp_path / "host/one.jsonl").write_text(json.dumps(run(host=bare)))
+    row = generated(tmp_path).splitlines()[-1]
+    assert row.startswith("| amd64 machine, 4 CPUs, 8 GiB |")
 
 
 def test_a_run_with_an_error_shows_no_percentile(tmp_path):

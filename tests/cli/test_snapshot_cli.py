@@ -22,7 +22,7 @@ def test_save_ls_rm(hostbox):
     assert hostbox("snapshot", "rm", "s").returncode == 2
     gone = hostbox("snapshot", "rm", "s", "--yes")
     assert (gone.returncode, gone.stdout.split()) == (0, ["s", "deleted"])
-    assert "No snapshots" in hostbox("snapshot", "ls").stdout
+    assert "snapshot save MACHINE --name NAME" in hostbox("snapshot", "ls").stdout
     assert hostbox("snapshot", "rm", "s", "--yes").returncode == 4
 
 
@@ -61,4 +61,4 @@ def test_a_create_from_a_snapshot_keeps_its_disk_size(hostbox):
     assert made["spec"]["persistentDiskGiB"] == 7
     small = hostbox("create", "--name", "d", "--snapshot", "s", "--disk-gib", "6")
     assert small.returncode == 2
-    assert "persistentDiskGiB" in small.stderr
+    assert "--disk-gib" in small.stderr

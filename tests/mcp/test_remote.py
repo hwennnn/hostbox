@@ -92,6 +92,28 @@ def test_a_plain_http_client_creates_execs_and_deletes(hostbox):
     assert not failed and gone == {"deleted": True}, gone
 
 
+def test_create_machine_requires_allowlist_and_permission_to_select_secrets(hostbox):
+    hosts = ["api.example.test"]
+    secret = {"value": "fixture-only", "hosts": hosts}
+    client = Client(hostbox.url, owner(hostbox))
+    try:
+        client.put_secret("KEY", secret)
+    finally:
+        client.close()
+    args = {"secrets": ["KEY"], "desiredState": "stopped"}
+    with remote(hostbox, mint(hostbox, "all")) as admin:
+        failed, error = call(admin, "create_machine", **args)
+        assert failed and error["code"] == "bad_request"
+        args["egress"] = {"mode": "allowlist", "hosts": hosts}
+        failed, made = call(admin, "create_machine", **args)
+        assert not failed and made["secrets"] == ["KEY"]
+        assert secret["value"] not in json.dumps(made)
+    with remote(hostbox, mint(hostbox, "own")) as limited:
+        failed, error = call(limited, "create_machine", **args)
+        assert failed and error["code"] == "permission_denied"
+        assert "may not name a secret" in error["message"]
+
+
 def test_an_owner_token_is_refused(hostbox):
     answer = remote(hostbox, owner(hostbox)).post("/mcp", json={})
     assert refusal(answer) == (403, "permission_denied")

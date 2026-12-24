@@ -1,3 +1,5 @@
+"""Restore the host firewall before repairing runtime network rules."""
+
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence

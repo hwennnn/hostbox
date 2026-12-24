@@ -1,3 +1,5 @@
+"""Exchange one-use desktop links for browser access."""
+
 import secrets
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256

@@ -48,7 +48,8 @@ def test_the_cli_says_on_stderr_alone_that_the_wake_started_fresh(
     assert (json.loads(said.out)["stdout"] if argv else said.out) == "hi\n"
     assert via_cli(monkeypatch, capsys, fake.client, *argv).err == ""
     stopped(fake, by_failed_resume=False)
-    assert via_cli(monkeypatch, capsys, fake.client, *argv).err == ""
+    normal = via_cli(monkeypatch, capsys, fake.client, *argv)
+    assert normal.err == "hostbox: t was stopped; started it\n"
 
 
 @pytest.mark.parametrize("failed", [True, False], ids=["failed resume", "stopped"])

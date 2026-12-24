@@ -8,6 +8,7 @@ import socket
 import sys
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_microvm_net import PROXIED, SPEC
@@ -149,10 +150,30 @@ def test_a_vmm_that_connects_and_sends_nothing_fails_its_resume_in_time(
     monkeypatch.setattr(runtime, "_api", api)
     monkeypatch.setattr(runtime, "_reclaim", lambda vm: ended.set() or shutil.rmtree(
         tmp_path / "proc") or shutil.rmtree(runtime._group(vm)) or reclaim(vm))
-    resuming = threading.Thread(target=lambda: got.append(pytest.raises(
-        fc.base.RuntimeUnavailable, resume, runtime, SPEC.network)), daemon=True)
-    resuming.start()  # fmt: skip
-    resuming.join(10)
+
+    def try_resume():
+        # Both socket peers share this process. Shorten the long xdist path
+        # for AF_UNIX and keep the alias alive even if both joins time out.
+        fd = os.open(runtime.jails, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(runtime, "jails", Path(f"/proc/self/fd/{fd}"))
+                with pytest.raises(fc.base.RuntimeUnavailable) as failure:
+                    resume(runtime, SPEC.network)
+                got.append(failure)
+        finally:
+            os.close(fd)
+
+    resuming = threading.Thread(target=try_resume, daemon=True)
+    try:
+        resuming.start()  # fmt: skip
+        resuming.join(10)
+        assert not resuming.is_alive(), "the resume still waits on the handshake"
+    finally:
+        ended.set()
+        if resuming.is_alive():
+            resuming.join(5)
+        assert not resuming.is_alive(), "the peer did not stop after cleanup"
     assert connected == ["m-a"] and got, "the resume still waits on the handshake"
     assert "its memory was not filled (the VMM sent no userfaultfd)" in caplog.text
     assert runtime._read("i-restore") is None and (runtime.images / "m-a").exists()

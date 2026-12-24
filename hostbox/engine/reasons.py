@@ -1,3 +1,5 @@
+"""Redact credentials and bound runtime and guest diagnostics."""
+
 import json
 import re
 

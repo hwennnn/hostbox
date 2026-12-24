@@ -229,13 +229,21 @@ def slots(host: str) -> list[str]:
     return ["hostbox", f"hostbox-{safe}"][:: 1 if host == default() else -1]
 
 
+def program() -> str:
+    """How an MCP client starts this hostbox: by name where PATH finds it, else by the
+    path it was started by, as from a checkout's .venv."""
+    started = Path(sys.argv[0]).absolute()
+    here = started.name == "hostbox" and os.access(started, os.X_OK)
+    return str(started) if here and not shutil.which("hostbox") else "hostbox"
+
+
 def change(args, quiet: bool) -> None:
     """Each client is read first, and nothing changes while one refuses."""
     host = args.name or default()
     if host is None:
         raise refused("no default host: give --name, or run hostbox connect first")
     pinned = load(host).get("machine") if args.add_to is not None else None
-    entry = {"command": shutil.which("hostbox") or "hostbox"}
+    entry = {"command": shutil.which("hostbox") or program()}
     entry["args"] = ["mcp", "--host", host] + (["--machine", pinned] if pinned else [])
     names = slots(host)
     adding = args.add_to is not None

@@ -1,3 +1,5 @@
+"""Decide when inactivity or a deadline calls for a lifecycle action."""
+
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 

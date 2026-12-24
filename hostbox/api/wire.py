@@ -1,3 +1,5 @@
+"""Validate request bodies and translate API field names."""
+
 import json
 import platform
 import re

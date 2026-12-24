@@ -214,13 +214,17 @@ def test_no_pairing_code_off_a_terminal():
     url = "https://host.tail.ts.net"
     lines = host.connect_lines(url, "root", "host", False, never)
     assert "--pair" not in lines
-    assert 'run "sudo hostbox pair" on the host for a code' in lines
+    assert 'run "sudo hostbox pair --host=." on the host for a code' in lines
     on_terminal = host.connect_lines(url, "root", "host", True, lambda: "ABCD2345")
     assert f"hostbox connect {url} --pair ABCD2345" in on_terminal
     ssh = host.connect_lines(None, "ann", "10.0.0.2", True, never)
     assert ssh.splitlines()[0] == "hostbox connect ssh://ann@10.0.0.2"
     assert "hostbox host expose" in ssh
-    assert ssh.splitlines()[1] == "then: hostbox token create laptop"
+    # The line under it is run there, or here as root: the shell here holds no token.
+    assert ssh.splitlines()[1] == (
+        "then: hostbox token create laptop, or on this host: "
+        "sudo hostbox token create laptop"
+    )
     for printed in (lines, on_terminal):
         then = "then, on this host: sudo hostbox token create laptop"
         assert printed.splitlines()[-1] == then

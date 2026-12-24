@@ -1,3 +1,5 @@
+"""Estimate how much more space a sparse guest disk can consume on macOS."""
+
 import shutil
 from collections.abc import Callable
 from pathlib import Path

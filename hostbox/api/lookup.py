@@ -1,3 +1,5 @@
+"""Resolve machine and snapshot references within the caller's scope."""
+
 import secrets
 from collections.abc import Collection
 from contextvars import ContextVar

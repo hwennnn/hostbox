@@ -1,3 +1,5 @@
+"""Serve MCP requests over HTTP for the lifetime of a credential."""
+
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor

@@ -1,3 +1,5 @@
+"""Define repeatable workloads for machine lifecycle and execution timings."""
+
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager

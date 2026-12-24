@@ -17,7 +17,18 @@ def row(entry: dict) -> str:
     return inert(f"{' '.join(fields)} {entry['path']}{mark}")
 
 
+def there(args, path: str | None) -> None:
+    """A path in the machine has no folder to start from, so it is whole, unlike the
+    one here beside it."""
+    if path and not path.startswith("/"):
+        args.parser.error(
+            f"{path} is the machine's side, which starts with /, such as "
+            f"{HOME}/{posixpath.basename(path) or 'out.txt'}"
+        )
+
+
 def ls(client: Client, args) -> None:
+    there(args, args.path)
     found = client.files(args.machine, args.path)
     if args.json:
         print(json.dumps(found, indent=2))
@@ -33,6 +44,7 @@ def ls(client: Client, args) -> None:
 
 @waking
 def pull(client: Client, args) -> None:
+    there(args, args.remote)
     name = posixpath.basename(args.remote)
     if not name:
         args.parser.error(f"{args.remote} names no file")
@@ -58,6 +70,7 @@ def push(client: Client, args) -> None:
     local = Path(args.local)
     if not local.is_file():
         args.parser.error(f"{local} is not a file")
+    there(args, args.remote)
     remote = args.remote or f"{HOME}/{local.name}"
     mode = f"{local.stat().st_mode & 0o777:04o}"
     with local.open("rb") as body:

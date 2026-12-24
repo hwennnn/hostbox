@@ -1,3 +1,6 @@
+"""Verify ownership of existing files and data before changing an install."""
+
+import fcntl
 import json
 import os
 import re
@@ -5,12 +8,13 @@ import shutil
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from fnmatch import fnmatchcase
 from os.path import getsize, isfile, islink, lexists
 from pathlib import Path, PurePosixPath
 from tempfile import mkstemp
 
+from hostbox.dirs import Dirs
 from hostbox.host.box import Box, put, read, temporary
 from hostbox.host.plan import Refused
 from hostbox.host.units import FIREWALL_PATH, GUEST_SLICE, MARK, PINNED, PINS
@@ -312,7 +316,95 @@ def proves_execs(home: Path) -> bool:
     return any("def kept_execs" in path.read_text() for path in code)
 
 
+def checked_record(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > 256):
+        raise foreign(path)
+    return info
+
+
+def guard_restart(box: Box, stopped: ExitStack) -> int:
+    """Exclude PID claims even on a retry after identity retirement."""
+    run = box.at(RUN)
+    pid = run / "hostboxd.pid"
+    try:
+        run.mkdir(mode=0o755, parents=True, exist_ok=True)
+        info = run.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022):
+            raise foreign(run)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            before = checked_record(pid)
+        except FileNotFoundError:
+            # A legacy install may never have started. Leave the empty inode
+            # for the daemon to claim, never invent a PID for an existing pair.
+            if lexists(run / "hostboxd.identity"):
+                raise foreign(pid) from None
+            flags |= os.O_CREAT | os.O_EXCL
+            before = None
+        fd = os.open(pid, flags, 0o600)
+        stopped.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        lock = os.fstat(fd)
+        if ((before and not os.path.samestat(before, lock))
+                or not os.path.samestat(lock, checked_record(pid))):
+            raise foreign(pid)
+        return fd
+    except OSError as error:
+        raise Refused("cannot verify the stopped daemon's PID lock") from error
+
+
+def retire_identity(box: Box, fd: int) -> None:
+    """Retire only a proven publication while guard_restart excludes startup."""
+    where = Dirs(box.at(CONFIG_DIR), box.at(DATA), box.at(RUN))
+    identity = where.run / "hostboxd.identity"
+    pid, url = where.run / "hostboxd.pid", where.run / "hostboxd.url"
+    try:
+        initial = checked_record(identity)
+    except FileNotFoundError:
+        return
+    try:
+        info = where.config.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022):
+            raise foreign(identity)
+        published = checked_record(url)
+        lock = os.fstat(fd)
+        number, address = os.read(fd, 257), url.read_text()
+        endpoint = re.fullmatch(r"http://127[.]0[.]0[.]1:([0-9]{1,5})", address)
+        if (not number.isdigit() or not 0 < int(number) < 2**31
+                or not endpoint or not 0 < int(endpoint[1]) <= 65535):
+            raise foreign(identity)
+
+        # systemd preserves the pair if the next start claims the PID but fails
+        # before publish(). Only a complete older pair can name a previous PID.
+        record = identity.read_text()
+        written = published.st_mtime_ns
+        if initial.st_mtime_ns > written:
+            raise foreign(identity)
+        published_pid = int(number)
+        if written < lock.st_mtime_ns:
+            fields = record.split()
+            if len(fields) != 4:
+                raise foreign(identity)
+            published_pid = int(fields[2])
+        elif initial.st_mtime_ns < lock.st_mtime_ns:
+            raise foreign(identity)
+        if (not 0 < published_pid < 2**31
+                or record != where.binding(published_pid, address)
+                or not os.path.samestat(lock, checked_record(pid))
+                or not os.path.samestat(published, checked_record(url))
+                or not os.path.samestat(initial, checked_record(identity))):
+            raise foreign(identity)
+        identity.unlink()
+    except (OSError, ValueError) as error:
+        raise Refused("cannot verify the stopped daemon's identity") from error
+
+
 RUN_FILES: tuple[tuple[str, Proof], ...] = (
+    ("hostboxd.identity", plain),
     ("hostboxd.pid", plain), ("hostboxd.log", plain), ("hostboxd.url", plain),
     ("egress-*.sock", control_socket), ("uids", uid_claims), ("execs", kept_execs),
 )  # fmt: skip

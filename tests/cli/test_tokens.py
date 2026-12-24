@@ -22,7 +22,8 @@ def test_create_prints_the_value_once(hostbox):
     said = made(hostbox, "laptop-claude")
     lines = said.splitlines()
     assert re.fullmatch(
-        r"Token laptop-claude, scope own, 4 machines, expires \d{4}-\d\d-\d\d\.",
+        r"Token laptop-claude, scope own, 4 machines at most, "
+        r"expires \d{4}-\d\d-\d\d\.",
         lines[0],
     )
     assert lines[1] == "It is shown once."

@@ -1,3 +1,5 @@
+"""Define isolation checks and the observations that determine each result."""
+
 import json
 import os
 import signal
@@ -36,6 +38,8 @@ REFUSED_SYSCALLS = dict.fromkeys(
 
 @dataclass(frozen=True)
 class Attack:
+    """Pair a lab probe with the check that decides whether isolation held."""
+
     row: int
     title: str
     strike: Callable[[Lab, str, int], dict]

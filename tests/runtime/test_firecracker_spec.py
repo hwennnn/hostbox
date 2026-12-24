@@ -239,6 +239,8 @@ def test_a_rootfs_says_its_desktop_memory_and_vcpus_in_its_volume_name(tmp_path)
      None),
     ({"hostbox.vcpus": "0"}, None),
     ({"hostbox.vcpus": "two"}, None),
+    ({"hostbox.vcpus": "9" * 5000}, None),
+    ({"hostbox.min_mem_mib": "9" * 5000}, None),
 ])  # fmt: skip
 def test_export_names_the_volume_for_the_labels_or_refuses(monkeypatch, labels, name):
     said = subprocess.CompletedProcess([], 0, json.dumps(labels), "")
@@ -378,3 +380,29 @@ def test_export_hands_its_tools_the_paths_the_image_declares(monkeypatch, tmp_pa
     assert json.loads(files["/in/volumes.json"]) == paths
     assert tools[0][-3:] == paths and "/in/volumes.list" not in files
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_failed_disk_lock_closes_descriptor(tmp_path, monkeypatch, busy, close_fails):
+    runtime = FirecrackerRuntime("ours", tmp_path, "/usr/bin/true", "/usr/bin/true")
+    runtime._disk("m-a").touch()
+    error = BlockingIOError("busy") if busy else OSError("failed")
+    lock = Mock(side_effect=error)
+    monkeypatch.setattr(fc.fcntl, "flock", lock)
+
+    def close(fd):
+        os.close(fd)
+        if close_fails:
+            raise OSError("close")
+
+    disk_os = Mock(wraps=os, close=close, O_RDONLY=os.O_RDONLY, O_CLOEXEC=os.O_CLOEXEC)
+    monkeypatch.setattr(fc, "os", disk_os)
+    expected = base.DiskBusy if busy else base.RuntimeUnavailable
+    with pytest.raises(expected) as caught:
+        asyncio.run(runtime.save_snapshot("m-a", "sn-a"))
+    assert caught.value.__cause__ is error
+    assert runtime.locks == {}
+    fd = lock.call_args.args[0]
+    with pytest.raises(OSError):
+        os.fstat(fd)

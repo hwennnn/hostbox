@@ -1,3 +1,5 @@
+"""Route input and screen updates while respecting desktop control ownership."""
+
 import asyncio
 import logging
 import re

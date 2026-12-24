@@ -1,3 +1,5 @@
+"""Prepare a Linux host for macOS users."""
+
 import json
 import re
 import sys
@@ -6,9 +8,10 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from hostbox.host import opt
-from hostbox.host.box import Failed
+from hostbox.host.box import Failed, strict
 from hostbox.host.plan import Refused
 from hostbox.host.probe import PORT
 from hostbox.host.steps import Steps
@@ -60,6 +63,10 @@ KEEP_KEYS = (
 LOOPBACK = {"guestIP": "127.0.0.1", "hostIP": "127.0.0.1", "proto": "tcp"}
 REST = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "proto": "any"}
 FORWARDS = [LOOPBACK | {"guestPort": PORT, "hostPort": PORT}, REST | {"ignore": True}]
+
+# How long the guest's own shutdown gets, which stops every machine first, and how
+# long when the word to shut down did not get in.
+SHUTDOWN_SECONDS, UNHEARD_SECONDS = 120, 10
 
 # Each step of the install on this Mac, and those of the installer inside, it heard.
 QUIET_SECONDS = 10
@@ -149,15 +156,66 @@ def step(
     try:
         with STEPS(name, progress):
             heard = streamed if callable(streamed) else passed
-            return run(argv, heard=heard) if streamed else run(argv)
+            return run(argv, heard=heard) if streamed else bounded(run, argv)
     except Failed as why:
         raise Failed(f"{name} failed: {why}. {left}".rstrip(". "), why.out) from why
+
+
+def bounded(run: Run, argv: Sequence[str]) -> str:
+    """Short shutdown probes, with longer deadlines for stop and install work."""
+    if run is strict and argv[0] == "limactl":
+        if argv[1] == "list" or tuple(argv[-2:]) == ("systemctl", "poweroff"):
+            return strict(argv, timeout=15)
+        if argv[1] in ("shell", "stop"):
+            return strict(argv, timeout=300)
+    return run(argv)
 
 
 def found(run: Run) -> dict | None:
     said = step("listing Lima's virtual machines", run, LIST, NOTHING)
     vms = (json.loads(line) for line in said.splitlines() if line.strip())
     return next((vm for vm in vms if vm.get("name") == NAME), None)
+
+
+def status(run: Run, name: str) -> str | None:
+    vms = (json.loads(line) for line in bounded(run, LIST).splitlines() if line.strip())
+    return next((vm.get("status") for vm in vms if vm.get("name") == name), None)
+
+
+def shut_down(run: Run, name: str = NAME, pause: Callable = sleep) -> str | None:
+    """The guest shuts itself down, so its filesystems are unmounted before the
+    virtual machine ends: limactl stop ends one still busy after 30 seconds. What to
+    say when it did not, and Lima ended it."""
+    with STEPS(f"shutting down the virtual machine {name}"):
+        why = asked_to_stop(run, name, pause)
+    if why is None:
+        return None
+    step("stopping the virtual machine", run, ("limactl", "stop", name), "")
+    return (
+        f"the virtual machine {name} did not shut down cleanly: it {why}, so Lima "
+        f"ended it. If hostbox up then fails, {console(name)} says why"
+    )
+
+
+def asked_to_stop(run: Run, name: str, pause: Callable) -> str | None:
+    """None once it is stopped, or why it is not."""
+    if status(run, name) == "Stopped":
+        return None
+    wait, why = SHUTDOWN_SECONDS, f"still ran {SHUTDOWN_SECONDS} seconds later"
+    try:
+        bounded(run, (*SHELL[:-1], name, "sudo", "systemctl", "poweroff"))
+    except Failed as failed:  # The shutdown may also have cut this very line.
+        wait, why = UNHEARD_SECONDS, f"could not be asked ({failed})"
+    deadline = monotonic() + wait
+    while monotonic() < deadline:
+        if status(run, name) == "Stopped":
+            return None
+        pause(1)
+    return why
+
+
+def console(name: str = NAME) -> str:
+    return f"the end of ~/.lima/{name}/serialv.log"
 
 
 def created(run: Run, vm: Vm) -> None:
@@ -268,7 +326,8 @@ def bootstrap(
                         print(line)
     finally:
         with suppress(Failed), STEPS("removing the copies of the release"):
-            run((*SHELL, "sudo", "rm", "-rf", work, f"{GUEST}{tarball.name}"))
+            remove = (*SHELL, "sudo", "rm", "-rf", work, f"{GUEST}{tarball.name}")
+            bounded(run, remove)
 
 
 def lima_1(said: str) -> bool:

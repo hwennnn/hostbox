@@ -50,4 +50,7 @@ def test_hosts_md_says_which_rows_ran():
         named = {"ubuntu": "Ubuntu", "debian": "Debian", "rocky": "Rocky Linux"}[system]
         said = f"{named} {version}" + " on Firecracker" * bool(firecracker)
         assert said in section, path.name
-    assert re.search(r"release 0\.1\.0 built from commit [0-9a-f]{8}", section)
+    assert "release 0.1.0" in section
+    assert "2026-12-09" in section and "2026-12-12" in section
+    assert "](../perf/first-task/README.md)" in section
+    assert not re.search(r"commit [0-9a-f]{8}", section)

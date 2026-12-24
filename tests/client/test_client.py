@@ -265,12 +265,32 @@ def test_from_env_reads_the_environment_then_the_token_file(monkeypatch, tmp_pat
     assert (Client.from_env().url, Client.from_env().token) == (URL, None)
     (tmp_path / ".hostbox").mkdir()
     (tmp_path / ".hostbox/token").write_text("hbo_file\n")
+    assert Client.from_env().token is None
+    (tmp_path / ".hostbox/hostboxd.pid").write_text("42")
+    (tmp_path / ".hostbox/hostboxd.url").write_text(URL)
+    monkeypatch.setattr(module, "holder", lambda _: 42)
     assert Client.from_env().token == "hbo_file"
     monkeypatch.setenv("HOSTBOX_TOKEN", "hbo_env")
     monkeypatch.setenv("HOSTBOX_URL", "http://127.0.0.1:1")
     assert (Client.from_env().url, Client.from_env().token) == (
         "http://127.0.0.1:1", "hbo_env",
     )  # fmt: skip
+
+
+def test_the_token_of_a_hostboxd_at_another_port_goes_to_that_port(
+    monkeypatch, tmp_path
+):
+    for name in ("HOSTBOX_URL", "HOSTBOX_TOKEN", "HOSTBOX_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".hostbox").mkdir()
+    (tmp_path / ".hostbox/token").write_text("hbo_file\n")
+    (tmp_path / ".hostbox/hostboxd.pid").write_text("42")
+    (tmp_path / ".hostbox/hostboxd.url").write_text("http://127.0.0.1:8931")
+    monkeypatch.setattr(module, "holder", lambda _: 42)
+    assert Client.from_env().url == "http://127.0.0.1:8931"
+    monkeypatch.setenv("HOSTBOX_TOKEN", "hba_given")
+    assert Client.from_env().url == URL
 
 
 def test_a_proxy_in_the_environment_never_sees_the_token(monkeypatch):
@@ -351,4 +371,5 @@ def test_a_stream_names_a_stopped_vm_and_tells_nobody_to_call_again(call):
     client, _ = scripted(refused_connect())
     with pytest.raises(HostboxError) as caught:
         call(client)
-    assert "lost hostboxd" in caught.value.message
+    # Nothing took the connection, so nothing ran, and it is safe to try again.
+    assert "cannot reach hostboxd" in caught.value.message and caught.value.retryable

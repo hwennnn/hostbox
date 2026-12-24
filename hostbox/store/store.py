@@ -1,3 +1,5 @@
+"""Serialize SQLite writes and expose consistent transactional reads."""
+
 import asyncio
 import fcntl
 import hashlib
@@ -203,6 +205,8 @@ def _row(record: Any) -> dict[str, object]:
 
 @dataclass(frozen=True, slots=True)
 class Transaction:
+    """Read or change rows within the lifetime of a store context manager."""
+
     _conn: sqlite3.Connection
     moved: set[str] = field(default_factory=set)  # operations, batches it wrote
     committed: list[bool] = field(default_factory=list)  # [True] once COMMIT returned
@@ -780,6 +784,12 @@ class _Batch:
 
 
 class Store:
+    """Own the SQLite connections and serialize writes for one host.
+
+    Use read() for a short snapshot and await write() for a state change.
+    A commit makes the change visible. flush() makes it durable.
+    """
+
     def __init__(self, path: Path):
         self._lock = RLock()
         self._conn = sqlite3.connect(
@@ -876,10 +886,11 @@ class Store:
         yield from reversed(rows)
 
     async def _kept(self) -> int:
-        """A batch a commit, and the next asked for only once one lands, so a write
-        waits behind one batch at most, and only while a whole batch or an entry
-        keep_noted was asked for is held. A batch is held until it commits: one that
-        fails goes back in front, for the next tick."""
+        """Queue one audit batch at a time so other writes can interleave.
+
+        Retry an uncommitted batch first on the next tick. If the commit succeeded
+        but a later callback failed, retrying would duplicate those entries.
+        """
         gone = 0
         while True:
             take = min(AUDIT_BATCH, len(self._noted))
@@ -900,8 +911,9 @@ class Store:
             if self._unsaid:
                 lost, self._unsaid = self._unsaid, 0
                 logging.warning("%d entries of the audit trail were lost", lost)
-            owed = len(self._noted) - (self._count - self._asked)
-            if owed <= 0 and len(self._noted) < AUDIT_BATCH:
+            arrivals_since_request = self._count - self._asked
+            requested_entries_left = len(self._noted) > arrivals_since_request
+            if not requested_entries_left and len(self._noted) < AUDIT_BATCH:
                 return gone
 
     @contextmanager
@@ -1019,6 +1031,7 @@ class Store:
         self, step: Callable[[Transaction], T],
         then: Callable[[T], None] | None = None, *, records: bool = False,
     ) -> T:  # fmt: skip
+        """Wait for a queued write. Cancelling the caller leaves the write queued."""
         job = self.submit(step, then, records=records)
         return await asyncio.shield(asyncio.wrap_future(job))
 

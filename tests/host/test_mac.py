@@ -384,3 +384,35 @@ def test_the_installer_inside_asks_on_the_mac_or_takes_its_yes(
     out, err = capsys.readouterr()
     assert ran == runs and err.count(mac.NEEDS_YES) == refused
     assert given or out.index("Now: ") < out.index("New: ")
+
+
+def test_shutdown_bounds_strict_list_and_shell(monkeypatch):
+    import subprocess
+
+    from hostbox.host.box import strict
+
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((argv[1], kwargs.get("timeout")))
+        state = "Running" if len(seen) == 1 else "Stopped"
+        out = json.dumps({"name": mac.NAME, "status": state})
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert mac.asked_to_stop(strict, mac.NAME, lambda _: None) is None
+    assert [verb for verb, _ in seen] == ["list", "shell", "list"]
+    assert all(seconds and 0 < seconds <= 30 for _, seconds in seen)
+
+
+def test_a_list_timeout_is_a_host_failure(monkeypatch):
+    import subprocess
+
+    from hostbox.host.box import strict
+
+    def hung(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hung)
+    with pytest.raises(Failed, match="timed out"):
+        mac.status(strict, mac.NAME)

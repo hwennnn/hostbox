@@ -3,7 +3,7 @@ import sys
 from argparse import Namespace
 from time import sleep
 
-from hostbox.cli.commands import given, piped_text, show, table
+from hostbox.cli.commands import given, piped_text, settled, show, table
 from hostbox.cli.terminal import inert, write
 from hostbox.client.client import Client, HostboxError, made_here
 from hostbox.client.wake import woken
@@ -15,22 +15,36 @@ MIB = 2**20
 NO_SAMPLES = "no samples: a running machine gets one every 30 seconds"
 CUT = "hostbox: output was cut at 1 MiB a stream; --stream gets all of it"
 NOT_TEXT = "stdin must be UTF-8 text; hostbox push MACHINE FILE sends a file as it is"
-NO_PROCESS_LOG = "hostbox: process 1's output has no route yet; these are operations"
+NO_PROCESS_LOG = (
+    "hostbox: these are hostbox's own steps for {}, not a program's output: hostbox "
+    "jobs start runs a program and keeps its output, and jobs logs shows it"
+)
+WOKE = {"start": "was stopped; started it", "resume": "was suspended; resumed it"}
 
 
-def fresh(said: str) -> None:
-    print(f"hostbox: {said}", file=sys.stderr)
+def wake(client: Client, machine: str, call, seconds=None):
+    """Before the retry, prefer the lost-memory warning over the usual wake notice."""
+    notices, wake_info = [], {}
+
+    def attempt(left, ref):
+        if wake_info:
+            usual = f"{machine} {WOKE[wake_info['type']]}"
+            message = notices[0] if notices else usual
+            print(inert(f"hostbox: {message}"), file=sys.stderr)
+        return call(left, ref)
+
+    return woken(client, machine, attempt, seconds, notices.append, wake_info.update)
 
 
 def waking(run):
     """Wake a stopped or suspended machine that refuses the command, and run it once
     more. The CLI waits for the wake as long as hostbox start does."""
 
-    def woke(client: Client, args) -> int | None:
-        return woken(client, args.machine, lambda _, ref: run(client, on(args, ref)),
-                     None, fresh)  # fmt: skip
+    def once(client: Client, args) -> int | None:
+        return wake(client, args.machine,
+                    lambda _, ref: run(client, on(args, ref)))  # fmt: skip
 
-    return woke
+    return once
 
 
 def on(args, machine: str):
@@ -105,7 +119,7 @@ def exec_(client: Client, args) -> int:
         return code
 
     try:
-        return woken(client, args.machine, once, None, fresh)
+        return wake(client, args.machine, once)
     except KeyboardInterrupt:
         print("hostbox: interrupted; the command is killed", file=sys.stderr)
         return 1
@@ -134,9 +148,12 @@ def cleaned(client: Client, args, machine: dict) -> bool:
 
 def run(client: Client, args) -> int:
     try:
-        machine = client.settle(client.create(run_body(args)))
+        machine = settled(client, client.create(run_body(args)))
     except HostboxError as error:
-        print(inert(f"hostbox: {error.message} ({error.code})"), file=sys.stderr)
+        from hostbox.cli import hints  # only here, since an exec needs it no other time
+
+        said = f"hostbox: {hints.reworded(error.message, args)} ({error.code})"
+        print(inert(said) + hints.lines(error, args, args.typed), file=sys.stderr)
         return CANNOT_RUN
     body = command(args.command) | {"timeoutSeconds": args.timeout}
     try:
@@ -181,7 +198,7 @@ def egress(client: Client, args) -> None:
 
 
 def logs(client: Client, args) -> None:
-    print(NO_PROCESS_LOG, file=sys.stderr)
+    print(inert(NO_PROCESS_LOG.format(args.machine)), file=sys.stderr)
     asked = {"machineId": client.machine(args.machine)["id"], "limit": args.tail}
     seen = set()
     while True:

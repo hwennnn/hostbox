@@ -43,9 +43,9 @@ def _restarted(runtime, root) -> FirecrackerRuntime:
 
 
 @pytest.fixture
-def host(tmp_path, monkeypatch):
-    """Three machines with disks, two of them with an instance."""
+def disks(tmp_path, monkeypatch):
     monkeypatch.setattr(uid_claims, "CLAIMS", tmp_path / "uids")
+    monkeypatch.setattr(fc, "NETNS", tmp_path / "netns")
     monkeypatch.setattr(fc, "_run", lambda *argv: None)
     monkeypatch.setattr(os, "fchown", lambda *_: None)
     runtime = _runtime(tmp_path)
@@ -54,9 +54,15 @@ def host(tmp_path, monkeypatch):
     (tmp_path / "templates" / "vmlinux-1").write_bytes(b"kernel")
     for machine in ("m-a", "m-b", "m-c"):
         runtime._disk(machine).write_bytes(f"file on {machine}".encode())
-    for machine in ("m-a", "m-b"):
-        asyncio.run(runtime.ensure_instance(_spec(machine)))
     return runtime
+
+
+@pytest.fixture
+def host(disks):
+    """Three machines with disks, two of them with an instance."""
+    for machine in ("m-a", "m-b"):
+        asyncio.run(disks.ensure_instance(_spec(machine)))
+    return disks
 
 
 @pytest.mark.parametrize("reboot", [False, True], ids=["restart", "reboot"])
@@ -90,11 +96,33 @@ def test_an_unreadable_record_ends_its_instance_and_keeps_its_disk(
     assert again._disk("m-c").read_bytes() == b"file on m-c"
 
 
-def test_a_record_is_written_through_the_durable_helper(host, monkeypatch):
-    written = []
-    monkeypatch.setattr(durable, "write", lambda path, data: written.append(path))
-    asyncio.run(host.ensure_instance(_spec("m-c")))
-    assert written == [host._record("i-m-c")]
+def test_a_record_is_written_through_the_durable_helper(disks, tmp_path, monkeypatch):
+    proc = tmp_path / "proc"
+    info = proc / "1/mountinfo"
+    boot = proc / "sys/kernel/random/boot_id"
+    info.parent.mkdir(parents=True)
+    boot.parent.mkdir(parents=True)
+    boot.write_text("boot-a\n")
+    run = "26 25 0:23 / /run rw - tmpfs tmpfs rw\n"
+    info.write_text(run)
+    monkeypatch.setattr(fc.net, "PROC", proc)
+    written, write = [], durable.write
+
+    def record(path, data):
+        written.append(path)
+        write(path, data)
+
+    monkeypatch.setattr(durable, "write", record)
+    asyncio.run(disks.ensure_instance(_spec("m-a")))
+    marker = tmp_path / "netns-mount"
+    assert written == [disks._record("i-m-a"), marker]
+    assert marker.read_text() == "boot-a\n"
+
+    # Model the bind left by the first successful ip netns add.
+    info.write_text(run + "612 26 0:23 /netns /run/netns rw - tmpfs tmpfs rw\n")
+    written.clear()
+    asyncio.run(disks.ensure_instance(_spec("m-c")))
+    assert written == [disks._record("i-m-c")]
 
 
 def test_the_helper_syncs_the_file_then_renames_then_syncs_the_folder(

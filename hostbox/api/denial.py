@@ -1,3 +1,5 @@
+"""Mark a refused WebSocket handshake complete after its last response byte."""
+
 from uvicorn.protocols.websockets.websockets_sansio_impl import (
     WebSocketsSansIOProtocol,
 )

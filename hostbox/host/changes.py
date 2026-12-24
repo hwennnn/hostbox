@@ -1,3 +1,5 @@
+"""Describe the effects of a proposed install on existing workloads."""
+
 from hostbox.host import dirty, docker_ce
 from hostbox.host.box import Box
 from hostbox.host.checks import pool_made, workload_summary

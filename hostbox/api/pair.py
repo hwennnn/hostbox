@@ -1,3 +1,5 @@
+"""Exchange short-lived pairing codes for access to a host."""
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256

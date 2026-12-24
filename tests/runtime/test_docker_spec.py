@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 from contextlib import suppress
 from unittest.mock import AsyncMock, Mock
@@ -1004,6 +1005,25 @@ def test_templates_are_the_images_template_build_tagged():
             min_mem_mib=256, vcpus=2,
         ),
     ]  # fmt: skip
+
+
+@pytest.mark.skipif(not sys.get_int_max_str_digits(), reason="no integer digit limit")
+def test_unreadable_cpu_count_does_not_hide_other_templates():
+    image = {
+        "Id": f"sha256:{'a' * 64}",
+        "Labels": {"hostbox.template": "base"},
+        "RepoTags": ["hostbox-template-base:latest"],
+    }
+    too_long = "9" * (sys.get_int_max_str_digits() + 1)
+    bad = {
+        "Id": f"sha256:{'b' * 64}",
+        "Labels": {"hostbox.template": "bad", "hostbox.vcpus": too_long},
+        "RepoTags": ["hostbox-template-bad:latest"],
+    }
+    engine = Mock()
+    engine.request = AsyncMock(return_value=(200, [bad, image]))
+    listed = asyncio.run(DockerRuntime("ours", engine).list_templates())
+    assert [template.id for template in listed] == ["base"]
 
 
 def test_an_image_listed_by_the_label_filter_without_the_label_is_no_template():

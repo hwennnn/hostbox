@@ -1,3 +1,5 @@
+"""Evaluate load measurements against service targets and render the table."""
+
 import json
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path

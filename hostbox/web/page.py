@@ -1,3 +1,4 @@
+import os
 import re
 from datetime import datetime
 from html import escape
@@ -18,6 +19,11 @@ HELD = {"owner": "Run this on the computer that holds it; until then its owner "
         "verbs ask for sudo."}
 REACH = {"local": "this computer", "tailnet": "tailnet", "public": "public"}
 DOT = {"running": "g", "queued": "v", "suspended": "b", "stopped": "", "error": "r"}
+REAP = (
+    "Stop what is idle or past its run time, and delete what is past its date, now "
+    "rather than at the next check"
+)
+DRAIN = "Before an upgrade or a reboot: stop every machine, and start none until Resume"
 ORDER = {"error": 0, "running": 1, "suspended": 3, "stopped": 3}
 NONE = '<span class="muted">–</span>'
 DAY, WEEK = 86400, 7 * 86400
@@ -49,7 +55,10 @@ def screen(name: str, id: str, framed: bool = False) -> str:
 
 
 def signin(hostname: str) -> str:
-    return shell(hostname, T["signin"].format(name=escape(hostname)))
+    """The installed service is root's, and so is the token `hostbox pair` reads there,
+    unless the computer it is typed on holds the owner's credential, as a Mac does."""
+    how = T["ashost" if os.geteuid() == 0 else "asself"]
+    return shell(hostname, T["signin"].format(name=escape(hostname), how=how))
 
 
 def short(seconds: float) -> str:
@@ -72,12 +81,15 @@ def when(at: str | None, now: datetime, ahead=False, never=NONE, ago="") -> str:
     return f'<span title="{then:%Y-%m-%d %H:%M:%S}">{shown}</span>'
 
 
-def act(label: str, do: str, cls: str = "act", **data: str | None) -> str:
+def act(
+    label: str, do: str, cls: str = "act", title: str = "", **data: str | None
+) -> str:  # fmt: skip
     """A control: pool.js sends `do`, after asking `ask` on the page if given.
     `again` marks one whose request may be sent twice with no more effect: a
     stop replays its key, and a revoked token makes nothing new to stop."""
     data.setdefault("yes", label)
     more = "".join(f' data-{k}="{escape(v)}"' for k, v in data.items() if v)
+    more += f' title="{escape(title)}"' if title else ""
     return f'<button class="{cls}" data-do="{do}"{more}>{escape(label)}</button>'
 
 
@@ -358,7 +370,7 @@ def pool(
     banner = T["draining"].format(resume=resume) if host["draining"] else ""
     up = plural(pool["machines"]["running"], "running machine")
     drain = "" if host["draining"] else act(
-        "Drain", "POST /v1/admin/drain", "btn danger hide-s",
+        "Drain", "POST /v1/admin/drain", "btn danger hide-s", DRAIN,
         ask=f'Drain {host["hostname"]}? New starts are refused and {up} stop.',
     )  # fmt: skip
     if not banner and mcp.get("reach") == "public":
@@ -373,8 +385,9 @@ def pool(
     body = T["pool"].format(
         banner=banner, cards=figures(host, pool, tokens, machines, now),
         needs=needs(host, pool, tokens, machines, now),
-        machine_count=len(machines), token_count=len(tokens),
-        host_acts=act("Reap now", "POST /v1/admin/reap", "btn hide-s") + drain,
+        machine_count=len(machines), token_count=sum(live(t, now) for t in tokens),
+        host_acts=act(
+            "Reap now", "POST /v1/admin/reap", "btn hide-s", REAP) + drain,
         machines=T["machines"].format(rows=rows) if machines else empty(
             said="No machines yet.", command="hostbox create --name first"),
         tokens=T["tokens"].format(rows=listed) if tokens else empty(

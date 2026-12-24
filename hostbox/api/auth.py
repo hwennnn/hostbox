@@ -1,3 +1,5 @@
+"""Authenticate callers and enforce browser, origin and route restrictions."""
+
 import asyncio
 import hashlib
 import hmac
@@ -327,7 +329,8 @@ def refuse_past_limit(tx, adding: int = 1) -> None:
     if token and token.scope is Scope.OWN:
         held = tx.count_machines_of(token.id)
         if held + adding > token.max_machines:
-            said = f"this token's machine limit is reached: it holds {held}"
+            said = f"this token's machine limit is reached: it holds {held} "
+            said += f"of {token.max_machines}"
             raise ApiError(Http.QUOTA_EXCEEDED, said)
 
 

@@ -1,0 +1,97 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+# A tag makes a draft release once every gate is green on the tagged commit. A person
+# publishes it. A run by hand on a branch builds everything and makes no draft.
+jobs:
+  gates:
+    uses: ./.github/workflows/check.yml
+    with:
+      release: true
+
+  guest:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+      - run: uv sync --locked
+      - run: make kernel
+      - run: make agent AGENT_OUT=out/hostbox-agent
+      - run: uv run hostbox template build base
+      - run: uv run hostbox template export base --agent out/hostbox-agent -o out/base.ext4
+      - name: Name the kernel in the release notes
+        run: |
+          . templates/kernel/pin
+          echo "Guest kernel: Linux $KERNEL_TAG, ${{ matrix.arch }}." | tee out/release-notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-${{ matrix.arch }}
+          path: |
+            out/kernel
+            out/base.ext4
+            out/release-notes.md
+
+  tarball:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, flags: --clients }
+          - { arch: arm64, runner: ubuntu-24.04-arm, flags: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: scripts/release.sh ${{ matrix.flags }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tarball-${{ matrix.arch }}
+          path: out/release/*.tar.gz
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [gates, guest, tarball]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tarball-*
+          path: out/release
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: guest-*
+          path: out/guest
+      - run: scripts/release-guest.sh out/guest out/release
+      - run: scripts/release-sums.sh out/release --final
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "the tag is not v$version" >&2; exit 1; }
+          cat out/guest/*/release-notes.md >out/notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "hostbox $version" --notes-file out/notes.md out/release/*

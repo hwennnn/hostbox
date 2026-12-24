@@ -155,9 +155,9 @@ def test_a_parser_error_cannot_drive_a_terminal(said, capsys):
     assert "\x1b" not in capsys.readouterr().err
 
 
-def test_the_delete_prompt_cannot_drive_a_terminal(monkeypatch):
-    asked = []
+def test_the_delete_prompt_cannot_drive_a_terminal(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr("builtins.input", lambda text: asked.append(text) or "n")
+    monkeypatch.setattr("builtins.input", lambda: "n")
     assert not confirmed(SimpleNamespace(yes=False), EVIL)
-    assert CLEAR not in asked[0]
+    asked = capsys.readouterr().err
+    assert "Delete " in asked and CLEAR not in asked

@@ -1,3 +1,5 @@
+"""Buffer command output and pace the producer while a reader is active."""
+
 import asyncio
 from dataclasses import replace
 

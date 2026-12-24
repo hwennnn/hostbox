@@ -25,3 +25,13 @@ def test_files_does_not_wake(hostbox):
     assert hostbox("create", "--name", "t", "--stopped").returncode == 0
     assert hostbox("files", "t").returncode == 1
     assert state(hostbox) == "stopped"
+
+
+def test_a_wake_is_said_on_stderr_and_only_once(hostbox):
+    assert hostbox("create", "--name", "t", "--stopped").returncode == 0
+    ran = hostbox("exec", "t", "--", "echo hi")
+    assert (ran.stdout, ran.stderr) == ("hi\n", "hostbox: t was stopped; started it\n")
+    assert hostbox("exec", "t", "--", "echo hi").stderr == ""
+    assert hostbox("suspend", "t").returncode == 0
+    listed = hostbox("jobs", "ls", "t")
+    assert listed.stderr == "hostbox: t was suspended; resumed it\n"

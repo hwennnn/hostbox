@@ -1,3 +1,5 @@
+"""Describe the features a runtime can offer a machine."""
+
 from dataclasses import dataclass
 
 

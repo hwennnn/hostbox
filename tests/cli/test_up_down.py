@@ -81,6 +81,7 @@ def test_up_refuses_a_data_directory_it_does_not_own(tmp_path, monkeypatch):
     monkeypatch.setattr("hostbox.daemon.uvicorn.Server.run", failing)
     monkeypatch.setattr("os.getuid", lambda: os.geteuid() + 1)
     (tmp_path / ".hostbox").mkdir(mode=0o755)
+    (tmp_path / ".hostbox").chmod(0o755)
     with pytest.raises(CannotStart, match="does not own"):
         up("fake")
     assert mode_of(tmp_path / ".hostbox") & 0o777 != 0o700
@@ -506,3 +507,17 @@ def test_made_by_on_a_newer_database_is_the_same_refusal(install, capsys):
     assert main(["host", "made-by", "docker"]) == REFUSED
     said = capsys.readouterr().err
     assert said.count("\n") == 1 and "newer than this release" in said
+
+
+def test_with_no_host_saved_a_wrong_token_says_where_it_went_and_what_to_do(
+    rig, monkeypatch
+):
+    detach(rig)
+    url, unnamed = rig.url, {k: v for k, v in rig.env().items() if k != "HOSTBOX_URL"}
+    assert rig("ls").returncode == 0
+    monkeypatch.setattr(rig, "env", lambda **extra: unnamed | extra)
+    assert rig("ls").returncode == 0  # Its own port, not 8817.
+    (rig.home / ".hostbox/token").write_text("hbo_another\n")
+    refused = rig("ls")
+    assert refused.returncode == 3 and f"went to {url}" in refused.stderr
+    assert "hostbox connect" in refused.stderr

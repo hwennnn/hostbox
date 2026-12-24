@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import signal
 import sys
@@ -17,7 +18,11 @@ NO_TOKEN = (
     "no token: run hostbox connect, set HOSTBOX_TOKEN, or run hostbox up to make {}"
 )
 CONNECT = "; or run hostbox connect to save a host"
-NO_ACCESS = "no access to {}: this takes root on this host, so try sudo"
+UNSAVED = (
+    ". No host is saved here, so this went to {}: hostbox connect saves the one you "
+    "mean, or HOSTBOX_URL names it"
+)
+NO_ACCESS = "no access to {}: check permissions on the selected host"
 USAGE, AUTH, NOT_FOUND, LIMIT, RETRYABLE = 2, 3, 4, 5, 75
 
 
@@ -49,19 +54,30 @@ def failed(error: HostboxError, args) -> int:
     if args.json:
         print(json.dumps({"error": error.error}, indent=2))
     else:
-        print(explain(error), file=sys.stderr)
+        from hostbox.cli import hints
+
+        after = hints.lines(error, args, getattr(args, "typed", ""))
+        error.message = hints.reworded(error.message, args)
+        print(explain(error) + after, file=sys.stderr)
     return exit_code(error)
 
 
 def as_root(argv: list[str], host: str | None) -> str:
-    """The command again under sudo, where HOME holds no saved host."""
-    kept: list[str] = []
-    for word in argv:
-        if host and word == host and kept[-1:] == ["--host"]:
-            kept.pop()
-        elif word != f"--host={host}":
-            kept.append(word)
-    return shlex.join(["sudo", "hostbox", *kept])
+    """Only repeat a command against the installed service with no target override."""
+    from hostbox.client.client import DEFAULT_URL
+    from hostbox.dirs import INSTALL
+
+    overrides = ("HOSTBOX_URL", "HOSTBOX_HOST", "HOSTBOX_TOKEN")
+    if host or any(os.environ.get(key) for key in overrides):
+        return ""
+    if dirs() != INSTALL:
+        return ""
+    try:
+        if (INSTALL.run / "hostboxd.url").read_text().strip() != DEFAULT_URL:
+            return ""
+    except (OSError, ValueError):
+        return ""
+    return shlex.join(["sudo", "hostbox", *argv])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     # and never runs httpx's; a program that imports the client is left alone.
     sys.modules.setdefault("httpx._main", None)
     from hostbox.cli import acting
-    from hostbox.client.client import HostboxError, made_here
+    from hostbox.client.client import HostboxError, made_here, own_url
     from hostbox.client.hosts import chosen, reach, saved
 
     try:
@@ -88,15 +104,20 @@ def main(argv: list[str] | None = None) -> int:
         if host:
             signal.signal(signal.SIGTERM, leave)
             signal.signal(signal.SIGHUP, leave)
-        typed, agent = as_root(argv, args.host), getattr(args, "agent", False)
-        with reach(host, typed, agent) as client:
+        args.typed = as_root(argv, host)
+        with reach(host, args.typed, getattr(args, "agent", False)) as client:
             acting.choose(client, args)
             code = args.run(client, args) or 0
             acting.made(args, code)
             return code
     except HostboxError as error:
-        if error.code == "host_unavailable" and not args.here and not saved():
-            error.message = error.error["message"] = error.message + CONNECT
+        if not args.here and not saved():
+            if error.code == "host_unavailable":
+                error.message = error.error["message"] = error.message + CONNECT
+            named = any(os.environ.get(f"HOSTBOX_{x}") for x in ("URL", "TOKEN"))
+            if error.code == "invalid_key" and not named:
+                said = error.message + UNSAVED.format(own_url())
+                error.message = error.error["message"] = said
         return failed(error, args)
     except PermissionError as why:
         said = made_here("permission_denied", NO_ACCESS.format(why.filename), False)

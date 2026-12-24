@@ -1,3 +1,5 @@
+"""Render service units and system settings for the selected pool."""
+
 from collections.abc import Sequence
 
 from hostbox.host.plan import Pool, SharedKernel, VirtualMachine

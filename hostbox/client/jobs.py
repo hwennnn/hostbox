@@ -1,3 +1,5 @@
+"""Manage background jobs through the guest's job helper."""
+
 from base64 import b64decode
 from codecs import getincrementaldecoder
 from collections.abc import Callable, Iterator
