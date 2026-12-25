@@ -2,16 +2,22 @@ import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 
 import pytest
 from install_fakes import FACTS, vm_release_at
+from test_store import MACHINE as ROW
+from test_store import NOW
 
+from hostbox.domain import types as t
 from hostbox.host import boot
 from hostbox.host import install as host
 from hostbox.host.release import sha256
+from hostbox.store.store import Store
 
 BARE = replace(FACTS, docker_version="", quota_mount=False, data_mounted=False)
 MACHINE, SNAPSHOT, DELETED, NOTHING = ("1" * 64, "2" * 64, "3" * 64, "4" * 64)
+UNREAD = "Disks and snapshots made since the upgrade stay"  # it could not read which
 
 
 @pytest.fixture
@@ -25,16 +31,19 @@ def templates(box, machine, tmp_path, monkeypatch):
     for digest in (MACHINE, SNAPSHOT, DELETED, NOTHING):
         (folder / f"base-{digest}.ext4").write_bytes(b"x" * 2**21)
     (folder / "vmlinux-6.1.100").write_bytes(b"an older kernel")
-    with closing(sqlite3.connect(folder.parent / "hostbox.sqlite3")) as data, data:
-        data.execute("DROP TABLE machines")
-        data.execute("DROP TABLE snapshots")
-        data.execute("CREATE TABLE machines (template_id, template_version, state)")
-        data.execute("CREATE TABLE snapshots (template_id, template_version)")
-        data.executemany(
-            "INSERT INTO machines VALUES ('base', ?, ?)",
-            [(MACHINE[:12], "stopped"), (DELETED[:12], "deleted")],
-        )
-        data.execute("INSERT INTO snapshots VALUES ('base', ?)", (SNAPSHOT[:12],))
+    # Whole rows: a rollback that cannot read them waits out SQLite's busy timeouts.
+    with closing(Store(folder.parent / "hostbox.sqlite3")) as store:
+        with store.transaction() as tx:
+            for id, digest, state in (
+                ("m_stopped", MACHINE, "stopped"), ("m_deleted", DELETED, "deleted"),
+            ):  # fmt: skip
+                row = dict(id=id, name=id[2:], template_version=digest[:12])
+                tx.insert_machine(t.Machine(**ROW | row | dict(state=state)))
+            tx.insert_snapshot(t.Snapshot(
+                id="sn_kept", name="kept", machine_id="m_stopped", template_id="base",
+                template_version=SNAPSHOT[:12], disk_gib=1, size_bytes=1,
+                state=t.SnapshotState.READY, created_at=NOW,
+            ))  # fmt: skip
     return folder
 
 
@@ -59,13 +68,35 @@ def test_a_rootfs_a_machine_or_a_snapshot_names_outlives_the_upgrade(
 
 
 def test_the_rootfs_and_kernel_a_rollback_returns_to_are_kept(
-    box, machine, templates, newer, tmp_path
+    box, templates, newer, tmp_path, capsys
 ):
     old = rootfs(vm_release_at(tmp_path / "again"))
     host.upgrade(box, newer, FACTS)
     assert {old, rootfs(newer), "vmlinux-6.1.188"} <= names(templates)
     assert host.rollback(box) == "0.1.0"
     assert old in names(templates)
+    assert UNREAD not in capsys.readouterr().out
+
+
+def test_a_rollback_returns_to_the_old_root_though_the_database_cannot_be_read(
+    box, templates, newer, tmp_path, monkeypatch, capsys
+):
+    """A machines table with no ids: the rollback reads it, fails, and goes on. The
+    read that failed can hold its lock, so SQLite is told not to wait for it."""
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    with closing(sqlite3.connect(templates.parent / "hostbox.sqlite3")) as data, data:
+        data.execute("DROP TABLE machines")
+        data.execute("CREATE TABLE machines (template_id, template_version, state)")
+        data.execute("INSERT INTO machines VALUES ('base', '1', 'stopped')")
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+    assert host.rollback(box) == "0.1.0"
+    assert UNREAD in capsys.readouterr().out
+    assert newest(templates) == old
+    with closing(sqlite3.connect(templates.parent / "hostbox.sqlite3")) as restored:
+        assert set(restored.execute("SELECT id FROM machines")) == {
+            ("m_stopped",), ("m_deleted",)
+        }
 
 
 def test_an_upgrade_removes_what_nothing_names_and_says_how_much(

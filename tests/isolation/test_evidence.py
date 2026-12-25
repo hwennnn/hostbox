@@ -95,20 +95,36 @@ def docker_refuses(argv, **_):
     raise subprocess.CalledProcessError(1, argv)
 
 
+@pytest.fixture
+def waited(monkeypatch):
+    """A simulated guest responds immediately. Record the delays it requests."""
+    seconds = []
+    monkeypatch.setattr(attacks, "sleep", seconds.append)
+    monkeypatch.setattr(microvm, "sleep", seconds.append)
+    return seconds
+
+
+def waits_of(name):
+    """Row 8 watches a calm neighbour before it floods. No other row gets to a wait
+    of its own when its attack does not run."""
+    return [attacks.CALM_SECONDS] if name == "io_flood" else []
+
+
 @pytest.mark.parametrize("name", ALL)
 @pytest.mark.parametrize("failure", FAILURES)
-def test_an_attack_that_did_not_run_is_an_error(name, failure, monkeypatch):
+def test_an_attack_that_did_not_run_is_an_error(name, failure, monkeypatch, waited):
     if (name, failure) == ("exec_flood", "garbled"):
         pytest.skip("this row reads raw output, so nothing here can be garbled")
     monkeypatch.setattr(attacks.subprocess, "run", docker_refuses)
     with pytest.raises(DidNotRun):
         lab_where(lambda *_: FAILURES[failure]).strike(ALL[name], 1)
+    assert waited == waits_of(name)
 
 
 @pytest.mark.parametrize("name", MICROVM)
 @pytest.mark.parametrize("failure", FAILURES)
 def test_an_attack_on_a_microvm_that_did_not_run_is_an_error(
-    name, failure, tmp_path, monkeypatch
+    name, failure, tmp_path, monkeypatch, waited
 ):
     if (name, failure) == ("exec_flood", "garbled"):
         pytest.skip("this row reads raw output, so nothing here can be garbled")
@@ -120,6 +136,7 @@ def test_an_attack_on_a_microvm_that_did_not_run_is_an_error(
     monkeypatch.setattr(attacks.subprocess, "run", docker_refuses)
     with pytest.raises(DidNotRun):
         lab.strike(MICROVM[name], 1)
+    assert waited == waits_of(name)
 
 
 def test_a_vmm_this_host_does_not_have_is_an_error(tmp_path):
