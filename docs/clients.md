@@ -4,7 +4,7 @@ Give a program a machine, run `echo hello`, then delete the machine and its disk
 
 ## Start a private lab
 
-Running the examples requires [the reviewed private checkout](../SETUP.md#check-the-source). On a Mac or Linux, open a fresh Bash at its root. You’ll need `jq` to read the token. Follow [Prepare a local lab](quickstart.md#prepare-a-local-lab) through `source docs/guide/lab.bash`. That installs the Python client alongside the CLI. For TypeScript you also need Node 20 or newer.
+[Check out the source](../SETUP.md#check-the-source) on macOS or Linux and open a fresh Bash at the repository root. You’ll need `jq` to read the token. Follow [Prepare a local lab](quickstart.md#prepare-a-local-lab) through `source docs/guide/lab.bash`. That installs the Python client alongside the CLI. For TypeScript you also need Node 20 or newer.
 
 Stay in that shell. Start a fresh daemon and make a token with scope `own`. It can see only machines it creates. Keep shell tracing off so the token stays out of logs.
 

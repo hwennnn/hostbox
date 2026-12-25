@@ -77,11 +77,12 @@ test('a page with a broken link does not render', async () => {
   await assert.rejects(render(library, 'docs/guide/03-bad.md'), /"gone\.md" is not in the repository/);
 });
 
-test('a link into the private repository is marked, and another is not', async () => {
+test('public source links and external links open without a lock', async () => {
   const library = readLibrary(repository({ 'docs/guide/03-links.md': '# 3. Links\n\n[a](../../hostbox/main.py) [b](https://example.com/)\n' }));
   const { html } = await render(library, 'docs/guide/03-links.md');
-  assert.match(html, /<a href="[^"]*main\.py"[^>]*class="source"[^>]*title="[^"]*private"/);
-  assert.doesNotMatch(html, /example\.com[^>]*class="source"/);
+  assert.ok(html.includes(`href="${repoUrl}/blob/main/hostbox/main.py"`));
+  assert.match(html, /href="https:\/\/example\.com\/"/);
+  assert.doesNotMatch(html, /class="source"|Private repository|which is private/);
 });
 
 test('a badge from another host is left out', async () => {
@@ -180,10 +181,13 @@ test('setup keeps heading anchors and groups alternative commands inside the num
   assert.deepEqual(toc.map(({ id }) => id), ['1-install', '2-verify']);
 });
 
-test('private map cards and source links have an accessible label', async () => {
+test('public map cards and chapter links point directly to the source', async () => {
   const lib = readLibrary(repository({ 'docs/README.md': '# Map\n\n| Page | What |\n|---|---|\n| [Runbook](../hostbox/main.py) | Start |\n' }));
-  assert.match((await render(lib, 'docs/README.md')).html, /<card [^>]*class="source"[^>]*>.*Private repository/s);
-  assert.match((await render(lib, 'docs/guide/01-first.md')).html, /Private repository<\/span><\/a>/);
+  const map = (await render(lib, 'docs/README.md')).html;
+  const chapter = (await render(lib, 'docs/guide/01-first.md')).html;
+  assert.match(map, /<card [^>]*href="[^"]*\/hostbox\/main\.py"/);
+  assert.match(chapter, /<a [^>]*href="[^"]*\/hostbox\/main\.py"[^>]*>the code<\/a>/);
+  assert.doesNotMatch(map + chapter, /class="source"|Private repository/);
 });
 
 test('standalone Markdown resolves from the site root and drops linked badges without touching code', async () => {

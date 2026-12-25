@@ -6,7 +6,7 @@ Hostbox runs Linux machines for agents on your own hardware. Use a fresh machine
 
 hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver.
 
-[Quickstart](docs/quickstart.md) · [Manual](docs/README.md) · [Systems tutorial](docs/tutorial.md) · [Security](SECURITY.md)
+[Docs](https://hwennnn.github.io/hostbox/) · [Quickstart](docs/quickstart.md) · [Manual](docs/README.md) · [Systems tutorial](docs/tutorial.md) · [Security](SECURITY.md)
 
 ## One task in a machine
 
@@ -31,7 +31,7 @@ A test suite can start from a clean image on every run. An agent working on a re
 
 ## Install
 
-There's no published release yet. Building requires [access to the private source](SETUP.md#check-the-source).
+There's no published release yet. [Check out the source](SETUP.md#check-the-source) to build Hostbox.
 
 - [Linux server](SETUP.md#2-install-on-a-linux-host) or [Mac with Lima](SETUP.md#3-install-on-a-mac) for a persistent host.
 - [Local Docker trial](docs/how-to/try-docker.md) for a disposable development machine.

@@ -29,12 +29,19 @@ const served = (pathname) => {
   return fs.existsSync(path.join(out, found)) && fs.statSync(path.join(out, found)).isFile() ? found : undefined;
 };
 
+function checkVisibility(file, text) {
+  if (!repoIsPrivate && /private (?:hostbox )?(?:repository|source|checkout)|source repository, which is private/i.test(text)) {
+    problems.push(`${file}: public source marked private`);
+  }
+}
+
 for (const page of pages) {
   const html = read(page).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, (script) => script.slice(0, script.indexOf('>') + 1));
   for (const rel of ['icon', 'apple-touch-icon']) if (!html.includes(`<link rel="${rel}"`)) problems.push(`${page}: no ${rel}`);
   if (!/<meta name="robots" content="[^"]*noindex/.test(html)) problems.push(`${page}: no noindex`);
   const here = new URL(`${base}/${page.replace(/index\.html$/, '')}`, 'http://site.invalid');
 
+  checkVisibility(page, html);
   for (const [, attrs, body] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
     if (repoIsPrivate && attrs.includes(`href="${repoUrl}/`) &&
         (!/class="[^"]*\bsource\b/.test(attrs) || !body.includes('Private repository'))) {
@@ -65,7 +72,9 @@ for (const page of pages) {
 }
 const parser = unified().use(remarkParse).use(remarkGfm);
 for (const file of files.filter((name) => name.startsWith('md/') && name.endsWith('.md'))) {
-  visit(parser.parse(read(file)), (node) => {
+  const markdown = read(file);
+  checkVisibility(file, markdown);
+  visit(parser.parse(markdown), (node) => {
     if (node.type === 'image' || node.type === 'imageReference') problems.push(`${file}: embedded image`);
     if (node.type !== 'link' && node.type !== 'definition') return;
     if (/^[a-z][a-z0-9+.-]*:/i.test(node.url)) return;

@@ -12,7 +12,9 @@ There’s no published release. Use an installation you can verify or build from
 
 **Already installed?** You can use a verified installation without cloning. Check `command -v hostbox` against the owner's install records. Confirm the CLI and running daemon match the reviewed instructions and check the intended target. `hostbox --version` alone cannot distinguish builds. If unsure, stop before pairing, shutdown or cleanup. Never substitute a plain command for a scoped one.
 
-**Building or doing source exercises?** First confirm private repository access and get the full reviewed commit ID independently from the owner. Use Git in a fresh directory. Run `read -r reviewed` separately and enter the ID on the next line. This selects that exact revision even if the default differs.
+**Building or doing source exercises?** Choose a revision from the [commit history](https://github.com/hwennnn/hostbox/commits/main/) and copy its full 40-character ID. If you’re setting up someone else’s host, get the approved ID directly from its owner.
+
+Open a shell in a fresh directory. Run `read -r reviewed` on its own, paste the ID and press Enter. These commands check out that revision even if `main` has moved.
 
 ```sh
 printf '%s\n' "$reviewed" | grep -Eq '^[0-9a-f]{40}$' &&
