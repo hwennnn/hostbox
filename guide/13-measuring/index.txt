@@ -1,0 +1,363 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"guide/13-measuring","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","guide","13-measuring",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+41:T32d6,# 13. Measuring: is it fast, and how would you know?
+
+In five consecutive runs, creating machines took at least twice as long at the end of the test as at the beginning. A fix removed an unnecessary scan of old database rows. The slowdown stayed.
+
+How would you tell whether the code got slower or the computer got busier? You'll compare repeated measurements, see what the slowest requests cost, and look at what else was running on the host.
+
+**Allow about 14 minutes.** You'll need the setup from [chapter 1](/hostbox/guide/01-one-machines-life/#try-it). No Linux lab required. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## Was the change really 30 milliseconds faster?
+
+You change a function. A create took 190 ms before, and it takes 160 ms now. Good news?
+
+| It may be faster because | Was it your change? |
+|---|---|
+| Your change works | Yes |
+| The first run filled a cache | No |
+| A video call ended between the two runs | No |
+| Creates vary by 60 ms, and you got a lucky one | No |
+
+All four look the same from one number. So before "is it faster?" comes "how much does it move when I change *nothing*?"
+
+## The idea: look at the shape
+
+**A percentile answers "how bad is it for most people?"** Sort all the timings. The **p50**, or median, is the one in the middle. The **p95** is the one that 95 of 100 are at or under. It is the bad day that everybody has now and then.
+
+**Rare gets common when you repeat it.** An agent's task may take 20 steps. If each has a 5% chance to be slow, the chance that at least one is slow is 1 − 0.95²⁰, which is 64%. The p95 of one step is the normal experience of the whole task.
+
+**Noise is not random dirt.** It has causes: other programs, a cold cache, a disk that decides to sync. You can't remove it, so you design around it:
+
+| Trap | What helps |
+|---|---|
+| One lucky run | Many samples, several runs, and report the range |
+| The computer got busier half way | Take turns: A, B, A, B, not all of A and then all of B |
+| The first one is always slow | Throw the first away, and say so |
+| It got faster because it did nothing | Check the answer, not only the time |
+
+**A waiting line explodes before it is full.** Half busy feels fine. 95% busy feels broken. The next exercise shows why nobody runs a system at 100%.
+
+**An SLO is a promise with a number.** Say "95% of creates finish within 1 second". The words: the thing you measure is a *service level indicator*, the target for it is a *service level objective* (SLO), and the 5% you allow is the *error budget* ([Google's SRE book](https://sre.google/sre-book/service-level-objectives/)). Without one, "slow" is a mood.
+
+## Try it: the average lies
+
+Two services, 20 timings each. Save as `tail.py` in a new private directory (run `work=$(mktemp -d) && echo "$work"` first and keep this shell open). It uses hostbox's own percentile function:
+
+```python
+from hostbox.bench.report import percentiles
+
+a = [100] * 20                    # always the same
+b = [50] * 18 + [550, 550]        # usually fast, sometimes awful
+for name, ms in (("a", a), ("b", b)):
+    p = percentiles(ms)
+    print(f"{name}: average {sum(ms) / len(ms):.0f}  p50 {p['p50']:.0f}  p95 {p['p95']:.0f}  max {p['max']}")
+```
+
+```console
+$ uv run python "${work:?make the directory first}/tail.py"
+a: average 100  p50 100  p95 100  max 100
+b: average 100  p50 50  p95 550  max 550
+```
+
+Same average. By the median, `b` is twice as good. By the p95, it is five times worse. Neither number is wrong, so report both.
+
+## Try it: fill up a line
+
+One worker, jobs that take 1 unit of time on average, and people who arrive at random. Save as `queue.py` in the same directory:
+
+```python
+import random
+from hostbox.bench.report import percentiles
+
+random.seed(1)
+for busy in (0.5, 0.8, 0.9, 0.95):
+    clock = free_at = 0.0
+    waits = []
+    for _ in range(200_000):
+        clock += random.expovariate(busy)          # somebody arrives
+        start = max(clock, free_at)                # they wait if it is taken
+        waits.append(start - clock)
+        free_at = start + random.expovariate(1.0)  # a job takes 1 on average
+    p = percentiles(waits)
+    print(f"{busy:.0%} busy: average wait {sum(waits) / len(waits):5.1f}  p95 {p['p95']:5.1f}")
+```
+
+```console
+$ uv run python "${work:?make the directory first}/queue.py"
+50% busy: average wait   1.0  p95   4.6
+80% busy: average wait   4.0  p95  13.8
+90% busy: average wait   9.4  p95  31.1
+95% busy: average wait  17.8  p95  54.5
+```
+
+From 90% to 95% busy you gain a little work, and everybody waits about twice as long. That is worth knowing before you plan for a full host. When hostbox's pool is full, new machines wait in a line you can see (`hostbox pool`), and the ones that run keep their memory.
+
+## Try it: measure hostbox, honestly
+
+`hostbox bench` starts a private `hostboxd` for itself, so nothing of yours is touched. This is five runs of 20 commands each, on the fake runtime. **Nothing changes between the runs:**
+
+```console
+$ "${lab_env[@]}" .venv/bin/hostbox bench exec --runtime fake --runs 5 --samples 20 2>&1 | grep -v busy
+bench: exec ok, p50 5.9 ms, p95 24.8 ms, load 39.6
+bench: exec ok, p50 6.1 ms, p95 8.4 ms, load 39.6
+bench: exec ok, p50 3.6 ms, p95 5.4 ms, load 39.6
+bench: exec ok, p50 4.7 ms, p95 6.8 ms, load 39.6
+bench: exec ok, p50 3.1 ms, p95 3.9 ms, load 39.6
+bench: percentiles p50 over 5 runs: median 4.7 ms, range 3.1 to 6.1
+```
+
+The p95 goes from 24.8 to 3.9 ms with the same code. If the first line were "before" and the last one "after", you would celebrate a change that does not exist.
+
+The `load` says why. It counts the programs that run or wait to run (on Linux, those that wait for the disk too). Here it was about 40, far more than this laptop has CPUs, because other work was going on. The lines I filtered out say it in words: `Every timing here includes time queued for a CPU.`
+
+**Now a load test**, with targets to pass. Twenty creates in 30 seconds, still on the same busy laptop:
+
+```console
+$ env -u HOSTBOX_URL -u HOSTBOX_LOAD_RUNTIME make load-spike
+load: spike create_to_ready_p95_ms 390.364 against 20 fail
+load: spike exec_p95_ms 63.724 against 4.9 fail
+load: spike queue_wait_p95_ms 334 against 1000 pass
+load: spike errors 0 against 0 pass
+load: spike orphans 0 against 0 pass
+load: spike invariant_violations 0 against 0 pass
+```
+
+(I cut the last lines. `make` ends with an error when a target fails.)
+
+Two targets missed, one of them by twenty times. Is hostbox broken? Look at which lines passed. The three that must be **0** are 0: nothing failed, nothing leaked, no rule broke. A busy computer makes things late. It doesn't make them wrong. So counts are good evidence even here, and times are evidence of nothing until the laptop is quiet.
+
+Your numbers will differ. On a quiet computer all targets may pass. If a count is nonzero or you never see the verdicts, investigate before blaming the timing.
+
+The benchmark starts and stops its own daemon. This chapter never calls `lab-start`, so skip `lab-finish`. In this same shell, remove just the two scripts and the empty directories you made. If a directory is not empty, inspect it before doing anything else.
+
+```bash
+rm -- "${work:?check the script directory}/tail.py" "$work/queue.py" &&
+rmdir "$work" "${LAB_DIR:?check the lab directory}"
+```
+
+## How hostbox sets performance targets
+
+```mermaid
+flowchart LR
+    Q[a question] --> R[5 runs or more,<br/>sides taking turns]
+    R --> C{any error, or a<br/>wrong answer?}
+    C -- yes --> X[no percentile at all]
+    C -- no --> P[p50, p95, the range,<br/>the load]
+    P --> S[split into steps:<br/>where did it go?]
+    S --> L[name the limiter]
+```
+
+| Rule | Why |
+|---|---|
+| Each timed command prints a secret word that the client made up | A command that was skipped can't pass as a fast one |
+| A run with one error reports the error, and no time | A failure is often very quick |
+| Raw Docker is timed beside hostbox | It is the floor. What is above it is hostbox's own cost |
+| Two builds are compared in turns, by [`bench-compare.sh`](https://github.com/hwennnn/hostbox/blob/main/scripts/bench-compare.sh) | A change in the computer's load hits both |
+
+**How a target is made.** Run the test five times. Take the *worst* p95, add a quarter, round up. A test recomputes every target from the saved runs, so nobody can quietly edit one. For things like errors, the target is 0. These are [hostbox's service levels](/hostbox/slo/). They guard hostbox against itself in tests. They are not a promise to a customer, because hostbox isn't a hosted service. They also come from one Mac, and the page says "provisional" on every table.
+
+**There is a third verdict.** Between `pass` and `fail` there is `unproven`: "I ran, and the result can't carry a verdict". [Chapter 9](/hostbox/guide/09-the-wall/) used it for attacks. Here it means, for example, that the computer's load moved too much during the run.
+
+## A busy disk and a slow image lookup
+
+**A slowdown that wasn't there.** A load test made and deleted machines for three minutes. In five runs of five, the last half minute was 2 to 3.4 times slower than the first. It looked like a leak, and the first suspect, scans over old rows, was real. It was fixed. **The slowdown stayed.**
+
+Then came eleven more runs, with the load of the Mac written beside each. The ratio went from 0.41 to 5.31, and it followed the *Mac's* load up and down. The five bad runs had simply started while other work was starting.
+
+And what were those creates waiting for? The disk. On a quiet Linux machine with the data in memory, the slowdown was gone, and the CPU time of each create never changed. hostbox's part in it: each cycle wrote about 490 KiB to add 3.7 KiB to the database, so a busy disk hurt it more than it had to.
+
+| Before | Now |
+|---|---|
+| Judge the times | Record the load in each window too. If it moved and the times got worse, the verdict is `unproven` |
+| Look for a leak in milliseconds | Count the work: how many steps does SQLite take? |
+
+The second row is the useful trick. A count doesn't care how busy the computer is. Reading the pool took 683 SQLite steps with 10 deleted machines in the database, and 80,283 with 2,000. That was a real fault, plain on any laptop, and it was fixed.
+
+**Nobody knew where 400 ms went.** On an installed Docker host, a create took 614 ms, twice its target. Guesses pointed at Docker, which does do a lot. Then every step was timed. **One call took 495 ms**: listing the images, to find the template. It asked for all of them, unnamed build leftovers too, and threw most away.
+
+| Create to first command, p50 | Before | After | Docker alone |
+|---|---|---|---|
+| No network | 614 ms | 262 ms | 87 ms |
+| With an allowlist | 841 ms | 441 ms | 233 ms |
+
+The fix was small. Finding it needed the split, and the floor beside it.
+
+## Why not the obvious way
+
+**Why not report the average?** It mixes two different stories into one that happened to nobody, as `b` showed.
+
+**Why not let every pull request fail when it is 5% slower?** On a shared machine, noise is larger than 5%. The check would cry wolf, and people learn to press "run again". hostbox's bench job reports, and blocks nothing until its own noise has been measured.
+
+**Why not average the p95 of five runs?** A percentile is a position in a sorted list. The average of five positions is not a position in the combined list. Keep the raw timings, or give the median of the runs with their range.
+
+**Why not just buy a quiet server to measure on?** For final numbers, you should. No target here has been confirmed on one yet, and the pages say that. But your users' computers are not quiet, so learning to read noise is worth more than avoiding it.
+
+## Check yourself
+
+1. You have 6 samples. What does the p95 mean?
+2. A colleague ran the old build ten times before lunch and the new one ten times after. The new one is 20% faster. What do you ask?
+3. A load test on a busy laptop shows late answers and one leaked machine. Which of the two do you act on today?
+
+<details>
+<summary>Answers</summary>
+
+1. It is just the slowest of the six. Say "max of 6" instead, or take more samples.
+2. To run them again in turns, old, new, old, new, and to write down the load. As it is, "after lunch" is also a difference.
+3. The leaked machine. A count that must be zero is evidence at any load. The late answers need a quiet computer or a comparison in turns.
+
+</details>
+
+**Next:** you have been through all of hostbox. To test yourself, pick one row of [the service levels](/hostbox/slo/), and explain to somebody what it measures, where its target came from, and what would make it lie. Then go wider: [14. From one host to Kubernetes](/hostbox/guide/14-many-hosts/) starts the second part, about the systems around a tool like this one. The [glossary](/hostbox/guide/glossary/) has every word in one place.
+38:[["$","$L3b","/guide/13-measuring/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#was-the-change-really-30-milliseconds-faster","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Was the change really 30 milliseconds faster?"}}]},{"url":"#the-idea-look-at-the-shape","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The idea: look at the shape"}}]},{"url":"#try-it-the-average-lies","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: the average lies"}}]},{"url":"#try-it-fill-up-a-line","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: fill up a line"}}]},{"url":"#try-it-measure-hostbox-honestly","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: measure hostbox, honestly"}}]},{"url":"#how-hostbox-sets-performance-targets","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How hostbox sets performance targets"}}]},{"url":"#a-busy-disk-and-a-slow-image-lookup","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"A busy disk and a slow image lookup"}}]},{"url":"#why-not-the-obvious-way","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why not the obvious way"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L3f",null,{"children":"13. Measuring: is it fast, and how would you know?"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L40",null,{"href":"/hostbox/md/guide/13-measuring.md","text":"$41"}],"$L42"]}],"$L43",false,"$L44","$L45","$L46"]}]]
+47:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+48:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+49:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+4a:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+7c:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadToggle"]
+42:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 13 of 20 · about 14 minutes"}]
+43:["$","$L47",null,{"url":"/guide/13-measuring/","title":"13. Measuring: is it fast, and how would you know?"}]
+44:["$","$L48",null,{"children":["\n",["$","p","p-0",{"children":"In five consecutive runs, creating machines took at least twice as long at the end of the test as at the beginning. A fix removed an unnecessary scan of old database rows. The slowdown stayed."}],"\n",["$","p","p-1",{"children":"How would you tell whether the code got slower or the computer got busier? You'll compare repeated measurements, see what the slowest requests cost, and look at what else was running on the host."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 14 minutes."}]," You'll need the setup from ",["$","$L49","a-0",{"href":"/guide/01-one-machines-life/#try-it","children":"chapter 1"}],". No Linux lab required. Use ",["$","$L49","a-1",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L49","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L4a","h2-0",{"id":"was-the-change-really-30-milliseconds-faster","children":"Was the change really 30 milliseconds faster?","as":"h2"}],"\n",["$","p","p-3",{"children":"You change a function. A create took 190 ms before, and it takes 160 ms now. Good news?"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"It may be faster because"}],["$","th","th-1",{"children":"Was it your change?"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Your change works"}],["$","td","td-1",{"children":"Yes"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The first run filled a cache"}],["$","td","td-1",{"children":"No"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"A video call ended between the two runs"}],["$","td","td-1",{"children":"No"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Creates vary by 60 ms, and you got a lucky one"}],["$","td","td-1",{"children":"No"}]]}]]}]]}]}],"\n",["$","p","p-4",{"children":["All four look the same from one number. So before \"is it faster?\" comes \"how much does it move when I change ",["$","em","em-0",{"children":"nothing"}],"?\""]}],"\n",["$","$L4a","h2-1",{"id":"the-idea-look-at-the-shape","children":"The idea: look at the shape","as":"h2"}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"A percentile answers \"how bad is it for most people?\""}]," Sort all the timings. The ",["$","strong","strong-1",{"children":"p50"}],", or median, is the one in the middle. The ",["$","strong","strong-2",{"children":"p95"}]," is the one that 95 of 100 are at or under. It is the bad day that everybody has now and then."]}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Rare gets common when you repeat it."}]," An agent's task may take 20 steps. If each has a 5% chance to be slow, the chance that at least one is slow is 1 − 0.95²⁰, which is 64%. The p95 of one step is the normal experience of the whole task."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Noise is not random dirt."}]," It has causes: other programs, a cold cache, a disk that decides to sync. You can't remove it, so you design around it:"]}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Trap"}],["$","th","th-1",{"children":"What helps"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"One lucky run"}],["$","td","td-1",{"children":"Many samples, several runs, and report the range"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The computer got busier half way"}],["$","td","td-1",{"children":"Take turns: A, B, A, B, not all of A and then all of B"}]]}],"$L4b","$L4c"]}]]}]}],"\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71","\n","$L72","\n","$L73","\n","$L74","\n","$L75","\n","$L76","\n","$L77","\n","$L78","\n","$L79","\n","$L7a","\n","$L7b"]}]
+45:["$","$L7c",null,{"url":"/guide/13-measuring/","title":"13. Measuring: is it fast, and how would you know?"}]
+46:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+7d:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+80:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ConsoleBlock"]
+84:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+85:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordions"]
+86:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordion"]
+4b:["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The first one is always slow"}],["$","td","td-1",{"children":"Throw the first away, and say so"}]]}]
+4c:["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"It got faster because it did nothing"}],["$","td","td-1",{"children":"Check the answer, not only the time"}]]}]
+4d:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"A waiting line explodes before it is full."}]," Half busy feels fine. 95% busy feels broken. The next exercise shows why nobody runs a system at 100%."]}]
+4e:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"An SLO is a promise with a number."}]," Say \"95% of creates finish within 1 second\". The words: the thing you measure is a ",["$","em","em-0",{"children":"service level indicator"}],", the target for it is a ",["$","em","em-1",{"children":"service level objective"}]," (SLO), and the 5% you allow is the ",["$","em","em-2",{"children":"error budget"}]," (",["$","$L49","a-0",{"href":"https://sre.google/sre-book/service-level-objectives/","rel":"noreferrer","children":"Google's SRE book"}],"). Without one, \"slow\" is a mood."]}]
+4f:["$","$L4a","h2-2",{"id":"try-it-the-average-lies","children":"Try it: the average lies","as":"h2"}]
+50:["$","p","p-10",{"children":["Two services, 20 timings each. Save as ",["$","code","code-0",{"children":"tail.py"}]," in a new private directory (run ",["$","code","code-1",{"children":"work=$(mktemp -d) && echo \"$work\""}]," first and keep this shell open). It uses hostbox's own percentile function:"]}]
+7e:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>7f:T14c1,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">from</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> hostbox.bench.report </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> percentiles</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">a </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">100</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">] </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">*</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 20</span><span style="--shiki-light:#586069;--shiki-dark:#959da5">                    # always the same</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">b </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">50</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">] </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">*</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 18</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> +</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">550</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">550</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]        </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># usually fast, sometimes awful</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">for</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> name, ms </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">in</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ((</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;a&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, a), (</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;b&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, b)):</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    p </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> percentiles(ms)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">    print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">f</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">name</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">: average </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{sum</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(ms) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> len</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(ms)</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:.0f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  p50 </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">p[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;p50&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:.0f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  p95 </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">p[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;p95&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:.0f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  max </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">p[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;max&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>51:[["$","$L7d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"$7e","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7f"}}]}]]
+52:["$","$L80","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run python &quot;${work:?make the directory first}/tail.py&quot;</span></span>\n<span class=\"line\">a: average 100  p50 100  p95 100  max 100</span>\n<span class=\"line\">b: average 100  p50 50  p95 550  max 550</span>"}}]}]
+53:["$","p","p-11",{"children":["Same average. By the median, ",["$","code","code-0",{"children":"b"}]," is twice as good. By the p95, it is five times worse. Neither number is wrong, so report both."]}]
+54:["$","$L4a","h2-3",{"id":"try-it-fill-up-a-line","children":"Try it: fill up a line","as":"h2"}]
+55:["$","p","p-12",{"children":["One worker, jobs that take 1 unit of time on average, and people who arrive at random. Save as ",["$","code","code-0",{"children":"queue.py"}]," in the same directory:"]}]
+81:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>82:T18b4,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> random</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">from</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> hostbox.bench.report </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> percentiles</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">random.seed(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">for</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> busy </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">in</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0.5</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0.8</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0.9</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0.95</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">):</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    clock </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> free_at </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 0.0</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    waits </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> []</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">    for</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> _ </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">in</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> range</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">200_000</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">):</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">        clock </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">+=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> random.expovariate(busy)          </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># somebody arrives</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">        start </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> max</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(clock, free_at)                </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># they wait if it is taken</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">        waits.append(start </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> clock)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">        free_at </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> start </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> random.expovariate(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1.0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)  </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># a job takes 1 on average</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    p </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> percentiles(waits)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">    print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">f</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">busy</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:.0%</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> busy: average wait </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{sum</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(waits) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> len</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(waits)</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:5.1f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  p95 </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">{</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">p[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;p95&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:5.1f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">}</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>56:[["$","$L7d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$51:0:props:style","tabIndex":"0","icon":"$81","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$82"}}]}]]
+57:["$","$L80","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run python &quot;${work:?make the directory first}/queue.py&quot;</span></span>\n<span class=\"line\">50% busy: average wait   1.0  p95   4.6</span>\n<span class=\"line\">80% busy: average wait   4.0  p95  13.8</span>\n<span class=\"line\">90% busy: average wait   9.4  p95  31.1</span>\n<span class=\"line\">95% busy: average wait  17.8  p95  54.5</span>"}}]}]
+58:["$","p","p-13",{"children":["From 90% to 95% busy you gain a little work, and everybody waits about twice as long. That is worth knowing before you plan for a full host. When hostbox's pool is full, new machines wait in a line you can see (",["$","code","code-0",{"children":"hostbox pool"}],"), and the ones that run keep their memory."]}]
+59:["$","$L4a","h2-4",{"id":"try-it-measure-hostbox-honestly","children":"Try it: measure hostbox, honestly","as":"h2"}]
+5a:["$","p","p-14",{"children":[["$","code","code-0",{"children":"hostbox bench"}]," starts a private ",["$","code","code-1",{"children":"hostboxd"}]," for itself, so nothing of yours is touched. This is five runs of 20 commands each, on the fake runtime. ",["$","strong","strong-0",{"children":"Nothing changes between the runs:"}]]}]
+5b:["$","$L80","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">&quot;${lab_env[@]}&quot; .venv/bin/hostbox bench exec --runtime fake --runs 5 --samples 20 2&gt;&amp;1 | grep -v busy</span></span>\n<span class=\"line\">bench: exec ok, p50 5.9 ms, p95 24.8 ms, load 39.6</span>\n<span class=\"line\">bench: exec ok, p50 6.1 ms, p95 8.4 ms, load 39.6</span>\n<span class=\"line\">bench: exec ok, p50 3.6 ms, p95 5.4 ms, load 39.6</span>\n<span class=\"line\">bench: exec ok, p50 4.7 ms, p95 6.8 ms, load 39.6</span>\n<span class=\"line\">bench: exec ok, p50 3.1 ms, p95 3.9 ms, load 39.6</span>\n<span class=\"line\">bench: percentiles p50 over 5 runs: median 4.7 ms, range 3.1 to 6.1</span>"}}]}]
+5c:["$","p","p-15",{"children":"The p95 goes from 24.8 to 3.9 ms with the same code. If the first line were \"before\" and the last one \"after\", you would celebrate a change that does not exist."}]
+5d:["$","p","p-16",{"children":["The ",["$","code","code-0",{"children":"load"}]," says why. It counts the programs that run or wait to run (on Linux, those that wait for the disk too). Here it was about 40, far more than this laptop has CPUs, because other work was going on. The lines I filtered out say it in words: ",["$","code","code-1",{"children":"Every timing here includes time queued for a CPU."}]]}]
+5e:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"Now a load test"}],", with targets to pass. Twenty creates in 30 seconds, still on the same busy laptop:"]}]
+5f:["$","$L80","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">env -u HOSTBOX_URL -u HOSTBOX_LOAD_RUNTIME make load-spike</span></span>\n<span class=\"line\">load: spike create_to_ready_p95_ms 390.364 against 20 fail</span>\n<span class=\"line\">load: spike exec_p95_ms 63.724 against 4.9 fail</span>\n<span class=\"line\">load: spike queue_wait_p95_ms 334 against 1000 pass</span>\n<span class=\"line\">load: spike errors 0 against 0 pass</span>\n<span class=\"line\">load: spike orphans 0 against 0 pass</span>\n<span class=\"line\">load: spike invariant_violations 0 against 0 pass</span>"}}]}]
+60:["$","p","p-18",{"children":["(I cut the last lines. ",["$","code","code-0",{"children":"make"}]," ends with an error when a target fails.)"]}]
+61:["$","p","p-19",{"children":["Two targets missed, one of them by twenty times. Is hostbox broken? Look at which lines passed. The three that must be ",["$","strong","strong-0",{"children":"0"}]," are 0: nothing failed, nothing leaked, no rule broke. A busy computer makes things late. It doesn't make them wrong. So counts are good evidence even here, and times are evidence of nothing until the laptop is quiet."]}]
+62:["$","p","p-20",{"children":"Your numbers will differ. On a quiet computer all targets may pass. If a count is nonzero or you never see the verdicts, investigate before blaming the timing."}]
+63:["$","p","p-21",{"children":["The benchmark starts and stops its own daemon. This chapter never calls ",["$","code","code-0",{"children":"lab-start"}],", so skip ",["$","code","code-1",{"children":"lab-finish"}],". In this same shell, remove just the two scripts and the empty directories you made. If a directory is not empty, inspect it before doing anything else."]}]
+83:T75f,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">work</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">check</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> the</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> script</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> directory</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}/tail.py&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/queue.py&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rmdir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">LAB_DIR</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">check</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> the</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> directory</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span></span>64:[["$","$L7d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$51:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$83"}}]}]]
+65:["$","$L4a","h2-5",{"id":"how-hostbox-sets-performance-targets","children":"How hostbox sets performance targets","as":"h2"}]
+66:["$","$L84","diagram-0",{"chart":"flowchart LR\n    Q[a question] --> R[5 runs or more,<br/>sides taking turns]\n    R --> C{any error, or a<br/>wrong answer?}\n    C -- yes --> X[no percentile at all]\n    C -- no --> P[p50, p95, the range,<br/>the load]\n    P --> S[split into steps:<br/>where did it go?]\n    S --> L[name the limiter]"}]
+67:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Rule"}],["$","th","th-1",{"children":"Why"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Each timed command prints a secret word that the client made up"}],["$","td","td-1",{"children":"A command that was skipped can't pass as a fast one"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"A run with one error reports the error, and no time"}],["$","td","td-1",{"children":"A failure is often very quick"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Raw Docker is timed beside hostbox"}],["$","td","td-1",{"children":"It is the floor. What is above it is hostbox's own cost"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["Two builds are compared in turns, by ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/scripts/bench-compare.sh","rel":"noreferrer","children":["$","code","code-0",{"children":"bench-compare.sh"}]}]]}],["$","td","td-1",{"children":"A change in the computer's load hits both"}]]}]]}]]}]}]
+68:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"How a target is made."}]," Run the test five times. Take the ",["$","em","em-0",{"children":"worst"}]," p95, add a quarter, round up. A test recomputes every target from the saved runs, so nobody can quietly edit one. For things like errors, the target is 0. These are ",["$","$L49","a-0",{"href":"/slo/","children":"hostbox's service levels"}],". They guard hostbox against itself in tests. They are not a promise to a customer, because hostbox isn't a hosted service. They also come from one Mac, and the page says \"provisional\" on every table."]}]
+69:["$","p","p-23",{"children":[["$","strong","strong-0",{"children":"There is a third verdict."}]," Between ",["$","code","code-0",{"children":"pass"}]," and ",["$","code","code-1",{"children":"fail"}]," there is ",["$","code","code-2",{"children":"unproven"}],": \"I ran, and the result can't carry a verdict\". ",["$","$L49","a-0",{"href":"/guide/09-the-wall/","children":"Chapter 9"}]," used it for attacks. Here it means, for example, that the computer's load moved too much during the run."]}]
+6a:["$","$L4a","h2-6",{"id":"a-busy-disk-and-a-slow-image-lookup","children":"A busy disk and a slow image lookup","as":"h2"}]
+6b:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"A slowdown that wasn't there."}]," A load test made and deleted machines for three minutes. In five runs of five, the last half minute was 2 to 3.4 times slower than the first. It looked like a leak, and the first suspect, scans over old rows, was real. It was fixed. ",["$","strong","strong-1",{"children":"The slowdown stayed."}]]}]
+6c:["$","p","p-25",{"children":["Then came eleven more runs, with the load of the Mac written beside each. The ratio went from 0.41 to 5.31, and it followed the ",["$","em","em-0",{"children":"Mac's"}]," load up and down. The five bad runs had simply started while other work was starting."]}]
+6d:["$","p","p-26",{"children":"And what were those creates waiting for? The disk. On a quiet Linux machine with the data in memory, the slowdown was gone, and the CPU time of each create never changed. hostbox's part in it: each cycle wrote about 490 KiB to add 3.7 KiB to the database, so a busy disk hurt it more than it had to."}]
+6e:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Judge the times"}],["$","td","td-1",{"children":["Record the load in each window too. If it moved and the times got worse, the verdict is ",["$","code","code-0",{"children":"unproven"}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Look for a leak in milliseconds"}],["$","td","td-1",{"children":"Count the work: how many steps does SQLite take?"}]]}]]}]]}]}]
+6f:["$","p","p-27",{"children":"The second row is the useful trick. A count doesn't care how busy the computer is. Reading the pool took 683 SQLite steps with 10 deleted machines in the database, and 80,283 with 2,000. That was a real fault, plain on any laptop, and it was fixed."}]
+70:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"Nobody knew where 400 ms went."}]," On an installed Docker host, a create took 614 ms, twice its target. Guesses pointed at Docker, which does do a lot. Then every step was timed. ",["$","strong","strong-1",{"children":"One call took 495 ms"}],": listing the images, to find the template. It asked for all of them, unnamed build leftovers too, and threw most away."]}]
+71:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Create to first command, p50"}],["$","th","th-1",{"children":"Before"}],["$","th","th-2",{"children":"After"}],["$","th","th-3",{"children":"Docker alone"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"No network"}],["$","td","td-1",{"children":"614 ms"}],["$","td","td-2",{"children":"262 ms"}],["$","td","td-3",{"children":"87 ms"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"With an allowlist"}],["$","td","td-1",{"children":"841 ms"}],["$","td","td-2",{"children":"441 ms"}],["$","td","td-3",{"children":"233 ms"}]]}]]}]]}]}]
+72:["$","p","p-29",{"children":"The fix was small. Finding it needed the split, and the floor beside it."}]
+73:["$","$L4a","h2-7",{"id":"why-not-the-obvious-way","children":"Why not the obvious way","as":"h2"}]
+74:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"Why not report the average?"}]," It mixes two different stories into one that happened to nobody, as ",["$","code","code-0",{"children":"b"}]," showed."]}]
+75:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"Why not let every pull request fail when it is 5% slower?"}]," On a shared machine, noise is larger than 5%. The check would cry wolf, and people learn to press \"run again\". hostbox's bench job reports, and blocks nothing until its own noise has been measured."]}]
+76:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Why not average the p95 of five runs?"}]," A percentile is a position in a sorted list. The average of five positions is not a position in the combined list. Keep the raw timings, or give the median of the runs with their range."]}]
+77:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"Why not just buy a quiet server to measure on?"}]," For final numbers, you should. No target here has been confirmed on one yet, and the pages say that. But your users' computers are not quiet, so learning to read noise is worth more than avoiding it."]}]
+78:["$","$L4a","h2-8",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+79:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"You have 6 samples. What does the p95 mean?"}],"\n",["$","li","li-1",{"children":"A colleague ran the old build ten times before lunch and the new one ten times after. The new one is 20% faster. What do you ask?"}],"\n",["$","li","li-2",{"children":"A load test on a busy laptop shows late answers and one leaked machine. Which of the two do you act on today?"}],"\n"]}]
+7a:["$","$L85","fold-0",{"children":["$","$L86",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"It is just the slowest of the six. Say \"max of 6\" instead, or take more samples."}],"\n",["$","li","li-1",{"children":"To run them again in turns, old, new, old, new, and to write down the load. As it is, \"after lunch\" is also a difference."}],"\n",["$","li","li-2",{"children":"The leaked machine. A count that must be zero is evidence at any load. The late answers need a quiet computer or a comparison in turns."}],"\n"]}],"\n"]}]}]
+7b:["$","p","p-34",{"children":[["$","strong","strong-0",{"children":"Next:"}]," you have been through all of hostbox. To test yourself, pick one row of ",["$","$L49","a-0",{"href":"/slo/","children":"the service levels"}],", and explain to somebody what it measures, where its target came from, and what would make it lie. Then go wider: ",["$","$L49","a-1",{"href":"/guide/14-many-hosts/","children":"14. From one host to Kubernetes"}]," starts the second part, about the systems around a tool like this one. The ",["$","$L49","a-2",{"href":"/guide/glossary/","children":"glossary"}]," has every word in one place."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+87:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"13. Measuring: is it fast, and how would you know? · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L87","6",{}]]
+3a:null

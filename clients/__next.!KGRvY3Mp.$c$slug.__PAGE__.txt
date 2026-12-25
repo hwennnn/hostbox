@@ -1,0 +1,192 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+24:"ViewportBoundary"
+25:I[97367,["$4","$5","$6","$7","$8"],"$24"]
+26:"MetadataBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"$Sreact.suspense"
+29:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T1493,# Python and TypeScript clients
+
+Give a program a machine, run `echo hello`, then delete the machine and its disk. Both examples use the real HTTP API with the `fake` runtime. It simulates a few commands, so you can try the clients without Docker or a Linux host.
+
+## Start a private lab
+
+[Check out the source](/hostbox/setup/#check-the-source) on macOS or Linux and open a fresh Bash at the repository root. You’ll need `jq` to read the token. Follow [Prepare a local lab](/hostbox/quickstart/#prepare-a-local-lab) through `source docs/guide/lab.bash`. That installs the Python client alongside the CLI. For TypeScript you also need Node 20 or newer.
+
+Stay in that shell. Start a fresh daemon and make a token with scope `own`. It can see only machines it creates. Keep shell tracing off so the token stays out of logs.
+
+```bash
+set +x
+unset sdk_token
+lab-start && lab-owned &&
+sdk_token=$(hostbox-lab token create sdk-demo --json |
+  jq -er 'select(.scope == "own") | .token | select(startswith("hba_"))') &&
+echo 'Client ready'
+```
+
+Continue only if you see `Client ready`. Choose one example below. Each passes the lab address and token just to the example process. Unlike the [CLI](/hostbox/reference/configuration/#client), the SDKs ignore saved hosts and the keychain. Without an explicit address they default to `http://127.0.0.1:8817`. The lab picks its own port.
+
+## Python
+
+Run this at the checkout root. The SDK supports Python 3.11 and newer. The lab uses Python 3.13.
+
+```bash
+lab-owned && HOSTBOX_URL="${LAB:?}" HOSTBOX_TOKEN="${sdk_token:?}" .venv/bin/python - <<'PY'
+import os
+from hostbox_sdk import Hostbox
+
+if not all(os.environ.get(k, "").strip() for k in ("HOSTBOX_URL", "HOSTBOX_TOKEN")):
+    raise SystemExit("Set the lab URL and token first")
+
+with Hostbox() as hostbox:
+    machine = hostbox.create(name="demo")
+    try:
+        result = machine.exec("echo hello")
+        print(result.exit_code, result.stdout, end="")
+    finally:
+        machine.delete()
+PY
+```
+
+## TypeScript
+
+The TypeScript package includes an ES module and type declarations. Run the module with Node from its own directory so the import resolves to this checkout. You don't need a registry install.
+
+```bash
+lab-owned && (cd sdk/typescript &&
+  HOSTBOX_URL="${LAB:?}" HOSTBOX_TOKEN="${sdk_token:?}" node --input-type=module) <<'JS'
+import { Hostbox } from "hostbox-sdk"
+
+if (!process.env.HOSTBOX_URL?.trim() || !process.env.HOSTBOX_TOKEN?.trim()) {
+  throw new Error("Set the lab URL and token first")
+}
+
+const hostbox = new Hostbox()
+const machine = await hostbox.create({ name: "demo" })
+try {
+  const result = await machine.exec("echo hello")
+  console.log(result.exitCode, result.stdout)
+} finally {
+  await machine.delete()
+}
+JS
+```
+
+## Check the result and finish
+
+Expect `0 hello`. The zero is the guest command's exit code. A nonzero exit also returns a result, so check the code before using the output. If `truncated` is true, stdout or stderr exceeded 1 MiB. Use `exec_stream` in Python or `execStream` in TypeScript for the full stream.
+
+Both examples delete by the returned machine ID in `finally`. Check that the lab has no machines left, then stop it and discard its private files, including the token database.
+
+```bash
+lab-owned && hostbox-lab ls --json | jq -e '.machines == []' &&
+unset sdk_token && lab-finish
+```
+
+Expect `true`. Exit this Bash after shutdown. If an example failed, inspect `hostbox-lab ls --json` and the operation below first. When you're done inspecting this disposable lab, run `unset sdk_token` and `lab-finish`. If shutdown fails, keep `$LAB_DIR` and check its log. Never substitute plain `hostbox` for a lab command.
+
+## When a reply is late or lost
+
+A create has two IDs. The server accepts the request with HTTP `202` and an [operation](/hostbox/spec/api/#operation) ID (`op_…`). The SDK waits for success and returns a machine (`m_…`). A timeout can happen before the example reaches `finally`.
+
+- **Still waiting?** Python's `timeout=` and TypeScript's `{ timeout }` set a polling budget in seconds after submission. Expiry stops the wait. The host keeps working. The `TimeoutError` message names the operation.
+- **Have the operation ID?** With the same token and host, use [`GET /v1/operations/{id}?wait=25s`](/hostbox/spec/api/#service). Repeat for `queued` or `running`. Even HTTP `200` can carry `failed`, so check `state` and `error.code`. On `succeeded`, verify `machineId` and the machine's current state before continuing or deleting it.
+- **Lost the first reply?** The SDK reuses its `Idempotency-Key` for automatic retries. Calling `create` again generates a new key by default. If your program needs to recover across calls, save a fresh key before submission. Use `hostbox.create(name="demo", idempotency_key=key)` or `await hostbox.create({ name: "demo" }, { idempotencyKey: key })` on both attempts. For seven days the same token on the same host can recover the original response with the same method, path and exact body bytes. [Replaying a key](/hostbox/guide/12-the-api/#try-it-ask-twice) can return the original `queued` response even after success.
+- **Lost an exec reply?** An exec has no idempotency key. Check the command's effects before repeating it. A second call can repeat the work.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/clients/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#start-a-private-lab","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Start a private lab"}}]},{"url":"#python","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Python"}}]},{"url":"#typescript","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"TypeScript"}}]},{"url":"#check-the-result-and-finish","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check the result and finish"}}]},{"url":"#when-a-reply-is-late-or-lost","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When a reply is late or lost"}}]}],"children":[["$","$L19",null,{"children":"Python and TypeScript clients"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/clients.md","text":"$1b"}],false]}],"$L1c",false,"$L1d",false,"$L1e"]}]],["$L1f","$L20","$L21"],"$L22"]}],"p":"$@23","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"clients","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$28",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Python and TypeScript clients · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L29","6",{}]]}]}],null]}],null]}],"p":"$@2a","v":null,"s":"$d"}},"u":"$@2b","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2c:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2d:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2e:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+2f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+30:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+41:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","$L2c",null,{"url":"/clients/","title":"Python and TypeScript clients"}]
+31:T764,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">set</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> +x</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sdk_token</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-start</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-owned</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">sdk_token</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> token</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> create</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sdk-demo</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --json</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  jq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -er</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;select(.scope == &quot;own&quot;) | .token | select(startswith(&quot;hba_&quot;))&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;Client ready&#x27;</span></span>1d:["$","$L2d",null,{"children":["\n",["$","p","p-0",{"children":["Give a program a machine, run ",["$","code","code-0",{"children":"echo hello"}],", then delete the machine and its disk. Both examples use the real HTTP API with the ",["$","code","code-1",{"children":"fake"}]," runtime. It simulates a few commands, so you can try the clients without Docker or a Linux host."]}],"\n",["$","$L2e","h2-0",{"id":"start-a-private-lab","children":"Start a private lab","as":"h2"}],"\n",["$","p","p-1",{"children":[["$","$L2f","a-0",{"href":"/setup/#check-the-source","children":"Check out the source"}]," on macOS or Linux and open a fresh Bash at the repository root. You’ll need ",["$","code","code-0",{"children":"jq"}]," to read the token. Follow ",["$","$L2f","a-1",{"href":"/quickstart/#prepare-a-local-lab","children":"Prepare a local lab"}]," through ",["$","code","code-1",{"children":"source docs/guide/lab.bash"}],". That installs the Python client alongside the CLI. For TypeScript you also need Node 20 or newer."]}],"\n",["$","p","p-2",{"children":["Stay in that shell. Start a fresh daemon and make a token with scope ",["$","code","code-0",{"children":"own"}],". It can see only machines it creates. Keep shell tracing off so the token stays out of logs."]}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$31"}}]}]],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40"]}]
+1e:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+1f:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+20:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+21:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+22:["$","$L41",null,{"children":["$","$28",null,{"name":"Next.MetadataOutlet","children":"$@42"}]}]
+2b:true
+d:300
+32:["$","p","p-3",{"children":["Continue only if you see ",["$","code","code-0",{"children":"Client ready"}],". Choose one example below. Each passes the lab address and token just to the example process. Unlike the ",["$","$L2f","a-0",{"href":"/reference/configuration/#client","children":"CLI"}],", the SDKs ignore saved hosts and the keychain. Without an explicit address they default to ",["$","code","code-1",{"children":"http://127.0.0.1:8817"}],". The lab picks its own port."]}]
+33:["$","$L2e","h2-1",{"id":"python","children":"Python","as":"h2"}]
+34:["$","p","p-4",{"children":"Run this at the checkout root. The SDK supports Python 3.11 and newer. The lab uses Python 3.13."}]
+43:Tb27,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-owned</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; HOSTBOX_URL</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">LAB</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> HOSTBOX_TOKEN</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">sdk_token</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> .venv/bin/python</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> -</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &lt;&lt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;PY&#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">import os</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox_sdk import Hostbox</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">if not all(os.environ.get(k, &quot;&quot;).strip() for k in (&quot;HOSTBOX_URL&quot;, &quot;HOSTBOX_TOKEN&quot;)):</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    raise SystemExit(&quot;Set the lab URL and token first&quot;)</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">with Hostbox() as hostbox:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    machine = hostbox.create(name=&quot;demo&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    try:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">        result = machine.exec(&quot;echo hello&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">        print(result.exit_code, result.stdout, end=&quot;&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    finally:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">        machine.delete()</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">PY</span></span>35:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:9:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$43"}}]}]]
+36:["$","$L2e","h2-2",{"id":"typescript","children":"TypeScript","as":"h2"}]
+37:["$","p","p-5",{"children":"The TypeScript package includes an ES module and type declarations. Run the module with Node from its own directory so the import resolves to this checkout. You don't need a registry install."}]
+44:Tce3,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-owned</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sdk/typescript</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">  HOSTBOX_URL</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">LAB</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> HOSTBOX_TOKEN</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">sdk_token</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> node</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --input-type=module</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">&lt;&lt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;JS&#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">import { Hostbox } from &quot;hostbox-sdk&quot;</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">if (!process.env.HOSTBOX_URL?.trim() || !process.env.HOSTBOX_TOKEN?.trim()) {</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  throw new Error(&quot;Set the lab URL and token first&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">const hostbox = new Hostbox()</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">const machine = await hostbox.create({ name: &quot;demo&quot; })</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">try {</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  const result = await machine.exec(&quot;echo hello&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  console.log(result.exitCode, result.stdout)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">} finally {</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  await machine.delete()</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">JS</span></span>38:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:9:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$44"}}]}]]
+39:["$","$L2e","h2-3",{"id":"check-the-result-and-finish","children":"Check the result and finish","as":"h2"}]
+3a:["$","p","p-6",{"children":["Expect ",["$","code","code-0",{"children":"0 hello"}],". The zero is the guest command's exit code. A nonzero exit also returns a result, so check the code before using the output. If ",["$","code","code-1",{"children":"truncated"}]," is true, stdout or stderr exceeded 1 MiB. Use ",["$","code","code-2",{"children":"exec_stream"}]," in Python or ",["$","code","code-3",{"children":"execStream"}]," in TypeScript for the full stream."]}]
+3b:["$","p","p-7",{"children":["Both examples delete by the returned machine ID in ",["$","code","code-0",{"children":"finally"}],". Check that the lab has no machines left, then stop it and discard its private files, including the token database."]}]
+45:T433,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-owned</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ls</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --json</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> jq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;.machines == []&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sdk_token</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">lab-finish</span></span>3c:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:9:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$45"}}]}]]
+3d:["$","p","p-8",{"children":["Expect ",["$","code","code-0",{"children":"true"}],". Exit this Bash after shutdown. If an example failed, inspect ",["$","code","code-1",{"children":"hostbox-lab ls --json"}]," and the operation below first. When you're done inspecting this disposable lab, run ",["$","code","code-2",{"children":"unset sdk_token"}]," and ",["$","code","code-3",{"children":"lab-finish"}],". If shutdown fails, keep ",["$","code","code-4",{"children":"$$LAB_DIR"}]," and check its log. Never substitute plain ",["$","code","code-5",{"children":"hostbox"}]," for a lab command."]}]
+3e:["$","$L2e","h2-4",{"id":"when-a-reply-is-late-or-lost","children":"When a reply is late or lost","as":"h2"}]
+3f:["$","p","p-9",{"children":["A create has two IDs. The server accepts the request with HTTP ",["$","code","code-0",{"children":"202"}]," and an ",["$","$L2f","a-0",{"href":"/spec/api/#operation","children":"operation"}]," ID (",["$","code","code-1",{"children":"op_…"}],"). The SDK waits for success and returns a machine (",["$","code","code-2",{"children":"m_…"}],"). A timeout can happen before the example reaches ",["$","code","code-3",{"children":"finally"}],"."]}]
+40:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Still waiting?"}]," Python's ",["$","code","code-0",{"children":"timeout="}]," and TypeScript's ",["$","code","code-1",{"children":"{ timeout }"}]," set a polling budget in seconds after submission. Expiry stops the wait. The host keeps working. The ",["$","code","code-2",{"children":"TimeoutError"}]," message names the operation."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"Have the operation ID?"}]," With the same token and host, use ",["$","$L2f","a-0",{"href":"/spec/api/#service","children":["$","code","code-0",{"children":"GET /v1/operations/{id}?wait=25s"}]}],". Repeat for ",["$","code","code-0",{"children":"queued"}]," or ",["$","code","code-1",{"children":"running"}],". Even HTTP ",["$","code","code-2",{"children":"200"}]," can carry ",["$","code","code-3",{"children":"failed"}],", so check ",["$","code","code-4",{"children":"state"}]," and ",["$","code","code-5",{"children":"error.code"}],". On ",["$","code","code-6",{"children":"succeeded"}],", verify ",["$","code","code-7",{"children":"machineId"}]," and the machine's current state before continuing or deleting it."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"Lost the first reply?"}]," The SDK reuses its ",["$","code","code-0",{"children":"Idempotency-Key"}]," for automatic retries. Calling ",["$","code","code-1",{"children":"create"}]," again generates a new key by default. If your program needs to recover across calls, save a fresh key before submission. Use ",["$","code","code-2",{"children":"hostbox.create(name=\"demo\", idempotency_key=key)"}]," or ",["$","code","code-3",{"children":"await hostbox.create({ name: \"demo\" }, { idempotencyKey: key })"}]," on both attempts. For seven days the same token on the same host can recover the original response with the same method, path and exact body bytes. ",["$","$L2f","a-0",{"href":"/guide/12-the-api/#try-it-ask-twice","children":"Replaying a key"}]," can return the original ",["$","code","code-4",{"children":"queued"}]," response even after success."]}],"\n",["$","li","li-3",{"children":[["$","strong","strong-0",{"children":"Lost an exec reply?"}]," An exec has no idempotency key. Check the command's effects before repeating it. A second call can repeat the work."]}],"\n"]}]
+42:null
+d:C
+b:"$undefined"
+2a:"$undefined"
+23:"$undefined"

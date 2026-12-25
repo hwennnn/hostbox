@@ -1,0 +1,150 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+24:"ViewportBoundary"
+25:I[97367,["$4","$5","$6","$7","$8"],"$24"]
+26:"MetadataBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"$Sreact.suspense"
+29:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:Tc82,# Run commands and keep files
+
+Use `run` for a single command. Use `create` when a second command needs the files the first one wrote.
+
+## Choose a host
+
+These examples use a [verified installation](/hostbox/setup/#check-the-source) with a base template and a free slot. If you don't have one, [try the local simulator](/hostbox/quickstart/).
+
+```sh
+hostbox hosts ls
+```
+
+Replace `NAME` below with the saved name of your [paired host](/hostbox/setup/#4-connect-the-agents-computer). Check its address. The star marks the default. An explicit name selects that entry, but an inherited `HOSTBOX_TOKEN` can override its credential. Check [client settings](/hostbox/reference/configuration/#client) before proceeding.
+
+```sh
+hostbox ls --host NAME
+```
+
+If the host is unreachable or you don't recognize the machines, [check the connection](/hostbox/how-to/troubleshoot/) before creating anything.
+
+## Run once
+
+```sh
+hostbox run --host NAME -- uname -a
+```
+
+The output identifies the Linux kernel the guest sees. Hostbox then deletes the temporary machine and its disk. Copy any output you need from stdout. Use a persistent machine if you need to retrieve files later.
+
+## Keep a workspace
+
+Create a machine and record its ID. This example needs `jq`. If the name is taken or creation fails, stop. An existing machine with the same name could belong to someone else.
+
+```sh
+command -v jq >/dev/null &&
+workspace=$(reply=$(hostbox create --host NAME --name notes --json) &&
+  printf '%s' "$reply" | jq -er '.id | select(startswith("m_"))') &&
+printf '%s\n' "$workspace"
+```
+
+Continue in this shell only if you received a new ID starting with `m_`. Write a note to the machine's disk. The quotes keep the redirection inside the guest.
+
+```sh
+hostbox exec --host NAME "${workspace:?}" -- 'echo saved > /data/home/note' &&
+hostbox stop --host NAME "${workspace:?}"
+```
+
+Stopping releases the slot and ends running processes. The disk still counts against the host's storage budget. Start the same machine again and read the note.
+
+```sh
+hostbox start --host NAME "${workspace:?}" &&
+hostbox exec --host NAME "${workspace:?}" -- cat /data/home/note
+```
+
+You should see `saved`. A file in `/tmp` would have disappeared. A command that needs a running instance can also start a stopped machine automatically.
+
+## Delete the workspace
+
+Deletion removes the disk, including the note. Check the host and the ID against the create response. To keep the machine for later, use `stop` instead.
+
+```sh
+hostbox rm --host NAME "${workspace:?}"
+```
+
+Check the ID in the prompt and type `y` to confirm. Repeat `hostbox ls --host NAME`. The deleted ID should be gone.
+
+## Related commands
+
+| Task | Commands |
+|---|---|
+| Run a process after the client disconnects | `hostbox jobs` |
+| Transfer files | `hostbox push`, `hostbox pull` |
+| Copy a stopped machine or save a disk version | `hostbox fork`, `hostbox snapshot` |
+| Save a running instance's memory on Firecracker | `hostbox suspend`, `hostbox resume` |
+| Reach a guest service or desktop | `hostbox port`, `hostbox desktop` |
+
+See the [CLI reference](/hostbox/reference/cli/), [runtime limits](/hostbox/reference/limits/) and [client examples](/hostbox/clients/).
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/machines/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#choose-a-host","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Choose a host"}}]},{"url":"#run-once","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Run once"}}]},{"url":"#keep-a-workspace","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Keep a workspace"}}]},{"url":"#delete-the-workspace","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Delete the workspace"}}]},{"url":"#related-commands","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Related commands"}}]}],"children":[["$","$L19",null,{"children":"Run commands and keep files"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/machines.md","text":"$1b"}],false]}],"$L1c",false,"$L1d",false,"$L1e"]}]],["$L1f","$L20","$L21"],"$L22"]}],"p":"$@23","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"machines","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$28",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Run commands and keep files · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L29","6",{}]]}]}],null]}],null]}],"p":"$@2a","v":null,"s":"$d"}},"u":"$@2b","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2c:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2d:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2e:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+2f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+30:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+41:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","$L2c",null,{"url":"/machines/","title":"Run commands and keep files"}]
+1d:["$","$L2d",null,{"children":["\n",["$","p","p-0",{"children":["Use ",["$","code","code-0",{"children":"run"}]," for a single command. Use ",["$","code","code-1",{"children":"create"}]," when a second command needs the files the first one wrote."]}],"\n",["$","$L2e","h2-0",{"id":"choose-a-host","children":"Choose a host","as":"h2"}],"\n",["$","p","p-1",{"children":["These examples use a ",["$","$L2f","a-0",{"href":"/setup/#check-the-source","children":"verified installation"}]," with a base template and a free slot. If you don't have one, ",["$","$L2f","a-1",{"href":"/quickstart/","children":"try the local simulator"}],"."]}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hosts</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ls</span></span>"}}]}]],"\n",["$","p","p-2",{"children":["Replace ",["$","code","code-0",{"children":"NAME"}]," below with the saved name of your ",["$","$L2f","a-0",{"href":"/setup/#4-connect-the-agents-computer","children":"paired host"}],". Check its address. The star marks the default. An explicit name selects that entry, but an inherited ",["$","code","code-1",{"children":"HOSTBOX_TOKEN"}]," can override its credential. Check ",["$","$L2f","a-1",{"href":"/reference/configuration/#client","children":"client settings"}]," before proceeding."]}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ls</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span></span>"}}]}]],"\n",["$","p","p-3",{"children":["If the host is unreachable or you don't recognize the machines, ",["$","$L2f","a-0",{"href":"/how-to/troubleshoot/","children":"check the connection"}]," before creating anything."]}],"\n",["$","$L2e","h2-1",{"id":"run-once","children":"Run once","as":"h2"}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> run</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> uname</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> -a</span></span>"}}]}]],"\n","$L31","\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40"]}]
+1e:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+1f:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+20:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+21:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+22:["$","$L41",null,{"children":["$","$28",null,{"name":"Next.MetadataOutlet","children":"$@42"}]}]
+2b:true
+d:300
+31:["$","p","p-4",{"children":"The output identifies the Linux kernel the guest sees. Hostbox then deletes the temporary machine and its disk. Copy any output you need from stdout. Use a persistent machine if you need to retrieve files later."}]
+32:["$","$L2e","h2-2",{"id":"keep-a-workspace","children":"Keep a workspace","as":"h2"}]
+33:["$","p","p-5",{"children":["Create a machine and record its ID. This example needs ",["$","code","code-0",{"children":"jq"}],". If the name is taken or creation fails, stop. An existing machine with the same name could belong to someone else."]}]
+43:Ta01,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">command</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -v</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> jq</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/dev/null</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">workspace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(reply</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> create</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --name</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> notes</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --json</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  printf</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;%s&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$reply</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> jq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -er</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">printf</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;%s\n&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$workspace</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span></span>34:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$43"}}]}]]
+35:["$","p","p-6",{"children":["Continue in this shell only if you received a new ID starting with ",["$","code","code-0",{"children":"m_"}],". Write a note to the machine's disk. The quotes keep the redirection inside the guest."]}]
+44:T595,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">workspace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;echo saved &gt; /data/home/note&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> stop</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">workspace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span></span>36:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$44"}}]}]]
+37:["$","p","p-7",{"children":"Stopping releases the slot and ends running processes. The disk still counts against the host's storage budget. Start the same machine again and read the note."}]
+45:T5be,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> start</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">workspace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">workspace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:?</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> cat</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /data/home/note</span></span>38:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$45"}}]}]]
+39:["$","p","p-8",{"children":["You should see ",["$","code","code-0",{"children":"saved"}],". A file in ",["$","code","code-1",{"children":"/tmp"}]," would have disappeared. A command that needs a running instance can also start a stopped machine automatically."]}]
+3a:["$","$L2e","h2-3",{"id":"delete-the-workspace","children":"Delete the workspace","as":"h2"}]
+3b:["$","p","p-9",{"children":["Deletion removes the disk, including the note. Check the host and the ID against the create response. To keep the machine for later, use ",["$","code","code-0",{"children":"stop"}]," instead."]}]
+3c:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:7:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> rm</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> &quot;${</span><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\">workspace</span><span style=\"--shiki-light:#b31d28;--shiki-dark:#F97583\">:?</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\">}&quot;</span></span>"}}]}]]
+3d:["$","p","p-10",{"children":["Check the ID in the prompt and type ",["$","code","code-0",{"children":"y"}]," to confirm. Repeat ",["$","code","code-1",{"children":"hostbox ls --host NAME"}],". The deleted ID should be gone."]}]
+3e:["$","$L2e","h2-4",{"id":"related-commands","children":"Related commands","as":"h2"}]
+3f:["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Task"}],["$","th","th-1",{"children":"Commands"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Run a process after the client disconnects"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox jobs"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Transfer files"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox push"}],", ",["$","code","code-1",{"children":"hostbox pull"}]]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Copy a stopped machine or save a disk version"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox fork"}],", ",["$","code","code-1",{"children":"hostbox snapshot"}]]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Save a running instance's memory on Firecracker"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox suspend"}],", ",["$","code","code-1",{"children":"hostbox resume"}]]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Reach a guest service or desktop"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox port"}],", ",["$","code","code-1",{"children":"hostbox desktop"}]]}]]}]]}]]}]}]
+40:["$","p","p-11",{"children":["See the ",["$","$L2f","a-0",{"href":"/reference/cli/","children":"CLI reference"}],", ",["$","$L2f","a-1",{"href":"/reference/limits/","children":"runtime limits"}]," and ",["$","$L2f","a-2",{"href":"/clients/","children":"client examples"}],"."]}]
+42:null
+d:C
+b:"$undefined"
+2a:"$undefined"
+23:"$undefined"

@@ -1,0 +1,114 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+1d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+1e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+1f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+20:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+2b:"ViewportBoundary"
+2c:I[97367,["$4","$5","$6","$7","$8"],"$2b"]
+2d:"MetadataBoundary"
+2e:I[97367,["$4","$5","$6","$7","$8"],"$2d"]
+2f:"$Sreact.suspense"
+30:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:T7f2,# Run a local Docker trial
+
+This trial builds the base image, starts a local Docker-backed daemon and runs one command. Use a fresh Mac or Linux machine with no hostbox installation, VM, saved hosts or other Docker work. Start a fresh Bash at the [checked source](/hostbox/setup/#check-the-source) with [uv](https://docs.astral.sh/uv/) and Python 3.13 (uv can supply it). Confirm Docker points to your local engine. This trial needs no pairing.
+
+```bash
+unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT &&
+unset HOSTBOX_OLD_SNAPSHOT HOSTBOX_RELEASE_TREE UV_PROJECT_ENVIRONMENT started &&
+test ! -e /etc/hostbox && test ! -e /opt/hostbox && test ! -e /var/lib/hostbox &&
+test ! -e "$HOME/.hostbox" && test ! -e .venv && test ! -L .venv && docker version &&
+uv sync --locked && test -x .venv/bin/hostbox &&
+.venv/bin/hostbox template build base &&
+started=$(HOSTBOX_PORT=0 .venv/bin/hostbox up --runtime docker --detach --json) &&
+echo 'Trial started'
+```
+
+Only after `Trial started`, in the same shell, check the recorded lock, PID and loopback address before each command. Expect `hello`. If any check fails, stop and keep the state for inspection.
+
+```bash
+trial_endpoint() {
+  .venv/bin/python -c '
+import json, sys
+from hostbox.client.client import daemon_identity
+from hostbox.dirs import dirs
+start = json.loads(sys.argv[1])
+live = daemon_identity(dirs())
+if not live or live[:2] != (start["url"], start["pid"]):
+    sys.exit("Trial changed")
+print(live[0])' "$started"
+}
+test -z "$HOSTBOX_HOST$HOSTBOX_URL$HOSTBOX_TOKEN$HOSTBOX_CONFIG_DIR$HOSTBOX_RUN_DIR$HOSTBOX_DATA_DIR" &&
+test -n "$started" && endpoint=$(trial_endpoint) && test -n "$endpoint" &&
+HOSTBOX_URL="$endpoint" .venv/bin/hostbox run --host . -- echo hello &&
+again=$(trial_endpoint) && test "$again" = "$endpoint" &&
+HOSTBOX_URL="$endpoint" .venv/bin/hostbox down
+```
+
+This stops the trial daemon. Its files and Docker images remain. For a persistent installation, see [Set up a host](/hostbox/setup/).
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/how-to/try-docker/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[],"children":[["$","$L19",null,{"children":"Run a local Docker trial"}],["$","$L1a",null,{"className":"mb-0","children":"Run a real container on a clean development host"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/how-to/try-docker.md","text":"$1c"}],false]}],["$","$L1d",null,{"url":"/how-to/try-docker/","title":"Run a local Docker trial"}],false,["$","$L1e",null,{"children":["\n",["$","p","p-0",{"children":["This trial builds the base image, starts a local Docker-backed daemon and runs one command. Use a fresh Mac or Linux machine with no hostbox installation, VM, saved hosts or other Docker work. Start a fresh Bash at the ",["$","$L1f","a-0",{"href":"/setup/#check-the-source","children":"checked source"}]," with ",["$","$L1f","a-1",{"href":"https://docs.astral.sh/uv/","rel":"noreferrer","children":"uv"}]," and Python 3.13 (uv can supply it). Confirm Docker points to your local engine. This trial needs no pairing."]}],"\n",[["$","$L20","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":"$L21"}]],"\n","$L22","\n","$L23","\n","$L24"]}],false,"$L25"]}]],["$L26","$L27","$L28"],"$L29"]}],"p":"$@2a","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"how-to/try-docker","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L2c",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L2e",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2f",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Run a local Docker trial · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L30","6",{}]]}]}],null]}],null]}],"p":"$@31","v":null,"s":"$d"}},"u":"$@32","b":"qpgHvh6vFrxVxpNMuV0qE"}
+35:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+33:T16b8,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_HOST</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_URL</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_TOKEN</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_CONFIG_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RUN_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_PORT</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_OLD_SNAPSHOT</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RELEASE_TREE</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> UV_PROJECT_ENVIRONMENT</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> started</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /etc/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /opt/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /var/lib/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/.hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> version</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">uv</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sync</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --locked</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">.venv/bin/hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> template</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> build</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> base</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">started</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(HOSTBOX_PORT</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">0</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> .venv/bin/hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> up</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --runtime</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docker</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --detach</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --json</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;Trial started&#x27;</span></span>21:["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$33"}}]
+22:["$","p","p-1",{"children":["Only after ",["$","code","code-0",{"children":"Trial started"}],", in the same shell, check the recorded lock, PID and loopback address before each command. Expect ",["$","code","code-1",{"children":"hello"}],". If any check fails, stop and keep the state for inspection."]}]
+34:T1733,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">trial_endpoint</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() {</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  .venv/bin/python</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">import json, sys</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.client.client import daemon_identity</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.dirs import dirs</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">start = json.loads(sys.argv[1])</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">live = daemon_identity(dirs())</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">if not live or live[:2] != (start[&quot;url&quot;], start[&quot;pid&quot;]):</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    sys.exit(&quot;Trial changed&quot;)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">print(live[0])&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$started</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -z</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOSTBOX_HOST$HOSTBOX_URL$HOSTBOX_TOKEN$HOSTBOX_CONFIG_DIR$HOSTBOX_RUN_DIR$HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$started</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; endpoint</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">trial_endpoint</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$endpoint</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">HOSTBOX_URL</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$endpoint</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> .venv/bin/hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> run</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hello</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">again</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">trial_endpoint</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$again</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$endpoint</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">HOSTBOX_URL</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$endpoint</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> .venv/bin/hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> down</span></span>23:[["$","$L20","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$e:0:1:d:r:props:children:0:0:props:children:5:props:children:3:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$34"}}]}]]
+24:["$","p","p-2",{"children":["This stops the trial daemon. Its files and Docker images remain. For a persistent installation, see ",["$","$L1f","a-0",{"href":"/setup/","children":"Set up a host"}],"."]}]
+25:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+26:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+27:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+28:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+29:["$","$L35",null,{"children":["$","$2f",null,{"name":"Next.MetadataOutlet","children":"$@36"}]}]
+32:true
+d:300
+36:null
+d:C
+b:"$undefined"
+31:"$undefined"
+2a:"$undefined"

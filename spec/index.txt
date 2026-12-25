@@ -1,0 +1,242 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"spec","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","spec",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsDescription"]
+41:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+42:T206b,# The spec
+
+hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver.
+
+This folder is the contract. For everyday use, see the [quick reference](/hostbox/#quick-reference). The contract covers what the code must do, and how the running system fits together. To learn how it works, start with [the guide](/hostbox/guide/01-one-machines-life/) instead. [The map](/hostbox/) lists everything else.
+
+hostbox gives an agent a computer that its owner controls. A machine is a Linux environment with a disk that lasts, limits that hold, and optionally a screen a person can watch and take over. The owner [builds and installs hostbox](/hostbox/setup/) on a Linux machine they control, then connects their agents. Each install has one owner and is reachable only by that owner.
+
+[The first run](/hostbox/spec/hosts/#the-first-run) is the place to start, and [what is cut](/hostbox/spec/hosts/#what-is-cut-from-v1) is its other half. An implementer works from this folder one change at a time.
+
+## Who it is for
+
+- **An owner's agents.** Anyone who installs hostbox gets machines for their own agents: one per task, made from a template or a snapshot and deleted after, or one long-lived machine with a browser that stays signed in.
+- **A harness.** One machine per run. Many runs queue for a few slots.
+
+## What it is not
+
+- Not a service. No tenants, no signup, no billing, no hosted offering, no abuse defense, and no public port. One install, one owner. The owner lets other agent clients in with tokens they can revoke, and that makes no accounts. v1 has no public address ([D9](/hostbox/spec/decisions/)).
+- Not a marketplace for compute. An owner's machines are for the owner's agents.
+- Not a replacement for an agent CLI. It is where one runs.
+
+## The shape
+
+```mermaid
+flowchart TD
+    subgraph clients[Clients, on the host or on another computer]
+        CLI[CLI]
+        MCP[MCP tools]
+        DASH[dashboard]
+        HAR[a harness]
+    end
+    clients -->|HTTP on 127.0.0.1:8817.<br/>Owner token, or an agent token at /mcp.<br/>From another computer: Tailscale or an SSH tunnel| API
+
+    subgraph hostboxd[hostboxd, one process per host]
+        API[API handlers]
+        REAP[reaper]
+        CONV[converger]
+        REC[reconciler]
+        DB[(SQLite: machines,<br/>operations, slots.<br/>The truth for intent)]
+        API -->|write intent| DB
+        REAP -->|write intent| DB
+        CONV <-->|reads, commits| DB
+        REC <-->|reads, repairs| DB
+    end
+
+    CONV -->|Runtime interface, 25 methods| RT
+    REC --> RT
+    subgraph RT[One runtime per host]
+        FC[firecracker<br/>where /dev/kvm works]
+        DK[docker<br/>everywhere else]
+        FK[fake<br/>tests]
+    end
+
+    RT --> HOST
+    subgraph HOST[Host]
+        S1[slot 1: instance of machine A, disk A at /data]
+        S2[slot 2: instance of machine B, disk B]
+        S3[slot 3: free]
+        ST[machine C, stopped: disk C only]
+        Q[machines D to Z, queued for a slot]
+    end
+```
+
+A **machine** is the durable thing: an identity, settings, and a disk. An **instance** is one run of it, and is disposable. A **slot** is the host capacity an instance reserves. Stopping a machine frees its slot and keeps its disk, so a few slots serve many machines.
+
+Three choices carry the design:
+
+1. **The database is the truth for what should exist. The runtime is the truth for what does.** A reconciler compares them. It destroys compute it does not know and never deletes a disk it does not know.
+2. **The runtime is behind one interface from the start**, because the gate cannot reach Docker and needs a fake one. A runtime declares what it can do, and one test file checks every claim. The installer picks the runtime for a host, and nothing above the interface knows which one it got.
+3. **The API does not pretend.** Docker cannot save memory to disk, so `suspend` on Docker is refused, not turned into a stop. A host on Docker says in plain words that its machines share a kernel.
+
+## The five bars
+
+| Bar | Where it is specified | What proves it |
+|---|---|---|
+| One command on any Linux machine, and within seconds agents plug in | [Hosts](/hostbox/spec/hosts/) | The `install` CI job on a new machine, with two timed bars |
+| A strong sandbox: one instance cannot interfere with another or crash it | [Isolation](/hostbox/spec/isolation/) | 22 attacks, each with a test that must fail when its limit is removed, or a stated reason it has none |
+| Performance within seconds on one machine, with scale benchmarks to show it | [Performance](/hostbox/spec/performance/) | `hostbox bench`, committed runs, and a regression gate with three layers |
+| A repo for agents and for people | [Repo](/hostbox/spec/repo/) | Gate tests on the to-do, the agent instructions, private references, and the links |
+| Every control over a computer is a very good MCP tool, so an agent drives work end to end | [API](/hostbox/spec/api/#mcp-tools) | A gate test that fails when a route has no tool or a tool has no route, and a scripted agent that creates a machine, works in it, reads files, watches and drives the desktop, and deletes it, through MCP alone |
+
+None of the five is met today. Code is landing piece by piece, and [the issues](https://github.com/hwennnn/hostbox/issues) say what is next.
+
+## Pages
+
+| Page | What it answers |
+|---|---|
+| [Domain](/hostbox/spec/domain/) | The vocabulary, the records, the 11 states, and 19 numbered rules with their tests |
+| [Lifecycle](/hostbox/spec/lifecycle/) | The TLA+ model, what TLC checked, the generated chart, and four broken variants |
+| [Runtime](/hostbox/spec/runtime/) | The interface, what pause and fork mean on each runtime, and what each can do, with measurements |
+| [API](/hostbox/spec/api/) | Every route, field, and error code. The CLI. The MCP tools: one for every control, the routes that have none and why, and what a refusal tells an agent |
+| [Hosts](/hostbox/spec/hosts/) | The install: one script, what it checks, installs, and generates, how it picks the runtime and sizes the pool, the connect line, upgrade and uninstall, EC2 and cloud-init. The first run on a VPS and on a Mac, releases and how they are verified, and what is cut from v1 |
+| [Security](/hostbox/spec/security/) | The threat model, the boundaries, agent tokens, the three ways to reach the MCP address, credentials, egress, and the known gaps |
+| [Isolation](/hostbox/spec/isolation/) | The attack suite: 22 attacks, the limit that stops each on each runtime, and the tests |
+| [Performance](/hostbox/spec/performance/) | The numbers to hit, what gets there, how the benchmark runs, and the regression gate |
+| [Desktop](/hostbox/spec/desktop/) | Watching, taking control, handing it back, and how control is enforced |
+| [Operations](/hostbox/spec/ops/) | The pool and queue, the reaper, reconciliation, crash recovery, metrics, the dashboard, load tests, and how targets are chosen |
+| [Repo](/hostbox/spec/repo/) | The documents, who updates each, and the gate tests |
+| [Decisions](/hostbox/spec/decisions/) | The decisions and design rules that bind the code |
+
+## What is measured and what is not
+
+Numbers in this spec are one of three kinds, and each says which.
+
+- **Measured** on a machine the page names: a Mac running Docker Desktop, a GitHub runner with nested KVM, or a Linux virtual machine. That covers Docker lifecycle timings, the exec round trip, creates per second in a burst, SQLite commit times, Firecracker with no hostbox code in the path, the model-checking results, and what a guest with hostbox's Docker settings can and cannot do.
+- **Cited** from the Firecracker project, AWS, or another project's documentation, with the source named.
+- **A guess**, marked as one, with what replaces it.
+
+Firecracker through hostbox's runtime has run only on arm64, nested under Apple's hypervisor on one Mac, where the attack suite with its controls ran against an installed host. Not verified at all: Firecracker through hostbox's runtime on amd64, on bare metal, on EC2, or nested under any other hypervisor.
+
+## Start here
+
+Read this page, then [decisions](/hostbox/spec/decisions/). Everything else is reference for whoever builds a piece of it.
+38:[["$","$L3b","/spec/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#who-it-is-for","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Who it is for"}}]},{"url":"#what-it-is-not","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What it is not"}}]},{"url":"#the-shape","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The shape"}}]},{"url":"#the-five-bars","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The five bars"}}]},{"url":"#pages","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Pages"}}]},{"url":"#what-is-measured-and-what-is-not","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What is measured and what is not"}}]},{"url":"#start-here","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Start here"}}]}],"children":[["$","$L3f",null,{"children":"The spec"}],["$","$L40",null,{"className":"mb-0","children":"How the daemon, database and runtimes fit together"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L41",null,{"href":"/hostbox/md/spec.md","text":"$42"}],false]}],"$L43",false,"$L44",false,"$L45"]}]]
+46:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+47:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+48:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+49:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+4a:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+43:["$","$L46",null,{"url":"/spec/","title":"The spec"}]
+4b:T4a7,flowchart TD
+    subgraph clients[Clients, on the host or on another computer]
+        CLI[CLI]
+        MCP[MCP tools]
+        DASH[dashboard]
+        HAR[a harness]
+    end
+    clients -->|HTTP on 127.0.0.1:8817.<br/>Owner token, or an agent token at /mcp.<br/>From another computer: Tailscale or an SSH tunnel| API
+
+    subgraph hostboxd[hostboxd, one process per host]
+        API[API handlers]
+        REAP[reaper]
+        CONV[converger]
+        REC[reconciler]
+        DB[(SQLite: machines,<br/>operations, slots.<br/>The truth for intent)]
+        API -->|write intent| DB
+        REAP -->|write intent| DB
+        CONV <-->|reads, commits| DB
+        REC <-->|reads, repairs| DB
+    end
+
+    CONV -->|Runtime interface, 25 methods| RT
+    REC --> RT
+    subgraph RT[One runtime per host]
+        FC[firecracker<br/>where /dev/kvm works]
+        DK[docker<br/>everywhere else]
+        FK[fake<br/>tests]
+    end
+
+    RT --> HOST
+    subgraph HOST[Host]
+        S1[slot 1: instance of machine A, disk A at /data]
+        S2[slot 2: instance of machine B, disk B]
+        S3[slot 3: free]
+        ST[machine C, stopped: disk C only]
+        Q[machines D to Z, queued for a slot]
+    end44:["$","$L47",null,{"children":["\n",["$","p","p-0",{"children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}],"\n",["$","p","p-1",{"children":["This folder is the contract. For everyday use, see the ",["$","$L48","a-0",{"href":"/#quick-reference","children":"quick reference"}],". The contract covers what the code must do, and how the running system fits together. To learn how it works, start with ",["$","$L48","a-1",{"href":"/guide/01-one-machines-life/","children":"the guide"}]," instead. ",["$","$L48","a-2",{"href":"/","children":"The map"}]," lists everything else."]}],"\n",["$","p","p-2",{"children":["hostbox gives an agent a computer that its owner controls. A machine is a Linux environment with a disk that lasts, limits that hold, and optionally a screen a person can watch and take over. The owner ",["$","$L48","a-0",{"href":"/setup/","children":"builds and installs hostbox"}]," on a Linux machine they control, then connects their agents. Each install has one owner and is reachable only by that owner."]}],"\n",["$","p","p-3",{"children":[["$","$L48","a-0",{"href":"/spec/hosts/#the-first-run","children":"The first run"}]," is the place to start, and ",["$","$L48","a-1",{"href":"/spec/hosts/#what-is-cut-from-v1","children":"what is cut"}]," is its other half. An implementer works from this folder one change at a time."]}],"\n",["$","$L49","h2-0",{"id":"who-it-is-for","children":"Who it is for","as":"h2"}],"\n",["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"An owner's agents."}]," Anyone who installs hostbox gets machines for their own agents: one per task, made from a template or a snapshot and deleted after, or one long-lived machine with a browser that stays signed in."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"A harness."}]," One machine per run. Many runs queue for a few slots."]}],"\n"]}],"\n",["$","$L49","h2-1",{"id":"what-it-is-not","children":"What it is not","as":"h2"}],"\n",["$","ul","ul-1",{"children":["\n",["$","li","li-0",{"children":["Not a service. No tenants, no signup, no billing, no hosted offering, no abuse defense, and no public port. One install, one owner. The owner lets other agent clients in with tokens they can revoke, and that makes no accounts. v1 has no public address (",["$","$L48","a-0",{"href":"/spec/decisions/","children":"D9"}],")."]}],"\n",["$","li","li-1",{"children":"Not a marketplace for compute. An owner's machines are for the owner's agents."}],"\n",["$","li","li-2",{"children":"Not a replacement for an agent CLI. It is where one runs."}],"\n"]}],"\n",["$","$L49","h2-2",{"id":"the-shape","children":"The shape","as":"h2"}],"\n",["$","$L4a","diagram-0",{"chart":"$4b"}],"\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59"]}]
+45:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+4c:["$","p","p-4",{"children":["A ",["$","strong","strong-0",{"children":"machine"}]," is the durable thing: an identity, settings, and a disk. An ",["$","strong","strong-1",{"children":"instance"}]," is one run of it, and is disposable. A ",["$","strong","strong-2",{"children":"slot"}]," is the host capacity an instance reserves. Stopping a machine frees its slot and keeps its disk, so a few slots serve many machines."]}]
+4d:["$","p","p-5",{"children":"Three choices carry the design:"}]
+4e:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"The database is the truth for what should exist. The runtime is the truth for what does."}]," A reconciler compares them. It destroys compute it does not know and never deletes a disk it does not know."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"The runtime is behind one interface from the start"}],", because the gate cannot reach Docker and needs a fake one. A runtime declares what it can do, and one test file checks every claim. The installer picks the runtime for a host, and nothing above the interface knows which one it got."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"The API does not pretend."}]," Docker cannot save memory to disk, so ",["$","code","code-0",{"children":"suspend"}]," on Docker is refused, not turned into a stop. A host on Docker says in plain words that its machines share a kernel."]}],"\n"]}]
+4f:["$","$L49","h2-3",{"id":"the-five-bars","children":"The five bars","as":"h2"}]
+50:["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Bar"}],["$","th","th-1",{"children":"Where it is specified"}],["$","th","th-2",{"children":"What proves it"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"One command on any Linux machine, and within seconds agents plug in"}],["$","td","td-1",{"children":["$","$L48","a-0",{"href":"/spec/hosts/","children":"Hosts"}]}],["$","td","td-2",{"children":["The ",["$","code","code-0",{"children":"install"}]," CI job on a new machine, with two timed bars"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"A strong sandbox: one instance cannot interfere with another or crash it"}],["$","td","td-1",{"children":["$","$L48","a-0",{"href":"/spec/isolation/","children":"Isolation"}]}],["$","td","td-2",{"children":"22 attacks, each with a test that must fail when its limit is removed, or a stated reason it has none"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Performance within seconds on one machine, with scale benchmarks to show it"}],["$","td","td-1",{"children":["$","$L48","a-0",{"href":"/spec/performance/","children":"Performance"}]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox bench"}],", committed runs, and a regression gate with three layers"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"A repo for agents and for people"}],["$","td","td-1",{"children":["$","$L48","a-0",{"href":"/spec/repo/","children":"Repo"}]}],["$","td","td-2",{"children":"Gate tests on the to-do, the agent instructions, private references, and the links"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Every control over a computer is a very good MCP tool, so an agent drives work end to end"}],["$","td","td-1",{"children":["$","$L48","a-0",{"href":"/spec/api/#mcp-tools","children":"API"}]}],["$","td","td-2",{"children":"A gate test that fails when a route has no tool or a tool has no route, and a scripted agent that creates a machine, works in it, reads files, watches and drives the desktop, and deletes it, through MCP alone"}]]}]]}]]}]}]
+51:["$","p","p-6",{"children":["None of the five is met today. Code is landing piece by piece, and ",["$","$L48","a-0",{"href":"https://github.com/hwennnn/hostbox/issues","rel":"noreferrer","children":"the issues"}]," say what is next."]}]
+52:["$","$L49","h2-4",{"id":"pages","children":"Pages","as":"h2"}]
+53:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Page"}],["$","th","th-1",{"children":"What it answers"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/domain/","children":"Domain"}]}],["$","td","td-1",{"children":"The vocabulary, the records, the 11 states, and 19 numbered rules with their tests"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/lifecycle/","children":"Lifecycle"}]}],["$","td","td-1",{"children":"The TLA+ model, what TLC checked, the generated chart, and four broken variants"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/runtime/","children":"Runtime"}]}],["$","td","td-1",{"children":"The interface, what pause and fork mean on each runtime, and what each can do, with measurements"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/api/","children":"API"}]}],["$","td","td-1",{"children":"Every route, field, and error code. The CLI. The MCP tools: one for every control, the routes that have none and why, and what a refusal tells an agent"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/hosts/","children":"Hosts"}]}],["$","td","td-1",{"children":"The install: one script, what it checks, installs, and generates, how it picks the runtime and sizes the pool, the connect line, upgrade and uninstall, EC2 and cloud-init. The first run on a VPS and on a Mac, releases and how they are verified, and what is cut from v1"}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/security/","children":"Security"}]}],["$","td","td-1",{"children":"The threat model, the boundaries, agent tokens, the three ways to reach the MCP address, credentials, egress, and the known gaps"}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/isolation/","children":"Isolation"}]}],["$","td","td-1",{"children":"The attack suite: 22 attacks, the limit that stops each on each runtime, and the tests"}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/performance/","children":"Performance"}]}],["$","td","td-1",{"children":"The numbers to hit, what gets there, how the benchmark runs, and the regression gate"}]]}],["$","tr","tr-8",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/desktop/","children":"Desktop"}]}],["$","td","td-1",{"children":"Watching, taking control, handing it back, and how control is enforced"}]]}],["$","tr","tr-9",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/ops/","children":"Operations"}]}],["$","td","td-1",{"children":"The pool and queue, the reaper, reconciliation, crash recovery, metrics, the dashboard, load tests, and how targets are chosen"}]]}],["$","tr","tr-10",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/repo/","children":"Repo"}]}],["$","td","td-1",{"children":"The documents, who updates each, and the gate tests"}]]}],["$","tr","tr-11",{"children":[["$","td","td-0",{"children":["$","$L48","a-0",{"href":"/spec/decisions/","children":"Decisions"}]}],["$","td","td-1",{"children":"The decisions and design rules that bind the code"}]]}]]}]]}]}]
+54:["$","$L49","h2-5",{"id":"what-is-measured-and-what-is-not","children":"What is measured and what is not","as":"h2"}]
+55:["$","p","p-7",{"children":"Numbers in this spec are one of three kinds, and each says which."}]
+56:["$","ul","ul-2",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Measured"}]," on a machine the page names: a Mac running Docker Desktop, a GitHub runner with nested KVM, or a Linux virtual machine. That covers Docker lifecycle timings, the exec round trip, creates per second in a burst, SQLite commit times, Firecracker with no hostbox code in the path, the model-checking results, and what a guest with hostbox's Docker settings can and cannot do."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"Cited"}]," from the Firecracker project, AWS, or another project's documentation, with the source named."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"A guess"}],", marked as one, with what replaces it."]}],"\n"]}]
+57:["$","p","p-8",{"children":"Firecracker through hostbox's runtime has run only on arm64, nested under Apple's hypervisor on one Mac, where the attack suite with its controls ran against an installed host. Not verified at all: Firecracker through hostbox's runtime on amd64, on bare metal, on EC2, or nested under any other hypervisor."}]
+58:["$","$L49","h2-6",{"id":"start-here","children":"Start here","as":"h2"}]
+59:["$","p","p-9",{"children":["Read this page, then ",["$","$L48","a-0",{"href":"/spec/decisions/","children":"decisions"}],". Everything else is reference for whoever builds a piece of it."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+5a:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"The spec · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L5a","6",{}]]
+3a:null

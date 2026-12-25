@@ -1,0 +1,133 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+24:"ViewportBoundary"
+25:I[97367,["$4","$5","$6","$7","$8"],"$24"]
+26:"MetadataBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"$Sreact.suspense"
+29:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:Ta15,# Run your first command
+
+The quickest way to try Hostbox is to start a local server and ask it to run `echo hello`. The CLI creates a temporary machine, prints the result and deletes the machine.
+
+You can do this on macOS or Linux without Docker or root access. The server and database run locally. The `fake` runtime simulates the guest and understands a few commands, including `echo`.
+
+If you already have a host, skip the simulator and [run a command on your host](/hostbox/machines/).
+
+## Prepare a local lab
+
+You need Bash, Git, [uv](https://docs.astral.sh/uv/) and Python 3.13, which uv can install. There's no published release yet. [Check out the reviewed source](/hostbox/setup/#check-the-source) and open a fresh Bash in the repository root.
+
+```bash
+git ls-files --error-unmatch docs/guide/lab.bash >/dev/null &&
+test -r docs/guide/lab.bash && unset UV_PROJECT_ENVIRONMENT &&
+test ! -L .venv && test ! -L .venv/bin && test ! -L .venv/bin/hostbox &&
+uv sync --locked --reinstall-package hostbox &&
+test -x .venv/bin/python && test -x .venv/bin/hostbox &&
+test ! -L .venv/bin/hostbox && source docs/guide/lab.bash
+```
+
+The last line loads a few Bash functions and prints `Lab files:` followed by a new temporary directory. If that line is missing, stop here. Keep this shell open for the rest of the example.
+
+## Start the server
+
+```bash
+lab-start && hostbox-lab status
+```
+
+Look for `runtime:    fake` and an address beginning with `http://127.0.0.1:`. The port varies. If startup fails, check `$LAB_DIR/log` before continuing.
+
+Use `hostbox-lab` throughout. It runs the CLI with this server's address and private configuration. A plain `hostbox` command could reach a saved host instead.
+
+## Run a command
+
+```bash
+hostbox-lab run --host . -- echo hello
+```
+
+```text
+hello
+```
+
+The dot bypasses saved hosts. Everything after `--` runs in the guest. Check what’s left on the server.
+
+```bash
+hostbox-lab ls && hostbox-lab pool
+```
+
+Look for `No machines` and `0 of 4 slots`. If a machine remains, keep the lab open and inspect the error and the machine ID before cleaning up.
+
+## Finish
+
+```bash
+lab-finish
+```
+
+This stops the server and removes the temporary directory. The checkout and its Python environment remain. If shutdown fails, keep the directory and inspect `$LAB_DIR/log`. After a successful shutdown, close this shell.
+
+To run arbitrary Linux commands, [try Docker](/hostbox/how-to/try-docker/) or [install a host](/hostbox/setup/). To see why some files survive a restart, [follow one machine through the daemon](/hostbox/guide/01-one-machines-life/).
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/quickstart/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#prepare-a-local-lab","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Prepare a local lab"}}]},{"url":"#start-the-server","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Start the server"}}]},{"url":"#run-a-command","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Run a command"}}]},{"url":"#finish","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Finish"}}]}],"children":[["$","$L19",null,{"children":"Run your first command"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/quickstart.md","text":"$1b"}],false]}],"$L1c",false,"$L1d",false,"$L1e"]}]],["$L1f","$L20","$L21"],"$L22"]}],"p":"$@23","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"quickstart","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$28",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Run your first command · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L29","6",{}]]}]}],null]}],null]}],"p":"$@2a","v":null,"s":"$d"}},"u":"$@2b","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2c:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2d:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2e:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+2f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+30:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+41:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","$L2c",null,{"url":"/quickstart/","title":"Run your first command"}]
+31:Ted8,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">git</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ls-files</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --error-unmatch</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/dev/null</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -r</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> UV_PROJECT_ENVIRONMENT</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">uv</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sync</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --locked</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --reinstall-package</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/python</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">source</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span></span>1d:["$","$L2d",null,{"children":["\n",["$","p","p-0",{"children":["The quickest way to try Hostbox is to start a local server and ask it to run ",["$","code","code-0",{"children":"echo hello"}],". The CLI creates a temporary machine, prints the result and deletes the machine."]}],"\n",["$","p","p-1",{"children":["You can do this on macOS or Linux without Docker or root access. The server and database run locally. The ",["$","code","code-0",{"children":"fake"}]," runtime simulates the guest and understands a few commands, including ",["$","code","code-1",{"children":"echo"}],"."]}],"\n",["$","p","p-2",{"children":["If you already have a host, skip the simulator and ",["$","$L2e","a-0",{"href":"/machines/","children":"run a command on your host"}],"."]}],"\n",["$","$L2f","h2-0",{"id":"prepare-a-local-lab","children":"Prepare a local lab","as":"h2"}],"\n",["$","p","p-3",{"children":["You need Bash, Git, ",["$","$L2e","a-0",{"href":"https://docs.astral.sh/uv/","rel":"noreferrer","children":"uv"}]," and Python 3.13, which uv can install. There's no published release yet. ",["$","$L2e","a-1",{"href":"/setup/#check-the-source","children":"Check out the reviewed source"}]," and open a fresh Bash in the repository root."]}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$31"}}]}]],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40"]}]
+1e:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+1f:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+20:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+21:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+22:["$","$L41",null,{"children":["$","$28",null,{"name":"Next.MetadataOutlet","children":"$@42"}]}]
+2b:true
+d:300
+32:["$","p","p-4",{"children":["The last line loads a few Bash functions and prints ",["$","code","code-0",{"children":"Lab files:"}]," followed by a new temporary directory. If that line is missing, stop here. Keep this shell open for the rest of the example."]}]
+33:["$","$L2f","h2-1",{"id":"start-the-server","children":"Start the server","as":"h2"}]
+34:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:11:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">lab-start</span><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\"> &amp;&amp; </span><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox-lab</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> status</span></span>"}}]}]]
+35:["$","p","p-5",{"children":["Look for ",["$","code","code-0",{"children":"runtime:    fake"}]," and an address beginning with ",["$","code","code-1",{"children":"http://127.0.0.1:"}],". The port varies. If startup fails, check ",["$","code","code-2",{"children":"$$LAB_DIR/log"}]," before continuing."]}]
+36:["$","p","p-6",{"children":["Use ",["$","code","code-0",{"children":"hostbox-lab"}]," throughout. It runs the CLI with this server's address and private configuration. A plain ",["$","code","code-1",{"children":"hostbox"}]," command could reach a saved host instead."]}]
+37:["$","$L2f","h2-2",{"id":"run-a-command","children":"Run a command","as":"h2"}]
+38:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:11:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox-lab</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> run</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> .</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> echo</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hello</span></span>"}}]}]]
+39:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:11:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span>hello</span></span>"}}]}]]
+3a:["$","p","p-7",{"children":["The dot bypasses saved hosts. Everything after ",["$","code","code-0",{"children":"--"}]," runs in the guest. Check what’s left on the server."]}]
+3b:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:11:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox-lab</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ls</span><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\"> &amp;&amp; </span><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox-lab</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> pool</span></span>"}}]}]]
+3c:["$","p","p-8",{"children":["Look for ",["$","code","code-0",{"children":"No machines"}]," and ",["$","code","code-1",{"children":"0 of 4 slots"}],". If a machine remains, keep the lab open and inspect the error and the machine ID before cleaning up."]}]
+3d:["$","$L2f","h2-3",{"id":"finish","children":"Finish","as":"h2"}]
+3e:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:11:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">lab-finish</span></span>"}}]}]]
+3f:["$","p","p-9",{"children":["This stops the server and removes the temporary directory. The checkout and its Python environment remain. If shutdown fails, keep the directory and inspect ",["$","code","code-0",{"children":"$$LAB_DIR/log"}],". After a successful shutdown, close this shell."]}]
+40:["$","p","p-10",{"children":["To run arbitrary Linux commands, ",["$","$L2e","a-0",{"href":"/how-to/try-docker/","children":"try Docker"}]," or ",["$","$L2e","a-1",{"href":"/setup/","children":"install a host"}],". To see why some files survive a restart, ",["$","$L2e","a-2",{"href":"/guide/01-one-machines-life/","children":"follow one machine through the daemon"}],"."]}]
+42:null
+d:C
+b:"$undefined"
+2a:"$undefined"
+23:"$undefined"

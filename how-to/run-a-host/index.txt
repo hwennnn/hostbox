@@ -1,0 +1,242 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"how-to/run-a-host","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","how-to","run-a-host",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsDescription"]
+41:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+42:T1e81,# Run a host
+
+Run these commands on an installed host. For a new host, start with [installation](/hostbox/setup/). If a command fails, [check the service and logs](/hostbox/how-to/troubleshoot/) or [inspect the installed files](https://github.com/hwennnn/hostbox/blob/main/deploy/README.md).
+
+**Before pairing, shutdown or cleanup**, [verify the CLI and running daemon](/hostbox/setup/#check-the-source). Stop if either build or the selected host is uncertain.
+
+**On an installed Linux host, use the administrator's account for owner commands.** `hostbox connect local` saves an agent token for the account running it. That account must verify the running daemon and have valid credentials. The `hostbox` group can read the token (0640), but the runtime directory (0700) and PID lock (0600) are private. Joining the group or running `sg hostbox` alone cannot pair a user.
+
+For a separate login, use `hostbox connect ssh://USER@ADDR` with a trusted login allowed to run `sudo hostbox pair --host=.` on the host, or [pair over an existing trusted HTTPS endpoint](/hostbox/setup/#4-connect-the-agents-computer) with a code from that command. Keep the key and permissions intact.
+
+A token with `own` scope sees only the machines it created. Its default limit is four machines. The owner can change that limit. With `HOSTBOX_TOKEN` unset, ordinary commands for a saved whole host can use the readable owner token at the [verified local endpoint](/hostbox/reference/configuration/#client). A saved host on another port keeps its agent token, as does `hostbox mcp`. On your own trusted computer, connect over SSH once with `--owner` to run `hostbox audit`, `token`, `secrets`, `set` and `open` without local `sudo`.
+
+## Look first
+
+| Question | Command |
+|---|---|
+| Which runtime and isolation settings are active? | `sudo hostbox host status` |
+| What is wrong with it? | `sudo hostbox doctor` |
+| Do the limits hold here? | `sudo hostbox doctor --isolation`, 12 to 18 minutes, with each row shown as it ends. The busiest row needs three slots plus one more than the CPU count, capped at the pool size. A pool with fewer than four slots cannot run that row. The check says how many machines to stop |
+| How full is it? | `hostbox pool` |
+| What did an agent do? | `sudo hostbox audit --token NAME --since 1d` |
+
+## Install choices
+
+Each goes on `sudo hostbox host install --from TARBALL`, or on `install.sh --from TARBALL`. Later runs, upgrades, and resizes keep the choice.
+
+| Flag | Use it when |
+|---|---|
+| `--yes` | The host runs other work, and you agree with the list of host-wide changes it printed |
+| `--dedicated` | Nothing else runs here: the pool takes all of the free disk less a reserve |
+| `--pool-gib N` | You want the disk pool to be exactly N GiB |
+| `--pool-mem-mib N` | You want machines to use at most N MiB in all |
+| `--runtime docker` or `firecracker` | You do not want [the installer's pick](/hostbox/spec/hosts/#picking-the-runtime) |
+| `--no-dirty-limits`, `--dirty-limits`, `--measure-dirty-limits` | You want the host's write-back settings left alone, set low, or measured again ([why they exist](/hostbox/spec/hosts/#the-dirty-limits)) |
+| `--sha256 HEX` | The tarball is unsigned, and you checked its hash |
+
+`sudo hostbox host resize` sizes the pool again after the host itself changes.
+
+## Upgrade and rollback
+
+Replace `TARBALL` with the release archive path. For `HEX`, copy only the 64 hexadecimal characters next to that filename in the trusted `SHA256SUMS` file. Omit `--sha256 HEX` if the host trusts the release signing key.
+
+```sh
+sudo hostbox host upgrade --from TARBALL --sha256 HEX
+```
+
+Running machines stay up. Check `sudo hostbox host status` and [verify the service](/hostbox/how-to/troubleshoot/) before scheduling more work.
+
+### Roll back an upgrade
+
+**Rollback restores the pre-upgrade database.** Review the list of affected machines, snapshots, tokens and secrets before confirming. Revoked tokens stay revoked.
+
+```sh
+sudo hostbox host upgrade --rollback
+```
+
+After rollback, check the list of disks that no longer have a database record. Review them before running `admin gc`. See the [upgrade procedure](/hostbox/spec/hosts/) for recovery after an interrupted upgrade.
+
+## Templates
+
+| Goal | Command |
+|---|---|
+| See each version, its size, and who uses it | `hostbox template ls` |
+| Build one that ships with hostbox | `sudo hostbox template build dev` (or `desktop`, `agent`) |
+| Build your own, on Docker | `sudo hostbox template build ID --dockerfile PATH` |
+| Remove versions nothing uses | `sudo hostbox admin gc --templates`, then again with `--yes` |
+
+A machine keeps its version when you build a newer one. `hostbox ls` marks it, and a create from its snapshot with `--template` moves the disk to the newest.
+
+## Agent access
+
+Choose one action at a time. In a clean administrator shell on the verified Linux host, clear inherited selectors and directory overrides first. Use the same host for all actions.
+
+| Goal | Command |
+|---|---|
+| List tokens and check which names are free | `hostbox token ls --host .` |
+| Create an own token under an unused name | `hostbox token create --host . laptop` |
+| Revoke a specific token after confirming its ID | `hostbox token revoke --host . ID` |
+
+Creation prints the secret once. Keep it out of logs. Owner rotation is a separate decision. Only run `hostbox token rotate-owner` to replace the host’s owner token immediately. Existing agent tokens still work.
+
+`--machine M` narrows a token to one machine. `--all` widens it to every tool, and must expire. `--made-by NAME` on `ls` and `revoke` picks the tokens an owner credential made. [Agent tokens](/hostbox/spec/security/#agent-tokens) has the four scopes.
+
+| Goal | Command |
+|---|---|
+| Act as the owner from your own computer | `hostbox connect ssh://USER@ADDR --owner`, one sudo |
+| See which MCP clients would work | `hostbox connect --check` |
+| Pick or forget a saved host | `hostbox hosts ls`, `hosts use NAME`, `hosts rm NAME` |
+
+## Secrets and the network
+
+```sh
+sudo hostbox secrets set NAME --host HOST   # the value from stdin or a hidden prompt
+sudo hostbox set MACHINE --allow HOST       # or --disallow HOST
+hostbox egress MACHINE                      # its last connections out
+```
+
+No command shows a secret's value.
+
+## Ports, desktops and startup
+
+| Goal | Command |
+|---|---|
+| Start again after the host reboots | `hostbox set MACHINE --start-on-boot` |
+| Reach a guest's port from here | `hostbox port MACHINE PORT` |
+| Open the dashboard | `hostbox open`. If the page asks for a code, `sudo hostbox pair --host=.` on the host prints one |
+| Wake a stopped machine | Any `hostbox exec` does, so there is no need to `start` it first |
+| Watch a screen, or take it over | `hostbox desktop open MACHINE`, with `--control` |
+| Save the screen as a PNG | `hostbox desktop screenshot MACHINE -o FILE` |
+
+## On a Mac
+
+The host is a Linux virtual machine. `hostbox up` and `hostbox down` start and stop it. `hostbox up --at-login` keeps it up and the Mac awake, and `hostbox down --at-login` undoes that. `hostbox doctor` and `hostbox host status` run inside it.
+
+## Uninstall Hostbox
+
+| Goal | Command |
+|---|---|
+| Remove hostbox and keep the data | `sudo hostbox host uninstall` |
+| Remove the data too | `sudo hostbox host uninstall --purge`, which asks for the host's name |
+| Purge after a plain uninstall | `sudo sh install.sh --from TARBALL --purge` |
+| Remove disks and snapshots with no record | `sudo hostbox admin gc`, then with `--disks` or `--snapshots` and `--yes` |
+
+If `hostboxd` refuses to start because its database does not say which runtime made its machines, `sudo hostbox host made-by docker` (or `firecracker`) records it.
+
+If the service still fails, [look up the symptom](/hostbox/how-to/troubleshoot/).
+38:[["$","$L3b","/how-to/run-a-host/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#look-first","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Look first"}}]},{"url":"#install-choices","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Install choices"}}]},{"url":"#upgrade-and-rollback","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Upgrade and rollback"}}]},{"url":"#roll-back-an-upgrade","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Roll back an upgrade"}}]},{"url":"#templates","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Templates"}}]},{"url":"#agent-access","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Agent access"}}]},{"url":"#secrets-and-the-network","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Secrets and the network"}}]},{"url":"#ports-desktops-and-startup","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Ports, desktops and startup"}}]},{"url":"#on-a-mac","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"On a Mac"}}]},{"url":"#uninstall-hostbox","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Uninstall Hostbox"}}]}],"children":[["$","$L3f",null,{"children":"Run a host"}],["$","$L40",null,{"className":"mb-0","children":"Capacity, upgrades, rollback, access, networking and removal"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L41",null,{"href":"/hostbox/md/how-to/run-a-host.md","text":"$42"}],false]}],"$L43",false,"$L44",false,"$L45"]}]]
+46:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+47:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+48:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+49:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+43:["$","$L46",null,{"url":"/how-to/run-a-host/","title":"Run a host"}]
+44:["$","$L47",null,{"children":["\n",["$","p","p-0",{"children":["Run these commands on an installed host. For a new host, start with ",["$","$L48","a-0",{"href":"/setup/","children":"installation"}],". If a command fails, ",["$","$L48","a-1",{"href":"/how-to/troubleshoot/","children":"check the service and logs"}]," or ",["$","$L48","a-2",{"href":"https://github.com/hwennnn/hostbox/blob/main/deploy/README.md","rel":"noreferrer","children":"inspect the installed files"}],"."]}],"\n",["$","p","p-1",{"children":[["$","strong","strong-0",{"children":"Before pairing, shutdown or cleanup"}],", ",["$","$L48","a-0",{"href":"/setup/#check-the-source","children":"verify the CLI and running daemon"}],". Stop if either build or the selected host is uncertain."]}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"On an installed Linux host, use the administrator's account for owner commands."}]," ",["$","code","code-0",{"children":"hostbox connect local"}]," saves an agent token for the account running it. That account must verify the running daemon and have valid credentials. The ",["$","code","code-1",{"children":"hostbox"}]," group can read the token (0640), but the runtime directory (0700) and PID lock (0600) are private. Joining the group or running ",["$","code","code-2",{"children":"sg hostbox"}]," alone cannot pair a user."]}],"\n",["$","p","p-3",{"children":["For a separate login, use ",["$","code","code-0",{"children":"hostbox connect ssh://USER@ADDR"}]," with a trusted login allowed to run ",["$","code","code-1",{"children":"sudo hostbox pair --host=."}]," on the host, or ",["$","$L48","a-0",{"href":"/setup/#4-connect-the-agents-computer","children":"pair over an existing trusted HTTPS endpoint"}]," with a code from that command. Keep the key and permissions intact."]}],"\n",["$","p","p-4",{"children":["A token with ",["$","code","code-0",{"children":"own"}]," scope sees only the machines it created. Its default limit is four machines. The owner can change that limit. With ",["$","code","code-1",{"children":"HOSTBOX_TOKEN"}]," unset, ordinary commands for a saved whole host can use the readable owner token at the ",["$","$L48","a-0",{"href":"/reference/configuration/#client","children":"verified local endpoint"}],". A saved host on another port keeps its agent token, as does ",["$","code","code-2",{"children":"hostbox mcp"}],". On your own trusted computer, connect over SSH once with ",["$","code","code-3",{"children":"--owner"}]," to run ",["$","code","code-4",{"children":"hostbox audit"}],", ",["$","code","code-5",{"children":"token"}],", ",["$","code","code-6",{"children":"secrets"}],", ",["$","code","code-7",{"children":"set"}]," and ",["$","code","code-8",{"children":"open"}]," without local ",["$","code","code-9",{"children":"sudo"}],"."]}],"\n",["$","$L49","h2-0",{"id":"look-first","children":"Look first","as":"h2"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Which runtime and isolation settings are active?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo hostbox host status"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"What is wrong with it?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo hostbox doctor"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Do the limits hold here?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo hostbox doctor --isolation"}],", 12 to 18 minutes, with each row shown as it ends. The busiest row needs three slots plus one more than the CPU count, capped at the pool size. A pool with fewer than four slots cannot run that row. The check says how many machines to stop"]}]]}],["$","tr","tr-3",{"children":["$L4a","$L4b"]}],"$L4c"]}]]}]}],"\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c"]}]
+45:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+6d:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+4a:["$","td","td-0",{"children":"How full is it?"}]
+4b:["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox pool"}]}]
+4c:["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"What did an agent do?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo hostbox audit --token NAME --since 1d"}]}]]}]
+4d:["$","$L49","h2-1",{"id":"install-choices","children":"Install choices","as":"h2"}]
+4e:["$","p","p-5",{"children":["Each goes on ",["$","code","code-0",{"children":"sudo hostbox host install --from TARBALL"}],", or on ",["$","code","code-1",{"children":"install.sh --from TARBALL"}],". Later runs, upgrades, and resizes keep the choice."]}]
+4f:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Flag"}],["$","th","th-1",{"children":"Use it when"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"--yes"}]}],["$","td","td-1",{"children":"The host runs other work, and you agree with the list of host-wide changes it printed"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"--dedicated"}]}],["$","td","td-1",{"children":"Nothing else runs here: the pool takes all of the free disk less a reserve"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"--pool-gib N"}]}],["$","td","td-1",{"children":"You want the disk pool to be exactly N GiB"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"--pool-mem-mib N"}]}],["$","td","td-1",{"children":"You want machines to use at most N MiB in all"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"--runtime docker"}]," or ",["$","code","code-1",{"children":"firecracker"}]]}],["$","td","td-1",{"children":["You do not want ",["$","$L48","a-0",{"href":"/spec/hosts/#picking-the-runtime","children":"the installer's pick"}]]}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"--no-dirty-limits"}],", ",["$","code","code-1",{"children":"--dirty-limits"}],", ",["$","code","code-2",{"children":"--measure-dirty-limits"}]]}],["$","td","td-1",{"children":["You want the host's write-back settings left alone, set low, or measured again (",["$","$L48","a-0",{"href":"/spec/hosts/#the-dirty-limits","children":"why they exist"}],")"]}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"--sha256 HEX"}]}],["$","td","td-1",{"children":"The tarball is unsigned, and you checked its hash"}]]}]]}]]}]}]
+50:["$","p","p-6",{"children":[["$","code","code-0",{"children":"sudo hostbox host resize"}]," sizes the pool again after the host itself changes."]}]
+51:["$","$L49","h2-2",{"id":"upgrade-and-rollback","children":"Upgrade and rollback","as":"h2"}]
+52:["$","p","p-7",{"children":["Replace ",["$","code","code-0",{"children":"TARBALL"}]," with the release archive path. For ",["$","code","code-1",{"children":"HEX"}],", copy only the 64 hexadecimal characters next to that filename in the trusted ",["$","code","code-2",{"children":"SHA256SUMS"}]," file. Omit ",["$","code","code-3",{"children":"--sha256 HEX"}]," if the host trusts the release signing key."]}]
+53:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">sudo</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> upgrade</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --from</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> TARBALL</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --sha256</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> HEX</span></span>"}}]}]]
+54:["$","p","p-8",{"children":["Running machines stay up. Check ",["$","code","code-0",{"children":"sudo hostbox host status"}]," and ",["$","$L48","a-0",{"href":"/how-to/troubleshoot/","children":"verify the service"}]," before scheduling more work."]}]
+55:["$","$L49","h3-0",{"id":"roll-back-an-upgrade","children":"Roll back an upgrade","as":"h3"}]
+56:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"Rollback restores the pre-upgrade database."}]," Review the list of affected machines, snapshots, tokens and secrets before confirming. Revoked tokens stay revoked."]}]
+57:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$53:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">sudo</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> upgrade</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --rollback</span></span>"}}]}]]
+58:["$","p","p-10",{"children":["After rollback, check the list of disks that no longer have a database record. Review them before running ",["$","code","code-0",{"children":"admin gc"}],". See the ",["$","$L48","a-0",{"href":"/spec/hosts/","children":"upgrade procedure"}]," for recovery after an interrupted upgrade."]}]
+59:["$","$L49","h2-3",{"id":"templates","children":"Templates","as":"h2"}]
+5a:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"See each version, its size, and who uses it"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox template ls"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Build one that ships with hostbox"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo hostbox template build dev"}]," (or ",["$","code","code-1",{"children":"desktop"}],", ",["$","code","code-2",{"children":"agent"}],")"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Build your own, on Docker"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo hostbox template build ID --dockerfile PATH"}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Remove versions nothing uses"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo hostbox admin gc --templates"}],", then again with ",["$","code","code-1",{"children":"--yes"}]]}]]}]]}]]}]}]
+5b:["$","p","p-11",{"children":["A machine keeps its version when you build a newer one. ",["$","code","code-0",{"children":"hostbox ls"}]," marks it, and a create from its snapshot with ",["$","code","code-1",{"children":"--template"}]," moves the disk to the newest."]}]
+5c:["$","$L49","h2-4",{"id":"agent-access","children":"Agent access","as":"h2"}]
+5d:["$","p","p-12",{"children":"Choose one action at a time. In a clean administrator shell on the verified Linux host, clear inherited selectors and directory overrides first. Use the same host for all actions."}]
+5e:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"List tokens and check which names are free"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox token ls --host ."}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Create an own token under an unused name"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox token create --host . laptop"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Revoke a specific token after confirming its ID"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox token revoke --host . ID"}]}]]}]]}]]}]}]
+5f:["$","p","p-13",{"children":["Creation prints the secret once. Keep it out of logs. Owner rotation is a separate decision. Only run ",["$","code","code-0",{"children":"hostbox token rotate-owner"}]," to replace the host’s owner token immediately. Existing agent tokens still work."]}]
+60:["$","p","p-14",{"children":[["$","code","code-0",{"children":"--machine M"}]," narrows a token to one machine. ",["$","code","code-1",{"children":"--all"}]," widens it to every tool, and must expire. ",["$","code","code-2",{"children":"--made-by NAME"}]," on ",["$","code","code-3",{"children":"ls"}]," and ",["$","code","code-4",{"children":"revoke"}]," picks the tokens an owner credential made. ",["$","$L48","a-0",{"href":"/spec/security/#agent-tokens","children":"Agent tokens"}]," has the four scopes."]}]
+61:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Act as the owner from your own computer"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox connect ssh://USER@ADDR --owner"}],", one sudo"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"See which MCP clients would work"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox connect --check"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Pick or forget a saved host"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox hosts ls"}],", ",["$","code","code-1",{"children":"hosts use NAME"}],", ",["$","code","code-2",{"children":"hosts rm NAME"}]]}]]}]]}]]}]}]
+62:["$","$L49","h2-5",{"id":"secrets-and-the-network","children":"Secrets and the network","as":"h2"}]
+6e:T5eb,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sudo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> secrets</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> set</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> NAME</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOST</span><span style="--shiki-light:#586069;--shiki-dark:#959da5">   # the value from stdin or a hidden prompt</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sudo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> set</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> MACHINE</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --allow</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOST</span><span style="--shiki-light:#586069;--shiki-dark:#959da5">       # or --disallow HOST</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> egress</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> MACHINE</span><span style="--shiki-light:#586069;--shiki-dark:#959da5">                      # its last connections out</span></span>63:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$53:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6e"}}]}]]
+64:["$","p","p-15",{"children":"No command shows a secret's value."}]
+65:["$","$L49","h2-6",{"id":"ports-desktops-and-startup","children":"Ports, desktops and startup","as":"h2"}]
+66:["$","div","table-5",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Start again after the host reboots"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox set MACHINE --start-on-boot"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Reach a guest's port from here"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox port MACHINE PORT"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Open the dashboard"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox open"}],". If the page asks for a code, ",["$","code","code-1",{"children":"sudo hostbox pair --host=."}]," on the host prints one"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Wake a stopped machine"}],["$","td","td-1",{"children":["Any ",["$","code","code-0",{"children":"hostbox exec"}]," does, so there is no need to ",["$","code","code-1",{"children":"start"}]," it first"]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Watch a screen, or take it over"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox desktop open MACHINE"}],", with ",["$","code","code-1",{"children":"--control"}]]}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":"Save the screen as a PNG"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox desktop screenshot MACHINE -o FILE"}]}]]}]]}]]}]}]
+67:["$","$L49","h2-7",{"id":"on-a-mac","children":"On a Mac","as":"h2"}]
+68:["$","p","p-16",{"children":["The host is a Linux virtual machine. ",["$","code","code-0",{"children":"hostbox up"}]," and ",["$","code","code-1",{"children":"hostbox down"}]," start and stop it. ",["$","code","code-2",{"children":"hostbox up --at-login"}]," keeps it up and the Mac awake, and ",["$","code","code-3",{"children":"hostbox down --at-login"}]," undoes that. ",["$","code","code-4",{"children":"hostbox doctor"}]," and ",["$","code","code-5",{"children":"hostbox host status"}]," run inside it."]}]
+69:["$","$L49","h2-8",{"id":"uninstall-hostbox","children":"Uninstall Hostbox","as":"h2"}]
+6a:["$","div","table-6",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Remove hostbox and keep the data"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo hostbox host uninstall"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Remove the data too"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo hostbox host uninstall --purge"}],", which asks for the host's name"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Purge after a plain uninstall"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo sh install.sh --from TARBALL --purge"}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Remove disks and snapshots with no record"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo hostbox admin gc"}],", then with ",["$","code","code-1",{"children":"--disks"}]," or ",["$","code","code-2",{"children":"--snapshots"}]," and ",["$","code","code-3",{"children":"--yes"}]]}]]}]]}]]}]}]
+6b:["$","p","p-17",{"children":["If ",["$","code","code-0",{"children":"hostboxd"}]," refuses to start because its database does not say which runtime made its machines, ",["$","code","code-1",{"children":"sudo hostbox host made-by docker"}]," (or ",["$","code","code-2",{"children":"firecracker"}],") records it."]}]
+6c:["$","p","p-18",{"children":["If the service still fails, ",["$","$L48","a-0",{"href":"/how-to/troubleshoot/","children":"look up the symptom"}],"."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+6f:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"Run a host · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L6f","6",{}]]
+3a:null

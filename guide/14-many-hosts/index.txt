@@ -1,0 +1,457 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"guide/14-many-hosts","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","guide","14-many-hosts",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+29:C
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+41:T3d8e,# 14. From one host to Kubernetes
+
+One of ten hosts stops answering. If you start another copy of its workload, you might end up with two copies writing to the same disk. If you wait, the service might stay down. What can the other nine hosts actually know?
+
+Each `hostboxd` manages a single host. You choose one with `--host`. There is no shared pool or automatic migration. To see how a cluster places work and responds to failures, you'll use Kubernetes in the lab. hostbox itself does not use Kubernetes.
+
+**Allow about 15 minutes.** You'll need chapter [3](/hostbox/guide/03-desired-and-actual/) and [the lab](/hostbox/how-to/make-a-lab/), steps 1 to 3 only. [Glossary](/hostbox/guide/glossary/)
+
+## Who chooses the next host?
+
+Your host has 4 slots, and you need 40. So you rent nine more. Now somebody has to answer, all day long:
+
+| Question | With one host | With ten |
+|---|---|---|
+| Where does the next one go? | Here | Somebody has to choose |
+| Where is the one I made? | Here | It has to be written down |
+| What if the host dies? | Everything stops, and you know it | A tenth stops. Which tenth? Start it elsewhere? |
+| How do others reach it? | One address | An address that may change every hour |
+
+## Kubernetes controllers, scheduling and Services
+
+**One store holds the truth.** In hostbox it is a SQLite file. In Kubernetes it is usually a database called etcd (the small k3s below [uses SQLite too](https://docs.k3s.io/datastore)), and everything talks to it through one API server.
+
+**Each controller closes one gap.** The Kubernetes docs use [a thermostat](https://kubernetes.io/docs/concepts/architecture/controller/): you set a temperature, it looks at the room, it turns the heating on or off. A *Deployment* says "three copies of version 7". A controller counts, and adds or removes.
+
+| hostbox | Kubernetes | Its job |
+|---|---|---|
+| Machine | **Pod**: one or more containers that live and die together | The thing that runs |
+| SQLite and `hostboxd`'s API | etcd and the API server | What should exist |
+| Converger | Controllers | Make it so |
+| Admission to a slot | **Scheduler** | May it run, and *where* |
+| The runtime on this host | **kubelet**, one on each *node* (computer) | Start it and report |
+
+**Requests are promises, not measurements.** A pod says "I need 1,500 MiB". The scheduler first drops every node without that much unpromised room, then scores the rest ([filtering and scoring](https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/)). A node can be idle and still be full. hostbox's slots work the same way.
+
+**Names replace addresses.** Pods come and go, and so do their addresses. A *Service* is one address that stays, and it sends each connection to some pod that says it is *ready*.
+
+## Try it: ask for three
+
+This is k3s, a small Kubernetes in one program. **Use a fresh Docker lab from [steps 1 to 3](/hostbox/how-to/make-a-lab/#1-make-the-virtual-machine).** Chapter 3 restarts the daemon and changes its PID. If you ran it, make a new lab. Keep the original startup record intact.
+
+In a fresh Mac Bash, [restore its private Lima home and run `enter_lab`](/hostbox/how-to/make-a-lab/#return-to-this-lab). Stop if identity verification fails. Continue only inside that guest as the original ordinary user. It needs about 640 MB of disk and as much memory.
+
+First get the SHA-256 of the reviewed k3s installer independently from the owner. Stop if unavailable. Run `read -r installer_sha` separately and enter the digest. This check covers the installer script. It will download k3s itself.
+
+**Stay in the verified guest shell throughout.** On a Mac, exiting the guest returns you to the Mac. If the shell exits, stop there. Never run the remaining commands at the Mac prompt. Check the exact wrapper and the running daemon against the records from step 2. Stop on any failure. Leave an unexpected installation alone.
+
+```bash
+cd "$HOME/hostbox" && test "$(pwd -P)" = "$HOME/hostbox" &&
+unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT &&
+[[ $installer_sha =~ ^[0-9a-f]{64}$ ]] &&
+test ! -e /etc/hostbox && test ! -e /usr/local/bin/k3s &&
+test ! -e /etc/rancher/k3s || exit 1
+
+same_lab() {
+  test "$(command -v hostbox-lab)" = /usr/local/bin/hostbox-lab &&
+  test ! -L /usr/local/bin/hostbox-lab && test -x /usr/local/bin/hostbox-lab &&
+  test -x .venv/bin/hostbox && test ! -L .venv/bin/hostbox &&
+  cmp -s lab-wrapper /usr/local/bin/hostbox-lab &&
+  .venv/bin/python -c '
+import json, sys
+from hostbox.client.client import daemon_identity
+from hostbox.dirs import dirs
+started = json.load(open("lab-start.json"))
+url = "http://127.0.0.1:8817"
+live = daemon_identity(dirs(), url)
+sys.exit(0 if live and started["url"] == url and live[:2] == (url, started["pid"]) else 1)'
+}
+same_lab && /usr/local/bin/hostbox-lab stop --host . demo &&
+same_lab && sg docker '/usr/local/bin/hostbox-lab down --keep' || exit 1
+
+(
+  installer=$(mktemp /tmp/k3s.XXXXXXXX) || exit 1
+  trap 'rm -f -- "$installer"' EXIT
+  curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$installer" https://get.k3s.io &&
+  printf '%s  %s\n' "$installer_sha" "$installer" | sha256sum --check --status &&
+  sudo sh "$installer" --disable traefik --disable metrics-server
+) || exit 1
+k() { sudo k3s kubectl "$@"; }
+```
+
+Save this as `web.yaml`: three copies of a tiny web server that answers with its own name, and one address for them.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: web
+        image: busybox:1.37
+        command: [sh, -c, 'mkdir /w; hostname > /w/index.html; exec httpd -f -p 8080 -h /w']
+        resources: {requests: {cpu: 100m, memory: 32Mi}}
+        readinessProbe: {httpGet: {path: /, port: 8080}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
+```
+
+```console
+$ k apply -f web.yaml
+deployment.apps/web created
+service/web created
+$ k rollout status deployment/web | tail -1
+deployment "web" successfully rolled out
+$ at=$(k get service web -o jsonpath='{.spec.clusterIP}'); sleep 2
+$ for i in 1 2 3 4; do curl -s http://$at; done
+web-7c94868b46-n28rr
+web-7c94868b46-n28rr
+web-7c94868b46-8h98s
+web-7c94868b46-n28rr
+```
+
+One address, and different pods behind it. (Without the `sleep`, the first calls may fail: "ready" has to travel to the network rules too.)
+
+## Try it: break it two ways
+
+Delete one of the web pods in this disposable cluster. Then compare the captured result below from a crash inside another pod.
+
+```console
+$ pod=$(k get pods -l app=web -o name | head -1) && k delete "${pod:?check web pods}" && k get pods
+pod "web-7c94868b46-8h98s" deleted from default namespace
+NAME                   READY   STATUS    RESTARTS   AGE
+web-7c94868b46-fsj7m   1/1     Running   0          3s
+web-7c94868b46-lqkvv   1/1     Running   0          18s
+web-7c94868b46-n28rr   1/1     Running   0          18s
+```
+
+Here is what the same list looked like three seconds after the web server in the second pod was killed.
+
+```console
+$ k get pods
+NAME                   READY   STATUS    RESTARTS     AGE
+web-7c94868b46-fsj7m   1/1     Running   0            7s
+web-7c94868b46-lqkvv   1/1     Running   1 (3s ago)   22s
+web-7c94868b46-n28rr   1/1     Running   0            22s
+```
+
+**Two different loops fixed those.** The deleted pod was replaced by a *new* one with a new name: a controller counted two, and wanted three. The killed program came back in the *same* pod, with `RESTARTS 1`: that was the kubelet, on the spot, with no scheduler involved.
+
+A hostbox machine that dies becomes `stopped`, and stays so. (Only after a restart of the whole host can it start again, if you asked for that.) Its disk is somebody's work, so there is no "just make another".
+
+## Try it: a bad version, and a full node
+
+```console
+$ k set image deployment/web web=busybox:no-such-tag; sleep 5; k get pods
+deployment.apps/web image updated
+NAME                   READY   STATUS         RESTARTS     AGE
+web-778c45d59-plxk8    0/1     ErrImagePull   0            5s
+web-7c94868b46-fsj7m   1/1     Running        0            12s
+web-7c94868b46-lqkvv   1/1     Running        1 (8s ago)   27s
+web-7c94868b46-n28rr   1/1     Running        0            27s
+$ curl -s http://$at
+web-7c94868b46-lqkvv
+```
+
+The new version can't even start, and nobody notices. **One new pod is tried first, and no old one goes until it is ready.** Here it never got as far as running. The readiness check matters for the worse case: a version that starts and then answers nothing. Without the check, a pod counts as ready as soon as its program runs.
+
+Now go back, and ask for more memory than the node has:
+
+```console
+$ k rollout undo deployment/web 2>/dev/null; sleep 3
+deployment.apps/web rolled back
+$ k set resources deployment/web --requests=memory=1500Mi; sleep 10; k get pods
+deployment.apps/web resource requirements updated
+NAME                   READY   STATUS    RESTARTS   AGE
+web-745bd9f85d-5gtp5   0/1     Pending   0          9s
+web-745bd9f85d-h86rt   1/1     Running   0          9s
+web-745bd9f85d-vd5tr   1/1     Running   0          10s
+web-7c94868b46-n28rr   1/1     Running   0          40s
+$ k get events --field-selector reason=FailedScheduling -o custom-columns=WHY:.message | tail -1
+0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.
+```
+
+(If all three run, your lab has more memory than the 4 GiB one here. Ask for `3000Mi`.) Two fit. The third waits, as a machine waits for a slot in hostbox. These pods use almost no memory. It is the *promise* that filled the node.
+
+Take it all away again:
+
+```sh
+/usr/local/bin/k3s-uninstall.sh
+```
+
+## The hard part: a silent computer
+
+Each node renews a small record, its *lease*, to say "I am here". When it stops, the control plane waits, marks the node unreachable, and [after five minutes by default](https://kubernetes.io/docs/concepts/architecture/nodes/) starts to evict its pods, so that they are made elsewhere.
+
+But what does silence mean?
+
+```mermaid
+flowchart TD
+    S[node 3 stopped answering] --> D[it is dead]
+    S --> N[only its network is cut]
+    D --> A[start its work elsewhere:<br/>correct]
+    N --> B[start its work elsewhere:<br/>now two copies run]
+    B --> W[web server: fine]
+    B --> X[two databases that write<br/>to one disk: data lost]
+```
+
+No timeout can tell the two apart. A longer one only makes you wrong later. So for work that must exist once, the old copy must be *stopped for certain* first. That is called **fencing**. There are two ways: something outside cuts it off (its power, or its disk), or it ends itself when it can't renew its lease. This is why Kubernetes gives a *StatefulSet* pod no replacement while its node is silent, and why its docs warn that [deleting one by force](https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/) can leave two.
+
+## How a guest detects a dead daemon
+
+hostbox uses the second way inside one host. Process 1 in every guest watches a file that `hostboxd` touches on each round. After five minutes without a touch, the guest ends itself ([the dead-man lease](/hostbox/spec/ops/#crash-recovery)). So a dead `hostboxd` can't leave machines running for ever, with nobody able to stop them.
+
+**It covers a dead `hostboxd`, not a cut-off host.** If only the network of the host is cut, `hostboxd` there is well, and goes on renewing. So "many hosts" would need one more lease: each host stops renewing its guests when *it* can't reach the central store. You would also need a store that survives any one host, a scheduler, a way to reach a machine that moved, and the hardest one: its **disk**, which is on the old host.
+
+## Why a Firecracker guest outlived its lease
+
+**The lease that nobody watched.** The rule said that every guest ends within five minutes. On Docker it did. On Firecracker, a guest was still running 345 seconds after `hostboxd` stopped. The watcher lived in the containers' process 1, and a microVM has a different one, which had never heard of the lease.
+
+There had been a sign: a warning, "renewing the lease exited 1", on healthy machines. It had been read as a harmless race. It was every renewal, failing, every time.
+
+| Before | Now |
+|---|---|
+| The lease is watched on Docker only | Process 1 watches it on both |
+| After `hostboxd` stops: still there at 345 s | Gone after 293 s |
+
+A lease has two sides. The one that renews can't tell whether anybody is at the other end.
+
+## When is it safe to restart work elsewhere?
+
+**Why not Kubernetes from the start?** The smallest one here took 640 MB before it ran anything. You also get a second system that can be down, with its own upgrades. For one host and one owner, a loop you can read wins. It starts to pay when you have many computers, many services, and people whose job is to run it.
+
+**Could Kubernetes run machines like hostbox's?** Partly. A pod is a container, with chapter 2's wall, and a [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) can put a stronger one round it. Suspend, a disk that outlives each run, and "stop when idle" are not what a Deployment is for. You would write your own controller.
+
+**Why not just retry on another host after ten seconds?** Then every slow network becomes a duplicate. Five minutes is a choice between two harms: being down, and being double.
+
+## Check yourself
+
+1. What happens, step by step, between `kubectl apply` and a running pod?
+2. A pod is `Pending`, and the node's CPU is 5% busy. How can that be?
+3. A node goes silent. Why not start its database elsewhere at once?
+4. What does a readiness probe protect, and how is it different from a liveness probe?
+5. **A trade-off.** A team has one server and six services, and wants Kubernetes "to be ready to grow". What do you say?
+
+<details>
+<summary>Answers</summary>
+
+1. The API server checks the object and stores it. The Deployment controller makes a ReplicaSet, and that one's controller makes pods with no node. The scheduler picks a node for each and writes it down. That node's kubelet sees it, pulls the image, starts the containers, and reports. No part calls the next one: each watches the API server, the only door to the store.
+2. The scheduler counts requests, not use. The room is promised to pods that aren't using it. Fix the requests, or add a node.
+3. Silent isn't dead. If only the network failed, two copies would write. Fence the old one first, or use a database where most of the copies must agree before a write counts. A copy that is cut off is alone, so it can't commit.
+4. Readiness decides whether traffic goes there, and whether a rollout may go on. [Liveness](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/) decides whether to restart the container. A liveness probe that checks the database restarts every copy when the database is slow, which makes a bad day worse.
+5. On one server it can't survive the loss of that server, which is its main gift, and it adds a system to run. What they do get is rollouts, restarts, and a common way to describe services. A fair answer: containers with a process manager now, configuration kept as files, and move when a second server is needed for real. The other side is fair too: if the team already knows Kubernetes, or can rent a managed one, the cost is much smaller.
+
+</details>
+
+**Next:** [15. Databases](/hostbox/guide/15-databases/): the store that every one of these loops trusts.
+38:[["$","$L3b","/guide/14-many-hosts/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#who-chooses-the-next-host","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Who chooses the next host?"}}]},{"url":"#kubernetes-controllers-scheduling-and-services","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Kubernetes controllers, scheduling and Services"}}]},{"url":"#try-it-ask-for-three","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: ask for three"}}]},{"url":"#try-it-break-it-two-ways","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: break it two ways"}}]},{"url":"#try-it-a-bad-version-and-a-full-node","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: a bad version, and a full node"}}]},{"url":"#the-hard-part-a-silent-computer","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The hard part: a silent computer"}}]},{"url":"#how-a-guest-detects-a-dead-daemon","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How a guest detects a dead daemon"}}]},{"url":"#why-a-firecracker-guest-outlived-its-lease","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why a Firecracker guest outlived its lease"}}]},{"url":"#when-is-it-safe-to-restart-work-elsewhere","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When is it safe to restart work elsewhere?"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L3f",null,{"children":"14. From one host to Kubernetes"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L40",null,{"href":"/hostbox/md/guide/14-many-hosts.md","text":"$41"}],"$L42"]}],"$L43",false,"$L44","$L45","$L46"]}]]
+47:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+48:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+49:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+4a:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+80:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadToggle"]
+42:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 14 of 20 · about 15 minutes"}]
+43:["$","$L47",null,{"url":"/guide/14-many-hosts/","title":"14. From one host to Kubernetes"}]
+44:["$","$L48",null,{"children":["\n",["$","p","p-0",{"children":"One of ten hosts stops answering. If you start another copy of its workload, you might end up with two copies writing to the same disk. If you wait, the service might stay down. What can the other nine hosts actually know?"}],"\n",["$","p","p-1",{"children":["Each ",["$","code","code-0",{"children":"hostboxd"}]," manages a single host. You choose one with ",["$","code","code-1",{"children":"--host"}],". There is no shared pool or automatic migration. To see how a cluster places work and responds to failures, you'll use Kubernetes in the lab. hostbox itself does not use Kubernetes."]}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 15 minutes."}]," You'll need chapter ",["$","$L49","a-0",{"href":"/guide/03-desired-and-actual/","children":"3"}]," and ",["$","$L49","a-1",{"href":"/how-to/make-a-lab/","children":"the lab"}],", steps 1 to 3 only. ",["$","$L49","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L4a","h2-0",{"id":"who-chooses-the-next-host","children":"Who chooses the next host?","as":"h2"}],"\n",["$","p","p-3",{"children":"Your host has 4 slots, and you need 40. So you rent nine more. Now somebody has to answer, all day long:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"With one host"}],["$","th","th-2",{"children":"With ten"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Where does the next one go?"}],["$","td","td-1",{"children":"Here"}],["$","td","td-2",{"children":"Somebody has to choose"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Where is the one I made?"}],["$","td","td-1",{"children":"Here"}],["$","td","td-2",{"children":"It has to be written down"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"What if the host dies?"}],["$","td","td-1",{"children":"Everything stops, and you know it"}],["$","td","td-2",{"children":"A tenth stops. Which tenth? Start it elsewhere?"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"How do others reach it?"}],["$","td","td-1",{"children":"One address"}],["$","td","td-2",{"children":"An address that may change every hour"}]]}]]}]]}]}],"\n",["$","$L4a","h2-1",{"id":"kubernetes-controllers-scheduling-and-services","children":"Kubernetes controllers, scheduling and Services","as":"h2"}],"\n",["$","p","p-4",{"children":[["$","strong","strong-0",{"children":"One store holds the truth."}]," In hostbox it is a SQLite file. In Kubernetes it is usually a database called etcd (the small k3s below ",["$","$L49","a-0",{"href":"https://docs.k3s.io/datastore","rel":"noreferrer","children":"uses SQLite too"}],"), and everything talks to it through one API server."]}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"Each controller closes one gap."}]," The Kubernetes docs use ",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/concepts/architecture/controller/","rel":"noreferrer","children":"a thermostat"}],": you set a temperature, it looks at the room, it turns the heating on or off. A ",["$","em","em-0",{"children":"Deployment"}]," says \"three copies of version 7\". A controller counts, and adds or removes."]}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"hostbox"}],["$","th","th-1",{"children":"Kubernetes"}],["$","th","th-2",{"children":"Its job"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Machine"}],["$","td","td-1",{"children":[["$","strong","strong-0",{"children":"Pod"}],": one or more containers that live and die together"]}],["$","td","td-2",{"children":"The thing that runs"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["SQLite and ",["$","code","code-0",{"children":"hostboxd"}],"'s API"]}],"$L4b","$L4c"]}],"$L4d","$L4e","$L4f"]}]]}]}],"\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71","\n","$L72","\n","$L73","\n","$L74","\n","$L75","\n","$L76","\n","$L77","\n","$L78","\n","$L79","\n","$L7a","\n","$L7b","\n","$L7c","\n","$L7d","\n","$L7e","\n","$L7f"]}]
+45:["$","$L80",null,{"url":"/guide/14-many-hosts/","title":"14. From one host to Kubernetes"}]
+46:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+81:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+84:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ConsoleBlock"]
+86:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+87:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordions"]
+88:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordion"]
+4b:["$","td","td-1",{"children":"etcd and the API server"}]
+4c:["$","td","td-2",{"children":"What should exist"}]
+4d:["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Converger"}],["$","td","td-1",{"children":"Controllers"}],["$","td","td-2",{"children":"Make it so"}]]}]
+4e:["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Admission to a slot"}],["$","td","td-1",{"children":["$","strong","strong-0",{"children":"Scheduler"}]}],["$","td","td-2",{"children":["May it run, and ",["$","em","em-0",{"children":"where"}]]}]]}]
+4f:["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"The runtime on this host"}],["$","td","td-1",{"children":[["$","strong","strong-0",{"children":"kubelet"}],", one on each ",["$","em","em-0",{"children":"node"}]," (computer)"]}],["$","td","td-2",{"children":"Start it and report"}]]}]
+50:["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Requests are promises, not measurements."}]," A pod says \"I need 1,500 MiB\". The scheduler first drops every node without that much unpromised room, then scores the rest (",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/","rel":"noreferrer","children":"filtering and scoring"}],"). A node can be idle and still be full. hostbox's slots work the same way."]}]
+51:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Names replace addresses."}]," Pods come and go, and so do their addresses. A ",["$","em","em-0",{"children":"Service"}]," is one address that stays, and it sends each connection to some pod that says it is ",["$","em","em-1",{"children":"ready"}],"."]}]
+52:["$","$L4a","h2-2",{"id":"try-it-ask-for-three","children":"Try it: ask for three","as":"h2"}]
+53:["$","p","p-8",{"children":["This is k3s, a small Kubernetes in one program. ",["$","strong","strong-0",{"children":["Use a fresh Docker lab from ",["$","$L49","a-0",{"href":"/how-to/make-a-lab/#1-make-the-virtual-machine","children":"steps 1 to 3"}],"."]}]," Chapter 3 restarts the daemon and changes its PID. If you ran it, make a new lab. Keep the original startup record intact."]}]
+54:["$","p","p-9",{"children":["In a fresh Mac Bash, ",["$","$L49","a-0",{"href":"/how-to/make-a-lab/#return-to-this-lab","children":["restore its private Lima home and run ",["$","code","code-0",{"children":"enter_lab"}]]}],". Stop if identity verification fails. Continue only inside that guest as the original ordinary user. It needs about 640 MB of disk and as much memory."]}]
+55:["$","p","p-10",{"children":["First get the SHA-256 of the reviewed k3s installer independently from the owner. Stop if unavailable. Run ",["$","code","code-0",{"children":"read -r installer_sha"}]," separately and enter the digest. This check covers the installer script. It will download k3s itself."]}]
+56:["$","p","p-11",{"children":[["$","strong","strong-0",{"children":"Stay in the verified guest shell throughout."}]," On a Mac, exiting the guest returns you to the Mac. If the shell exits, stop there. Never run the remaining commands at the Mac prompt. Check the exact wrapper and the running daemon against the records from step 2. Stop on any failure. Leave an unexpected installation alone."]}]
+82:T340a,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">pwd</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -P</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">)&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_HOST</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_URL</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_TOKEN</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_CONFIG_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RUN_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_PORT</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">[[ $installer_sha </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=~</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ^[0-9a-f]{</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">64</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}$ ]] &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /etc/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/k3s</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /etc/rancher/k3s</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() {</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">command</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -v</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox-lab)&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  cmp</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -s</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> lab-wrapper</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  .venv/bin/python</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">import json, sys</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.client.client import daemon_identity</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.dirs import dirs</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">started = json.load(open(&quot;lab-start.json&quot;))</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">url = &quot;http://127.0.0.1:8817&quot;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">live = daemon_identity(dirs(), url)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">sys.exit(0 if live and started[&quot;url&quot;] == url and live[:2] == (url, started[&quot;pid&quot;]) else 1)&#x27;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">/usr/local/bin/hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> stop</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> demo</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;/usr/local/bin/hostbox-lab down --keep&#x27;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">  installer</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">mktemp</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /tmp/k3s.XXXXXXXX</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  trap</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;rm -f -- &quot;$installer&quot;&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> EXIT</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  curl</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -qfsSL</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --proto</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;=https&#x27;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --proto-redir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;=https&#x27;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --max-time</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 60</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -o</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$installer</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> https://get.k3s.io</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  printf</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;%s  %s\n&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$installer_sha</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$installer</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> sha256sum</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --check</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --status</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  sudo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sh</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$installer</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --disable</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> traefik</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --disable</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> metrics-server</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">k</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sudo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> k3s</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> kubectl</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$@</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>57:[["$","$L81","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$82"}}]}]]
+58:["$","p","p-12",{"children":["Save this as ",["$","code","code-0",{"children":"web.yaml"}],": three copies of a tiny web server that answers with its own name, and one address for them."]}]
+83:T20c2,<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">apiVersion</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">apps/v1</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">kind</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">Deployment</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">metadata</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">name</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">spec</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">  replicas</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">  selector</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">matchLabels</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">app</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">  template</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">    metadata</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">labels</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">app</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">    spec</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">      terminationGracePeriodSeconds</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">      containers</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">      - </span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">name</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">        image</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">busybox:1.37</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">        command</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: [</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">sh</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">-c</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;mkdir /w; hostname &gt; /w/index.html; exec httpd -f -p 8080 -h /w&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">        resources</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">requests</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">cpu</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">100m</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">memory</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">32Mi</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">        readinessProbe</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">httpGet</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">path</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">port</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">8080</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}}</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">---</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">apiVersion</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">v1</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">kind</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">Service</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">metadata</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">name</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">spec</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">  selector</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: {</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">app</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">web</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">  ports</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: [{</span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">port</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">80</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#176f2c;--shiki-dark:#85E89D">targetPort</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">8080</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}]</span></span>59:[["$","$L81","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$57:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$83"}}]}]]
+5a:["$","$L84","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">k apply -f web.yaml</span></span>\n<span class=\"line\">deployment.apps/web created</span>\n<span class=\"line\">service/web created</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">k rollout status deployment/web | tail -1</span></span>\n<span class=\"line\">deployment &quot;web&quot; successfully rolled out</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">at=$(k get service web -o jsonpath=&#x27;{.spec.clusterIP}&#x27;); sleep 2</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">for i in 1 2 3 4; do curl -s http://$at; done</span></span>\n<span class=\"line\">web-7c94868b46-n28rr</span>\n<span class=\"line\">web-7c94868b46-n28rr</span>\n<span class=\"line\">web-7c94868b46-8h98s</span>\n<span class=\"line\">web-7c94868b46-n28rr</span>"}}]}]
+5b:["$","p","p-13",{"children":["One address, and different pods behind it. (Without the ",["$","code","code-0",{"children":"sleep"}],", the first calls may fail: \"ready\" has to travel to the network rules too.)"]}]
+5c:["$","$L4a","h2-3",{"id":"try-it-break-it-two-ways","children":"Try it: break it two ways","as":"h2"}]
+5d:["$","p","p-14",{"children":"Delete one of the web pods in this disposable cluster. Then compare the captured result below from a crash inside another pod."}]
+5e:["$","$L84","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">pod=$(k get pods -l app=web -o name | head -1) &amp;&amp; k delete &quot;${pod:?check web pods}&quot; &amp;&amp; k get pods</span></span>\n<span class=\"line\">pod &quot;web-7c94868b46-8h98s&quot; deleted from default namespace</span>\n<span class=\"line\">NAME                   READY   STATUS    RESTARTS   AGE</span>\n<span class=\"line\">web-7c94868b46-fsj7m   1/1     Running   0          3s</span>\n<span class=\"line\">web-7c94868b46-lqkvv   1/1     Running   0          18s</span>\n<span class=\"line\">web-7c94868b46-n28rr   1/1     Running   0          18s</span>"}}]}]
+5f:["$","p","p-15",{"children":"Here is what the same list looked like three seconds after the web server in the second pod was killed."}]
+60:["$","$L84","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">k get pods</span></span>\n<span class=\"line\">NAME                   READY   STATUS    RESTARTS     AGE</span>\n<span class=\"line\">web-7c94868b46-fsj7m   1/1     Running   0            7s</span>\n<span class=\"line\">web-7c94868b46-lqkvv   1/1     Running   1 (3s ago)   22s</span>\n<span class=\"line\">web-7c94868b46-n28rr   1/1     Running   0            22s</span>"}}]}]
+61:["$","p","p-16",{"children":[["$","strong","strong-0",{"children":"Two different loops fixed those."}]," The deleted pod was replaced by a ",["$","em","em-0",{"children":"new"}]," one with a new name: a controller counted two, and wanted three. The killed program came back in the ",["$","em","em-1",{"children":"same"}]," pod, with ",["$","code","code-0",{"children":"RESTARTS 1"}],": that was the kubelet, on the spot, with no scheduler involved."]}]
+62:["$","p","p-17",{"children":["A hostbox machine that dies becomes ",["$","code","code-0",{"children":"stopped"}],", and stays so. (Only after a restart of the whole host can it start again, if you asked for that.) Its disk is somebody's work, so there is no \"just make another\"."]}]
+63:["$","$L4a","h2-4",{"id":"try-it-a-bad-version-and-a-full-node","children":"Try it: a bad version, and a full node","as":"h2"}]
+64:["$","$L84","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">k set image deployment/web web=busybox:no-such-tag; sleep 5; k get pods</span></span>\n<span class=\"line\">deployment.apps/web image updated</span>\n<span class=\"line\">NAME                   READY   STATUS         RESTARTS     AGE</span>\n<span class=\"line\">web-778c45d59-plxk8    0/1     ErrImagePull   0            5s</span>\n<span class=\"line\">web-7c94868b46-fsj7m   1/1     Running        0            12s</span>\n<span class=\"line\">web-7c94868b46-lqkvv   1/1     Running        1 (8s ago)   27s</span>\n<span class=\"line\">web-7c94868b46-n28rr   1/1     Running        0            27s</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">curl -s http://$at</span></span>\n<span class=\"line\">web-7c94868b46-lqkvv</span>"}}]}]
+65:["$","p","p-18",{"children":["The new version can't even start, and nobody notices. ",["$","strong","strong-0",{"children":"One new pod is tried first, and no old one goes until it is ready."}]," Here it never got as far as running. The readiness check matters for the worse case: a version that starts and then answers nothing. Without the check, a pod counts as ready as soon as its program runs."]}]
+66:["$","p","p-19",{"children":"Now go back, and ask for more memory than the node has:"}]
+85:T498,<span class="line"><span class="prompt">$ </span><span class="typed">k rollout undo deployment/web 2&gt;/dev/null; sleep 3</span></span>
+<span class="line">deployment.apps/web rolled back</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">k set resources deployment/web --requests=memory=1500Mi; sleep 10; k get pods</span></span>
+<span class="line">deployment.apps/web resource requirements updated</span>
+<span class="line">NAME                   READY   STATUS    RESTARTS   AGE</span>
+<span class="line">web-745bd9f85d-5gtp5   0/1     Pending   0          9s</span>
+<span class="line">web-745bd9f85d-h86rt   1/1     Running   0          9s</span>
+<span class="line">web-745bd9f85d-vd5tr   1/1     Running   0          10s</span>
+<span class="line">web-7c94868b46-n28rr   1/1     Running   0          40s</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">k get events --field-selector reason=FailedScheduling -o custom-columns=WHY:.message | tail -1</span></span>
+<span class="line">0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.</span>67:["$","$L84","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$85"}}]}]
+68:["$","p","p-20",{"children":["(If all three run, your lab has more memory than the 4 GiB one here. Ask for ",["$","code","code-0",{"children":"3000Mi"}],".) Two fit. The third waits, as a machine waits for a slot in hostbox. These pods use almost no memory. It is the ",["$","em","em-0",{"children":"promise"}]," that filled the node."]}]
+69:["$","p","p-21",{"children":"Take it all away again:"}]
+6a:[["$","$L81","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$57:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">/usr/local/bin/k3s-uninstall.sh</span></span>"}}]}]]
+6b:["$","$L4a","h2-5",{"id":"the-hard-part-a-silent-computer","children":"The hard part: a silent computer","as":"h2"}]
+6c:["$","p","p-22",{"children":["Each node renews a small record, its ",["$","em","em-0",{"children":"lease"}],", to say \"I am here\". When it stops, the control plane waits, marks the node unreachable, and ",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/concepts/architecture/nodes/","rel":"noreferrer","children":"after five minutes by default"}]," starts to evict its pods, so that they are made elsewhere."]}]
+6d:["$","p","p-23",{"children":"But what does silence mean?"}]
+6e:["$","$L86","diagram-0",{"chart":"flowchart TD\n    S[node 3 stopped answering] --> D[it is dead]\n    S --> N[only its network is cut]\n    D --> A[start its work elsewhere:<br/>correct]\n    N --> B[start its work elsewhere:<br/>now two copies run]\n    B --> W[web server: fine]\n    B --> X[two databases that write<br/>to one disk: data lost]"}]
+6f:["$","p","p-24",{"children":["No timeout can tell the two apart. A longer one only makes you wrong later. So for work that must exist once, the old copy must be ",["$","em","em-0",{"children":"stopped for certain"}]," first. That is called ",["$","strong","strong-0",{"children":"fencing"}],". There are two ways: something outside cuts it off (its power, or its disk), or it ends itself when it can't renew its lease. This is why Kubernetes gives a ",["$","em","em-1",{"children":"StatefulSet"}]," pod no replacement while its node is silent, and why its docs warn that ",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/","rel":"noreferrer","children":"deleting one by force"}]," can leave two."]}]
+70:["$","$L4a","h2-6",{"id":"how-a-guest-detects-a-dead-daemon","children":"How a guest detects a dead daemon","as":"h2"}]
+71:["$","p","p-25",{"children":["hostbox uses the second way inside one host. Process 1 in every guest watches a file that ",["$","code","code-0",{"children":"hostboxd"}]," touches on each round. After five minutes without a touch, the guest ends itself (",["$","$L49","a-0",{"href":"/spec/ops/#crash-recovery","children":"the dead-man lease"}],"). So a dead ",["$","code","code-1",{"children":"hostboxd"}]," can't leave machines running for ever, with nobody able to stop them."]}]
+72:["$","p","p-26",{"children":[["$","strong","strong-0",{"children":["It covers a dead ",["$","code","code-0",{"children":"hostboxd"}],", not a cut-off host."]}]," If only the network of the host is cut, ",["$","code","code-0",{"children":"hostboxd"}]," there is well, and goes on renewing. So \"many hosts\" would need one more lease: each host stops renewing its guests when ",["$","em","em-0",{"children":"it"}]," can't reach the central store. You would also need a store that survives any one host, a scheduler, a way to reach a machine that moved, and the hardest one: its ",["$","strong","strong-1",{"children":"disk"}],", which is on the old host."]}]
+73:["$","$L4a","h2-7",{"id":"why-a-firecracker-guest-outlived-its-lease","children":"Why a Firecracker guest outlived its lease","as":"h2"}]
+74:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"The lease that nobody watched."}]," The rule said that every guest ends within five minutes. On Docker it did. On Firecracker, a guest was still running 345 seconds after ",["$","code","code-0",{"children":"hostboxd"}]," stopped. The watcher lived in the containers' process 1, and a microVM has a different one, which had never heard of the lease."]}]
+75:["$","p","p-28",{"children":"There had been a sign: a warning, \"renewing the lease exited 1\", on healthy machines. It had been read as a harmless race. It was every renewal, failing, every time."}]
+76:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The lease is watched on Docker only"}],["$","td","td-1",{"children":"Process 1 watches it on both"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["After ",["$","code","code-0",{"children":"hostboxd"}]," stops: still there at 345 s"]}],["$","td","td-1",{"children":"Gone after 293 s"}]]}]]}]]}]}]
+77:["$","p","p-29",{"children":"A lease has two sides. The one that renews can't tell whether anybody is at the other end."}]
+78:["$","$L4a","h2-8",{"id":"when-is-it-safe-to-restart-work-elsewhere","children":"When is it safe to restart work elsewhere?","as":"h2"}]
+79:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"Why not Kubernetes from the start?"}]," The smallest one here took 640 MB before it ran anything. You also get a second system that can be down, with its own upgrades. For one host and one owner, a loop you can read wins. It starts to pay when you have many computers, many services, and people whose job is to run it."]}]
+7a:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"Could Kubernetes run machines like hostbox's?"}]," Partly. A pod is a container, with chapter 2's wall, and a ",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/concepts/containers/runtime-class/","rel":"noreferrer","children":"RuntimeClass"}]," can put a stronger one round it. Suspend, a disk that outlives each run, and \"stop when idle\" are not what a Deployment is for. You would write your own controller."]}]
+7b:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Why not just retry on another host after ten seconds?"}]," Then every slow network becomes a duplicate. Five minutes is a choice between two harms: being down, and being double."]}]
+7c:["$","$L4a","h2-9",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+7d:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["What happens, step by step, between ",["$","code","code-0",{"children":"kubectl apply"}]," and a running pod?"]}],"\n",["$","li","li-1",{"children":["A pod is ",["$","code","code-0",{"children":"Pending"}],", and the node's CPU is 5% busy. How can that be?"]}],"\n",["$","li","li-2",{"children":"A node goes silent. Why not start its database elsewhere at once?"}],"\n",["$","li","li-3",{"children":"What does a readiness probe protect, and how is it different from a liveness probe?"}],"\n",["$","li","li-4",{"children":[["$","strong","strong-0",{"children":"A trade-off."}]," A team has one server and six services, and wants Kubernetes \"to be ready to grow\". What do you say?"]}],"\n"]}]
+7e:["$","$L87","fold-0",{"children":["$","$L88",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"The API server checks the object and stores it. The Deployment controller makes a ReplicaSet, and that one's controller makes pods with no node. The scheduler picks a node for each and writes it down. That node's kubelet sees it, pulls the image, starts the containers, and reports. No part calls the next one: each watches the API server, the only door to the store."}],"\n",["$","li","li-1",{"children":"The scheduler counts requests, not use. The room is promised to pods that aren't using it. Fix the requests, or add a node."}],"\n",["$","li","li-2",{"children":"Silent isn't dead. If only the network failed, two copies would write. Fence the old one first, or use a database where most of the copies must agree before a write counts. A copy that is cut off is alone, so it can't commit."}],"\n",["$","li","li-3",{"children":["Readiness decides whether traffic goes there, and whether a rollout may go on. ",["$","$L49","a-0",{"href":"https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/","rel":"noreferrer","children":"Liveness"}]," decides whether to restart the container. A liveness probe that checks the database restarts every copy when the database is slow, which makes a bad day worse."]}],"\n",["$","li","li-4",{"children":"On one server it can't survive the loss of that server, which is its main gift, and it adds a system to run. What they do get is rollouts, restarts, and a common way to describe services. A fair answer: containers with a process manager now, configuration kept as files, and move when a second server is needed for real. The other side is fair too: if the team already knows Kubernetes, or can rent a managed one, the cost is much smaller."}],"\n"]}],"\n"]}]}]
+7f:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L49","a-0",{"href":"/guide/15-databases/","children":"15. Databases"}],": the store that every one of these loops trusts."]}]
+89:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"14. From one host to Kubernetes · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L89","6",{}]]
+3a:null

@@ -1,0 +1,383 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"guide/01-one-machines-life","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","guide","01-one-machines-life",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+41:T2fe6,# 1. One machine's life
+
+Write `kept` to `/data/home/note` and `gone` to `/tmp/note`. Stop the machine, start it again and read both files. The first still says `kept`. The second is missing.
+
+What exactly restarted? The machine has the same ID and disk, but the process reading the file runs in a new container or microVM. You can see the change in Hostbox's database. Look for a different `instance_id` on the second start.
+
+The [exercise](/hostbox/guide/01-one-machines-life/#try-it) takes about 12 minutes. It uses the local simulator and a [verified checkout](/hostbox/setup/#check-the-source). You can also follow the transcript. [Glossary](/hostbox/guide/glossary/)
+
+## What survives a stop?
+
+| Word | What it is | How long it lives |
+|---|---|---|
+| **Machine** | A name, settings, and a disk | Until you delete it |
+| **Instance** | One run of the machine: a container or a microVM | Until it stops. The next start makes a new one |
+| **Slot** | The CPU and memory one instance may use | As long as its instance |
+| **Operation** | One change you asked for, such as a start | Until it succeeds or fails |
+
+A host with four slots can store 40 machines if it has enough disk space. Only four can run at once. Stopping one frees its slot for another machine.
+
+Hostbox mounts the machine's disk at `/data` and puts the home directory at `/data/home`. The next instance mounts the same disk and starts with a fresh `/tmp`. Deleting the machine removes the disk too.
+
+## From the CLI to the runtime
+
+```mermaid
+flowchart LR
+    CLI[hostbox CLI] --> API
+    MCP[an agent, over MCP] --> API
+    subgraph D[hostboxd]
+        API[API] -->|records the request| DB[(SQLite)]
+        CONV[converger] <-->|reads state,<br/>records progress| DB
+    end
+    CONV --> RT[runtime:<br/>docker, firecracker, or fake]
+    RT --> I[the instance]
+    RT --> K[the disk]
+```
+
+When you run `hostbox create`, the **API** checks your request and records it in SQLite. It can return an operation ID before there’s a disk to mount.
+
+The **converger** reads that record and checks what exists on the host. It asks the [runtime](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/base.py) to create the disk and launch an instance, recording progress after each step. Docker and Firecracker implement those steps differently. The simulator lets us inspect the same database changes without booting a guest.
+
+### Creating a machine
+
+```mermaid
+sequenceDiagram
+    participant You as hostbox create
+    participant API
+    participant DB as SQLite
+    participant C as converger
+    participant R as runtime
+    You->>API: POST /v1/machines
+    API->>DB: one commit: a machine "creating", an operation "queued"
+    API-->>You: 202, here is the operation
+    API->>C: look at this machine
+    C->>R: make the disk
+    C->>DB: the machine is "starting"
+    C->>DB: reserve a slot, and name the instance
+    C->>R: launch the instance with that name
+    C->>DB: the machine is "running", the operation succeeded
+    You->>API: is the operation done?
+    API-->>You: yes
+```
+
+Four functions handle the request.
+
+1. **[`create_machine`](https://github.com/hwennnn/hostbox/blob/main/hostbox/api/routes.py)** takes the request. Sizes this host can never hold are refused here.
+2. **[`request`](https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py)** decides whether the change is legal from the machine's state. It is a pure function: rows in, rows out, no I/O.
+3. **[`Converger.kick`](https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/converger.py)** wakes one task for this machine, and that task runs `_drive` until nothing is left to do.
+4. **[`next_step`](https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py)** looks at the row and at the world, and names the next step. [Chapter 3](/hostbox/guide/03-desired-and-actual/) is about this loop.
+
+The CLI waits for the operation to finish after the API returns `202`. Notice that Hostbox reserves the slot and records the instance ID **before** launch. If the daemon crashes during launch, it knows which instance to look for when it restarts.
+
+### Machine states
+
+A machine is always in one of 11 states. These are the ones you will see most:
+
+```mermaid
+stateDiagram-v2
+    [*] --> creating
+    creating --> starting: disk made
+    starting --> running: instance ready
+    running --> stopping: stop, idle, or its time is up
+    stopping --> stopped: instance gone
+    stopped --> starting: start
+    stopped --> deleting: delete
+    running --> deleting: delete
+    deleting --> [*]: disk removed
+```
+
+`starting` means work is still in progress. `running` means the instance passed its ready check and you can use it. The diagram leaves out five states. Firecracker can save and restore memory through `suspending`, `suspended` and `resuming`. A disk problem can put a machine in `error`. After deletion, a `deleted` row stays for seven days so a retry can get the same answer. [Domain](/hostbox/spec/domain/) has the full table.
+
+**Stops you did not ask for.** By default a machine stops after 30 minutes idle, and after 8 hours of running. A loop called the [reaper](https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/reaper.py) checks every 15 seconds. It has no shortcut: it submits a stop operation, as you would.
+
+## Try it
+
+You need Bash, Git, uv, Python 3.13 (uv can install it), `jq` and `sqlite3`. The simulator implements the few shell commands used here. Docker can stay off.
+
+For each chapter that uses the simulator, open a fresh Bash at the checkout root. Enter the reviewed ID again and repeat the final [source check](/hostbox/setup/#check-the-source). If it matches, run the block below and keep using that shell.
+
+```bash
+git ls-files --error-unmatch docs/guide/lab.bash >/dev/null &&
+test -r docs/guide/lab.bash && unset UV_PROJECT_ENVIRONMENT &&
+test ! -L .venv && test ! -L .venv/bin && test ! -L .venv/bin/hostbox &&
+uv sync --locked --reinstall-package hostbox &&
+test -x .venv/bin/python && test -x .venv/bin/hostbox &&
+test ! -L .venv/bin/hostbox && source docs/guide/lab.bash
+```
+
+If the helper is missing or setup fails, stop and leave this shell. Never substitute plain `hostbox` for a lab command, even for shutdown or cleanup. The helper prints a new private directory (`$LAB_DIR`). `lab-start` runs the fake daemon as a child of this shell. The OS picks a free port each time and the helper reads `$LAB` from the daemon. Port 8931 in transcripts is an example. Bash job messages are omitted.
+
+Stop on any unexpected error. `lab-crash` checks the shell job and daemon lock before killing that child. `lab-finish` stops it normally and waits before deleting the private directory. If shutdown fails, keep the files and inspect `$LAB_DIR/log`. After a successful finish, exit this Bash.
+
+### Which hostbox will a command reach?
+
+You may already have a real hostbox. The exercises never use its command:
+
+| You type | It reaches |
+|---|---|
+| `hostbox-lab` | The fake daemon in this shell. Inside the Linux lab VM the same name runs the VM’s CLI |
+| `hostbox` | The host selected by your command or environment, otherwise the default marked `*` by `hostbox hosts ls` |
+
+**Don't shorten `hostbox-lab` to `hostbox`.** On a Mac, a plain `hostbox down` can stop the whole virtual machine. If `HOSTBOX_URL` selects another address and no named host takes precedence, the CLI refuses to stop the VM. If that URL matches a running developer daemon on the Mac, the CLI can stop that daemon instead. To check first, ask `hostbox-lab status`, once the lab is up.
+
+**Create a machine and inspect its slot.** Save the ID from the create response for cleanup. The dot bypasses saved hosts and the wrapper supplies the lab URL. Stop on any failed create, even if the name already exists. Note the instance ID in the last line.
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ hostbox-lab status | grep -E "hostboxd|runtime"
+hostboxd:   up at http://127.0.0.1:8931, version 0.1.0
+runtime:    fake
+isolation:  none. The fake runtime runs no guest.
+$ demo_id=$(reply=$(hostbox-lab create --name demo --host . --json) && printf '%s' "$reply" | jq -er '.id | select(startswith("m_"))') && echo "$demo_id"
+m_…
+$ sqlite3 "$LAB_DIR/hostbox.sqlite3" "select instance_id, vcpus, mem_mib from slots"
+i_826cc6ce887447509f4a51d3fd|1|512
+```
+
+**Write the files and stop the machine.** Check the pool for zero occupied slots and one stopped machine.
+
+```console
+$ hostbox-lab exec demo -- 'echo kept > /data/home/note'
+$ hostbox-lab exec demo -- 'echo gone > /tmp/note'
+$ hostbox-lab stop demo
+demo stopped
+$ hostbox-lab ls
+NAME  STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID
+demo  stopped  base@fake  1      512      5         m_01magynnc0nq5wspkz4wb15bkb
+$ hostbox-lab pool
+0 of 4 slots, 0 of 2304 MiB, 0 of 4 vCPUs, 0 queued
+machines: 0 running, 0 starting, 1 stopped, 0 suspended, 0 error
+invariant violations: 0
+```
+
+**Start the machine again.** Compare the instance ID with the one you saved above.
+
+```console
+$ hostbox-lab start demo
+demo running
+$ sqlite3 "$LAB_DIR/hostbox.sqlite3" "select instance_id, vcpus, mem_mib from slots"
+i_7f38bee59a1a491abb0a70449f|1|512
+$ hostbox-lab exec demo -- cat /data/home/note
+kept
+$ hostbox-lab exec demo -- cat /tmp/note
+No such file or directory
+```
+
+The last command is supposed to fail. The missing file tells you that the new instance has a fresh `/tmp`. Continue if the first file printed `kept` and only the second was missing.
+
+**Read the event log.** Look for two `slot_granted` events, one for each start.
+
+```console
+$ sqlite3 "$LAB_DIR/hostbox.sqlite3" "select substr(at,12,12), kind, data from events order by seq"
+08:00:51.583|machine_state|{"state":"creating"}
+08:00:51.587|machine_state|{"state":"starting"}
+08:00:51.589|slot_wanted|{}
+08:00:51.590|slot_granted|{"waitMs": 6}
+08:00:51.592|machine_state|{"state":"running"}
+08:00:51.864|machine_state|{"state":"stopping"}
+08:00:51.867|machine_state|{"state":"stopped"}
+08:00:52.077|machine_state|{"state":"starting"}
+08:00:52.078|slot_wanted|{}
+08:00:52.080|slot_granted|{"waitMs": 3}
+08:00:52.083|machine_state|{"state":"running"}
+```
+
+**Delete the machine and close the lab.**
+
+```console
+$ test -n "${demo_id:-}" && hostbox-lab rm --host . "$demo_id" --yes
+demo deleted
+$ lab-finish
+hostboxd stopped.
+```
+
+## Why a stopped machine needs a volume reference
+
+When Hostbox stops a Docker machine, it removes the container. That leaves the disk in an awkward position. Hostbox still has a row for it, but Docker sees a volume with no container attached. A scheduled `docker volume prune -a` can delete it.
+
+For volumes at risk, Hostbox keeps a small container named `hostbox-keep-...` that references the volumes even while the machine is stopped. Docker then considers them in use. [Disk pool installations](/hostbox/spec/runtime/#what-holds-a-volume) use a different volume type and don’t need the extra container.
+
+## What if the daemon crashes?
+
+Suppose the runtime creates a disk and the daemon crashes before it launches the container. If you only looked at Docker, you’d see a volume and no running machine. That’s also what you might see after a normal stop.
+
+The database distinguishes those cases. A stopped machine can stay stopped. An unfinished create still needs an instance. [Chapter 3](/hostbox/guide/03-desired-and-actual/) follows the code that compares the record with the host and decides what to do next.
+
+## Check yourself
+
+1. A machine is stopped. Which of these still exist: its disk, its slot, its instance, its row?
+2. An agent saves its work in `/tmp/result.txt`, and the machine goes idle for an hour. What happens to the file?
+3. `hostbox create` prints `demo running`. Which part of hostbox started the instance, and which part answered your first request?
+
+<details>
+<summary>Answers</summary>
+
+1. The disk and the row. The slot goes when the instance does.
+2. It is lost. The machine stops after 30 minutes, and `/tmp` belongs to the instance. In `/data/home` it would be safe.
+3. The converger started it, through the runtime. The API answered `202` before that, and the CLI then waited on the operation.
+
+</details>
+
+Next, [build a container by hand](/hostbox/guide/02-what-a-container-is/).
+38:[["$","$L3b","/guide/01-one-machines-life/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#what-survives-a-stop","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What survives a stop?"}}]},{"url":"#from-the-cli-to-the-runtime","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"From the CLI to the runtime"}}]},{"url":"#creating-a-machine","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Creating a machine"}}]},{"url":"#machine-states","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Machine states"}}]},{"url":"#try-it","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it"}}]},{"url":"#which-hostbox-will-a-command-reach","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Which hostbox will a command reach?"}}]},{"url":"#why-a-stopped-machine-needs-a-volume-reference","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why a stopped machine needs a volume reference"}}]},{"url":"#what-if-the-daemon-crashes","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What if the daemon crashes?"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L3f",null,{"children":"1. One machine's life"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L40",null,{"href":"/hostbox/md/guide/01-one-machines-life.md","text":"$41"}],"$L42"]}],"$L43",false,"$L44","$L45","$L46"]}]]
+47:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+48:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+49:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+4a:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+4b:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+75:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadToggle"]
+42:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 1 of 20 · about 12 minutes"}]
+43:["$","$L47",null,{"url":"/guide/01-one-machines-life/","title":"1. One machine's life"}]
+44:["$","$L48",null,{"children":["\n",["$","p","p-0",{"children":["Write ",["$","code","code-0",{"children":"kept"}]," to ",["$","code","code-1",{"children":"/data/home/note"}]," and ",["$","code","code-2",{"children":"gone"}]," to ",["$","code","code-3",{"children":"/tmp/note"}],". Stop the machine, start it again and read both files. The first still says ",["$","code","code-4",{"children":"kept"}],". The second is missing."]}],"\n",["$","p","p-1",{"children":["What exactly restarted? The machine has the same ID and disk, but the process reading the file runs in a new container or microVM. You can see the change in Hostbox's database. Look for a different ",["$","code","code-0",{"children":"instance_id"}]," on the second start."]}],"\n",["$","p","p-2",{"children":["The ",["$","$L49","a-0",{"href":"#try-it","children":"exercise"}]," takes about 12 minutes. It uses the local simulator and a ",["$","$L49","a-1",{"href":"/setup/#check-the-source","children":"verified checkout"}],". You can also follow the transcript. ",["$","$L49","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L4a","h2-0",{"id":"what-survives-a-stop","children":"What survives a stop?","as":"h2"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Word"}],["$","th","th-1",{"children":"What it is"}],["$","th","th-2",{"children":"How long it lives"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"Machine"}]}],["$","td","td-1",{"children":"A name, settings, and a disk"}],["$","td","td-2",{"children":"Until you delete it"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"Instance"}]}],["$","td","td-1",{"children":"One run of the machine: a container or a microVM"}],["$","td","td-2",{"children":"Until it stops. The next start makes a new one"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"Slot"}]}],["$","td","td-1",{"children":"The CPU and memory one instance may use"}],["$","td","td-2",{"children":"As long as its instance"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"Operation"}]}],["$","td","td-1",{"children":"One change you asked for, such as a start"}],["$","td","td-2",{"children":"Until it succeeds or fails"}]]}]]}]]}]}],"\n",["$","p","p-3",{"children":"A host with four slots can store 40 machines if it has enough disk space. Only four can run at once. Stopping one frees its slot for another machine."}],"\n",["$","p","p-4",{"children":["Hostbox mounts the machine's disk at ",["$","code","code-0",{"children":"/data"}]," and puts the home directory at ",["$","code","code-1",{"children":"/data/home"}],". The next instance mounts the same disk and starts with a fresh ",["$","code","code-2",{"children":"/tmp"}],". Deleting the machine removes the disk too."]}],"\n",["$","$L4a","h2-1",{"id":"from-the-cli-to-the-runtime","children":"From the CLI to the runtime","as":"h2"}],"\n",["$","$L4b","diagram-0",{"chart":"flowchart LR\n    CLI[hostbox CLI] --> API\n    MCP[an agent, over MCP] --> API\n    subgraph D[hostboxd]\n        API[API] -->|records the request| DB[(SQLite)]\n        CONV[converger] <-->|reads state,<br/>records progress| DB\n    end\n    CONV --> RT[runtime:<br/>docker, firecracker, or fake]\n    RT --> I[the instance]\n    RT --> K[the disk]"}],"\n",["$","p","p-5",{"children":["When you run ",["$","code","code-0",{"children":"hostbox create"}],", the ",["$","strong","strong-0",{"children":"API"}]," checks your request and records it in SQLite. It can return an operation ID before there’s a disk to mount."]}],"\n",["$","p","p-6",{"children":["The ",["$","strong","strong-0",{"children":"converger"}]," reads that record and checks what exists on the host. It asks the ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/base.py","rel":"noreferrer","children":"runtime"}]," to create the disk and launch an instance, recording progress after each step. Docker and Firecracker implement those steps differently. The simulator lets us inspect the same database changes without booting a guest."]}],"\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71","\n","$L72","\n","$L73","\n","$L74"]}]
+45:["$","$L75",null,{"url":"/guide/01-one-machines-life/","title":"1. One machine's life"}]
+46:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+76:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+78:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ConsoleBlock"]
+7c:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordions"]
+7d:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordion"]
+4c:["$","$L4a","h3-0",{"id":"creating-a-machine","children":"Creating a machine","as":"h3"}]
+4d:["$","$L4b","diagram-1",{"chart":"sequenceDiagram\n    participant You as hostbox create\n    participant API\n    participant DB as SQLite\n    participant C as converger\n    participant R as runtime\n    You->>API: POST /v1/machines\n    API->>DB: one commit: a machine \"creating\", an operation \"queued\"\n    API-->>You: 202, here is the operation\n    API->>C: look at this machine\n    C->>R: make the disk\n    C->>DB: the machine is \"starting\"\n    C->>DB: reserve a slot, and name the instance\n    C->>R: launch the instance with that name\n    C->>DB: the machine is \"running\", the operation succeeded\n    You->>API: is the operation done?\n    API-->>You: yes"}]
+4e:["$","p","p-7",{"children":"Four functions handle the request."}]
+4f:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/api/routes.py","rel":"noreferrer","children":["$","code","code-0",{"children":"create_machine"}]}]}]," takes the request. Sizes this host can never hold are refused here."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py","rel":"noreferrer","children":["$","code","code-0",{"children":"request"}]}]}]," decides whether the change is legal from the machine's state. It is a pure function: rows in, rows out, no I/O."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/converger.py","rel":"noreferrer","children":["$","code","code-0",{"children":"Converger.kick"}]}]}]," wakes one task for this machine, and that task runs ",["$","code","code-0",{"children":"_drive"}]," until nothing is left to do."]}],"\n",["$","li","li-3",{"children":[["$","strong","strong-0",{"children":["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py","rel":"noreferrer","children":["$","code","code-0",{"children":"next_step"}]}]}]," looks at the row and at the world, and names the next step. ",["$","$L49","a-0",{"href":"/guide/03-desired-and-actual/","children":"Chapter 3"}]," is about this loop."]}],"\n"]}]
+50:["$","p","p-8",{"children":["The CLI waits for the operation to finish after the API returns ",["$","code","code-0",{"children":"202"}],". Notice that Hostbox reserves the slot and records the instance ID ",["$","strong","strong-0",{"children":"before"}]," launch. If the daemon crashes during launch, it knows which instance to look for when it restarts."]}]
+51:["$","$L4a","h3-1",{"id":"machine-states","children":"Machine states","as":"h3"}]
+52:["$","p","p-9",{"children":"A machine is always in one of 11 states. These are the ones you will see most:"}]
+53:["$","$L4b","diagram-2",{"chart":"stateDiagram-v2\n    [*] --> creating\n    creating --> starting: disk made\n    starting --> running: instance ready\n    running --> stopping: stop, idle, or its time is up\n    stopping --> stopped: instance gone\n    stopped --> starting: start\n    stopped --> deleting: delete\n    running --> deleting: delete\n    deleting --> [*]: disk removed"}]
+54:["$","p","p-10",{"children":[["$","code","code-0",{"children":"starting"}]," means work is still in progress. ",["$","code","code-1",{"children":"running"}]," means the instance passed its ready check and you can use it. The diagram leaves out five states. Firecracker can save and restore memory through ",["$","code","code-2",{"children":"suspending"}],", ",["$","code","code-3",{"children":"suspended"}]," and ",["$","code","code-4",{"children":"resuming"}],". A disk problem can put a machine in ",["$","code","code-5",{"children":"error"}],". After deletion, a ",["$","code","code-6",{"children":"deleted"}]," row stays for seven days so a retry can get the same answer. ",["$","$L49","a-0",{"href":"/spec/domain/","children":"Domain"}]," has the full table."]}]
+55:["$","p","p-11",{"children":[["$","strong","strong-0",{"children":"Stops you did not ask for."}]," By default a machine stops after 30 minutes idle, and after 8 hours of running. A loop called the ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/reaper.py","rel":"noreferrer","children":"reaper"}]," checks every 15 seconds. It has no shortcut: it submits a stop operation, as you would."]}]
+56:["$","$L4a","h2-2",{"id":"try-it","children":"Try it","as":"h2"}]
+57:["$","p","p-12",{"children":["You need Bash, Git, uv, Python 3.13 (uv can install it), ",["$","code","code-0",{"children":"jq"}]," and ",["$","code","code-1",{"children":"sqlite3"}],". The simulator implements the few shell commands used here. Docker can stay off."]}]
+58:["$","p","p-13",{"children":["For each chapter that uses the simulator, open a fresh Bash at the checkout root. Enter the reviewed ID again and repeat the final ",["$","$L49","a-0",{"href":"/setup/#check-the-source","children":"source check"}],". If it matches, run the block below and keep using that shell."]}]
+77:Ted8,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">git</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ls-files</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --error-unmatch</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/dev/null</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -r</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> UV_PROJECT_ENVIRONMENT</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">uv</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> sync</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --locked</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --reinstall-package</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/python</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">source</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docs/guide/lab.bash</span></span>59:[["$","$L76","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$77"}}]}]]
+5a:["$","p","p-14",{"children":["If the helper is missing or setup fails, stop and leave this shell. Never substitute plain ",["$","code","code-0",{"children":"hostbox"}]," for a lab command, even for shutdown or cleanup. The helper prints a new private directory (",["$","code","code-1",{"children":"$$LAB_DIR"}],"). ",["$","code","code-2",{"children":"lab-start"}]," runs the fake daemon as a child of this shell. The OS picks a free port each time and the helper reads ",["$","code","code-3",{"children":"$$LAB"}]," from the daemon. Port 8931 in transcripts is an example. Bash job messages are omitted."]}]
+5b:["$","p","p-15",{"children":["Stop on any unexpected error. ",["$","code","code-0",{"children":"lab-crash"}]," checks the shell job and daemon lock before killing that child. ",["$","code","code-1",{"children":"lab-finish"}]," stops it normally and waits before deleting the private directory. If shutdown fails, keep the files and inspect ",["$","code","code-2",{"children":"$$LAB_DIR/log"}],". After a successful finish, exit this Bash."]}]
+5c:["$","$L4a","h3-2",{"id":"which-hostbox-will-a-command-reach","children":"Which hostbox will a command reach?","as":"h3"}]
+5d:["$","p","p-16",{"children":"You may already have a real hostbox. The exercises never use its command:"}]
+5e:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"You type"}],["$","th","th-1",{"children":"It reaches"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"hostbox-lab"}]}],["$","td","td-1",{"children":"The fake daemon in this shell. Inside the Linux lab VM the same name runs the VM’s CLI"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"hostbox"}]}],["$","td","td-1",{"children":["The host selected by your command or environment, otherwise the default marked ",["$","code","code-0",{"children":"*"}]," by ",["$","code","code-1",{"children":"hostbox hosts ls"}]]}]]}]]}]]}]}]
+5f:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":["Don't shorten ",["$","code","code-0",{"children":"hostbox-lab"}]," to ",["$","code","code-1",{"children":"hostbox"}],"."]}]," On a Mac, a plain ",["$","code","code-0",{"children":"hostbox down"}]," can stop the whole virtual machine. If ",["$","code","code-1",{"children":"HOSTBOX_URL"}]," selects another address and no named host takes precedence, the CLI refuses to stop the VM. If that URL matches a running developer daemon on the Mac, the CLI can stop that daemon instead. To check first, ask ",["$","code","code-2",{"children":"hostbox-lab status"}],", once the lab is up."]}]
+60:["$","p","p-18",{"children":[["$","strong","strong-0",{"children":"Create a machine and inspect its slot."}]," Save the ID from the create response for cleanup. The dot bypasses saved hosts and the wrapper supplies the lab URL. Stop on any failed create, even if the name already exists. Note the instance ID in the last line."]}]
+79:T439,<span class="line"><span class="prompt">$ </span><span class="typed">lab-start</span></span>
+<span class="line">hostboxd running on http://127.0.0.1:8931</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab status | grep -E &quot;hostboxd|runtime&quot;</span></span>
+<span class="line">hostboxd:   up at http://127.0.0.1:8931, version 0.1.0</span>
+<span class="line">runtime:    fake</span>
+<span class="line">isolation:  none. The fake runtime runs no guest.</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">demo_id=$(reply=$(hostbox-lab create --name demo --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;) &amp;&amp; echo &quot;$demo_id&quot;</span></span>
+<span class="line">m_…</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sqlite3 &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;select instance_id, vcpus, mem_mib from slots&quot;</span></span>
+<span class="line">i_826cc6ce887447509f4a51d3fd|1|512</span>61:["$","$L78","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$79"}}]}]
+62:["$","p","p-19",{"children":[["$","strong","strong-0",{"children":"Write the files and stop the machine."}]," Check the pool for zero occupied slots and one stopped machine."]}]
+7a:T414,<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;echo kept &gt; /data/home/note&#x27;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;echo gone &gt; /tmp/note&#x27;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab stop demo</span></span>
+<span class="line">demo stopped</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab ls</span></span>
+<span class="line">NAME  STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID</span>
+<span class="line">demo  stopped  base@fake  1      512      5         m_01magynnc0nq5wspkz4wb15bkb</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab pool</span></span>
+<span class="line">0 of 4 slots, 0 of 2304 MiB, 0 of 4 vCPUs, 0 queued</span>
+<span class="line">machines: 0 running, 0 starting, 1 stopped, 0 suspended, 0 error</span>
+<span class="line">invariant violations: 0</span>63:["$","$L78","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7a"}}]}]
+64:["$","p","p-20",{"children":[["$","strong","strong-0",{"children":"Start the machine again."}]," Compare the instance ID with the one you saved above."]}]
+65:["$","$L78","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab start demo</span></span>\n<span class=\"line\">demo running</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sqlite3 &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;select instance_id, vcpus, mem_mib from slots&quot;</span></span>\n<span class=\"line\">i_7f38bee59a1a491abb0a70449f|1|512</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec demo -- cat /data/home/note</span></span>\n<span class=\"line\">kept</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec demo -- cat /tmp/note</span></span>\n<span class=\"line\">No such file or directory</span>"}}]}]
+66:["$","p","p-21",{"children":["The last command is supposed to fail. The missing file tells you that the new instance has a fresh ",["$","code","code-0",{"children":"/tmp"}],". Continue if the first file printed ",["$","code","code-1",{"children":"kept"}]," and only the second was missing."]}]
+67:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"Read the event log."}]," Look for two ",["$","code","code-0",{"children":"slot_granted"}]," events, one for each start."]}]
+7b:T45b,<span class="line"><span class="prompt">$ </span><span class="typed">sqlite3 &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;select substr(at,12,12), kind, data from events order by seq&quot;</span></span>
+<span class="line">08:00:51.583|machine_state|{&quot;state&quot;:&quot;creating&quot;}</span>
+<span class="line">08:00:51.587|machine_state|{&quot;state&quot;:&quot;starting&quot;}</span>
+<span class="line">08:00:51.589|slot_wanted|{}</span>
+<span class="line">08:00:51.590|slot_granted|{&quot;waitMs&quot;: 6}</span>
+<span class="line">08:00:51.592|machine_state|{&quot;state&quot;:&quot;running&quot;}</span>
+<span class="line">08:00:51.864|machine_state|{&quot;state&quot;:&quot;stopping&quot;}</span>
+<span class="line">08:00:51.867|machine_state|{&quot;state&quot;:&quot;stopped&quot;}</span>
+<span class="line">08:00:52.077|machine_state|{&quot;state&quot;:&quot;starting&quot;}</span>
+<span class="line">08:00:52.078|slot_wanted|{}</span>
+<span class="line">08:00:52.080|slot_granted|{&quot;waitMs&quot;: 3}</span>
+<span class="line">08:00:52.083|machine_state|{&quot;state&quot;:&quot;running&quot;}</span>68:["$","$L78","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7b"}}]}]
+69:["$","p","p-23",{"children":["$","strong","strong-0",{"children":"Delete the machine and close the lab."}]}]
+6a:["$","$L78","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">test -n &quot;${demo_id:-}&quot; &amp;&amp; hostbox-lab rm --host . &quot;$demo_id&quot; --yes</span></span>\n<span class=\"line\">demo deleted</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-finish</span></span>\n<span class=\"line\">hostboxd stopped.</span>"}}]}]
+6b:["$","$L4a","h2-3",{"id":"why-a-stopped-machine-needs-a-volume-reference","children":"Why a stopped machine needs a volume reference","as":"h2"}]
+6c:["$","p","p-24",{"children":["When Hostbox stops a Docker machine, it removes the container. That leaves the disk in an awkward position. Hostbox still has a row for it, but Docker sees a volume with no container attached. A scheduled ",["$","code","code-0",{"children":"docker volume prune -a"}]," can delete it."]}]
+6d:["$","p","p-25",{"children":["For volumes at risk, Hostbox keeps a small container named ",["$","code","code-0",{"children":"hostbox-keep-..."}]," that references the volumes even while the machine is stopped. Docker then considers them in use. ",["$","$L49","a-0",{"href":"/spec/runtime/#what-holds-a-volume","children":"Disk pool installations"}]," use a different volume type and don’t need the extra container."]}]
+6e:["$","$L4a","h2-4",{"id":"what-if-the-daemon-crashes","children":"What if the daemon crashes?","as":"h2"}]
+6f:["$","p","p-26",{"children":"Suppose the runtime creates a disk and the daemon crashes before it launches the container. If you only looked at Docker, you’d see a volume and no running machine. That’s also what you might see after a normal stop."}]
+70:["$","p","p-27",{"children":["The database distinguishes those cases. A stopped machine can stay stopped. An unfinished create still needs an instance. ",["$","$L49","a-0",{"href":"/guide/03-desired-and-actual/","children":"Chapter 3"}]," follows the code that compares the record with the host and decides what to do next."]}]
+71:["$","$L4a","h2-5",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+72:["$","ol","ol-1",{"children":["\n",["$","li","li-0",{"children":"A machine is stopped. Which of these still exist: its disk, its slot, its instance, its row?"}],"\n",["$","li","li-1",{"children":["An agent saves its work in ",["$","code","code-0",{"children":"/tmp/result.txt"}],", and the machine goes idle for an hour. What happens to the file?"]}],"\n",["$","li","li-2",{"children":[["$","code","code-0",{"children":"hostbox create"}]," prints ",["$","code","code-1",{"children":"demo running"}],". Which part of hostbox started the instance, and which part answered your first request?"]}],"\n"]}]
+73:["$","$L7c","fold-0",{"children":["$","$L7d",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"The disk and the row. The slot goes when the instance does."}],"\n",["$","li","li-1",{"children":["It is lost. The machine stops after 30 minutes, and ",["$","code","code-0",{"children":"/tmp"}]," belongs to the instance. In ",["$","code","code-1",{"children":"/data/home"}]," it would be safe."]}],"\n",["$","li","li-2",{"children":["The converger started it, through the runtime. The API answered ",["$","code","code-0",{"children":"202"}]," before that, and the CLI then waited on the operation."]}],"\n"]}],"\n"]}]}]
+74:["$","p","p-28",{"children":["Next, ",["$","$L49","a-0",{"href":"/guide/02-what-a-container-is/","children":"build a container by hand"}],"."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+7e:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"1. One machine's life · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L7e","6",{}]]
+3a:null

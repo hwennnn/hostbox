@@ -1,0 +1,108 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+25:"ViewportBoundary"
+26:I[97367,["$4","$5","$6","$7","$8"],"$25"]
+27:"MetadataBoundary"
+28:I[97367,["$4","$5","$6","$7","$8"],"$27"]
+29:"$Sreact.suspense"
+2a:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:Td49,# Measure something
+
+This page is each benchmark and load test: the question it answers, the command, and where its results live. The rules for honest numbers are in [performance](/hostbox/spec/performance/#keeping-it-honest).
+
+| Question | Command | Results |
+|---|---|---|
+| How long is a create, a start, an exec? | `hostbox bench create-exec`, `start-exec`, `exec` | [Performance runs](/hostbox/perf/) |
+| How long is a resume? | `sudo -E uv run hostbox bench resume`, on Firecracker | [Performance runs](/hostbox/perf/) |
+| How fast is raw Docker, or hostbox with no engine? | `hostbox bench raw`, `hostbox bench fake` | [Performance runs](/hostbox/perf/) |
+| Did my change make it slower? | `scripts/bench-compare.sh main fake` | Printed |
+| What limits it? | `scripts/bench-limiter.sh create-exec`, `make bench-ceilings` | Printed |
+| How slow is the CLI itself? | `uv run python scripts/cli-start.py [--cold] [TREE ...]` | Printed. Two checkouts compare |
+| Does it hold under load? | `make load-spike`, `load-churn`, `load-queue`, `load-kill-api`, `load-lose-instances` | [Service levels](/hostbox/slo/) |
+| How long from a bare host to an agent's first task? | `uv run python scripts/first-task.py TARGET TARBALL` | [First task](/hostbox/perf/first-task/) |
+| What does a desktop cost? | `sudo /opt/hostbox/VERSION/bin/python scripts/desktop-cost.py OUT CASE` | [Desktop cost](/hostbox/perf/desktop-cost/) |
+| How long until a new screen draws? | `sudo /opt/hostbox/VERSION/bin/python docs/perf/first-frame/first_frame.py RUNS` | [First frame](/hostbox/perf/first-frame/) |
+| What do hostbox's write limits cost a neighbour? | `scripts/dirty-cost.sh up`, then `round`, `report`, `down` | [The dirty limits](/hostbox/spec/hosts/#the-dirty-limits) |
+| How many microVMs can this host boot? | `sudo .venv/bin/python scripts/microvm-boots.py kvm LOG` | [A Mac as a host](/hostbox/spec/hosts/#a-mac-as-a-host) |
+
+## `hostbox bench`
+
+With `--runtime fake` or `--runtime docker` it starts a `hostboxd` of its own. Without, it drives the one at `HOSTBOX_URL` with `HOSTBOX_TOKEN`. `--out FILE` adds each run to a file.
+
+On Firecracker, run it as root with `HOSTBOX_DATA_DIR` set too, so it can split each sample into the runtime's steps:
+
+```sh
+sudo -E uv run hostbox bench create-exec --out docs/perf/HOST/create-exec.jsonl
+```
+
+`HOSTBOX_HUGE_PAGE_RECLAIM=0` in `hostboxd`'s environment turns off the memory it asks the kernel to free before a boot, which is how to measure what that buys.
+
+## Load tests
+
+Each writes one run to `out/load/`, prints a verdict per target, and exits 1 on a fail. `ARGS="minutes=5"` changes a setting, and `HOSTBOX_LOAD_RUNTIME` picks the runtime. `kill-api` and `lose-instances` kill a `hostboxd` of their own, so they refuse `HOSTBOX_URL`.
+
+To keep a run, move it to `docs/slo/runs/` in a pull request, and run `make slo` to rewrite the tables in [service levels](/hostbox/slo/).
+
+## Scripts that touch the host
+
+`scripts/dirty-cost.sh` starts Postgres in a container it labels, and changes four `vm.dirty_*` values, which it puts back on every exit. `round MACHINE` runs while that hostbox machine writes. `DIR` names its folder. `scripts/desktop-cost.py` makes a desktop machine and deletes it whatever fails, unless `--keep`. `--help` lists its cases.
+
+Next: read [how the numbers are chosen](/hostbox/spec/ops/#how-the-numbers-are-chosen) before you commit one.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/how-to/measure/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#hostbox-bench","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"<code>hostbox bench</code>"}}]},{"url":"#load-tests","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Load tests"}}]},{"url":"#scripts-that-touch-the-host","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Scripts that touch the host"}}]}],"children":[["$","$L19",null,{"children":"Measure something"}],["$","$L1a",null,{"className":"mb-0","children":"Run benchmarks and load tests"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/how-to/measure.md","text":"$1c"}],false]}],"$L1d",false,"$L1e",false,"$L1f"]}]],["$L20","$L21","$L22"],"$L23"]}],"p":"$@24","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"how-to/measure","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L26",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L28",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$29",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Measure something · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2a","6",{}]]}]}],null]}],null]}],"p":"$@2b","v":null,"s":"$d"}},"u":"$@2c","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+3c:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1d:["$","$L2d",null,{"url":"/how-to/measure/","title":"Measure something"}]
+1e:["$","$L2e",null,{"children":["\n",["$","p","p-0",{"children":["This page is each benchmark and load test: the question it answers, the command, and where its results live. The rules for honest numbers are in ",["$","$L2f","a-0",{"href":"/spec/performance/#keeping-it-honest","children":"performance"}],"."]}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"Command"}],["$","th","th-2",{"children":"Results"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"How long is a create, a start, an exec?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox bench create-exec"}],", ",["$","code","code-1",{"children":"start-exec"}],", ",["$","code","code-2",{"children":"exec"}]]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/","children":"Performance runs"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"How long is a resume?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo -E uv run hostbox bench resume"}],", on Firecracker"]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/","children":"Performance runs"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"How fast is raw Docker, or hostbox with no engine?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox bench raw"}],", ",["$","code","code-1",{"children":"hostbox bench fake"}]]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/","children":"Performance runs"}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Did my change make it slower?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"scripts/bench-compare.sh main fake"}]}],["$","td","td-2",{"children":"Printed"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"What limits it?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"scripts/bench-limiter.sh create-exec"}],", ",["$","code","code-1",{"children":"make bench-ceilings"}]]}],["$","td","td-2",{"children":"Printed"}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":"How slow is the CLI itself?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"uv run python scripts/cli-start.py [--cold] [TREE ...]"}]}],["$","td","td-2",{"children":"Printed. Two checkouts compare"}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":"Does it hold under load?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"make load-spike"}],", ",["$","code","code-1",{"children":"load-churn"}],", ",["$","code","code-2",{"children":"load-queue"}],", ",["$","code","code-3",{"children":"load-kill-api"}],", ",["$","code","code-4",{"children":"load-lose-instances"}]]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/slo/","children":"Service levels"}]}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":"How long from a bare host to an agent's first task?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"uv run python scripts/first-task.py TARGET TARBALL"}]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/first-task/","children":"First task"}]}]]}],["$","tr","tr-8",{"children":[["$","td","td-0",{"children":"What does a desktop cost?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo /opt/hostbox/VERSION/bin/python scripts/desktop-cost.py OUT CASE"}]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/desktop-cost/","children":"Desktop cost"}]}]]}],["$","tr","tr-9",{"children":[["$","td","td-0",{"children":"How long until a new screen draws?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo /opt/hostbox/VERSION/bin/python docs/perf/first-frame/first_frame.py RUNS"}]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/perf/first-frame/","children":"First frame"}]}]]}],["$","tr","tr-10",{"children":[["$","td","td-0",{"children":"What do hostbox's write limits cost a neighbour?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"scripts/dirty-cost.sh up"}],", then ",["$","code","code-1",{"children":"round"}],", ",["$","code","code-2",{"children":"report"}],", ",["$","code","code-3",{"children":"down"}]]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/spec/hosts/#the-dirty-limits","children":"The dirty limits"}]}]]}],"$L30"]}]]}]}],"\n","$L31","\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b"]}]
+1f:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+20:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+21:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+22:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+23:["$","$L3c",null,{"children":["$","$29",null,{"name":"Next.MetadataOutlet","children":"$@3d"}]}]
+2c:true
+3e:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+3f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+d:300
+30:["$","tr","tr-11",{"children":[["$","td","td-0",{"children":"How many microVMs can this host boot?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"sudo .venv/bin/python scripts/microvm-boots.py kvm LOG"}]}],["$","td","td-2",{"children":["$","$L2f","a-0",{"href":"/spec/hosts/#a-mac-as-a-host","children":"A Mac as a host"}]}]]}]
+31:["$","$L3e","h2-0",{"id":"hostbox-bench","children":["$","code","code-0",{"children":"hostbox bench"}],"as":"h2"}]
+32:["$","p","p-1",{"children":["With ",["$","code","code-0",{"children":"--runtime fake"}]," or ",["$","code","code-1",{"children":"--runtime docker"}]," it starts a ",["$","code","code-2",{"children":"hostboxd"}]," of its own. Without, it drives the one at ",["$","code","code-3",{"children":"HOSTBOX_URL"}]," with ",["$","code","code-4",{"children":"HOSTBOX_TOKEN"}],". ",["$","code","code-5",{"children":"--out FILE"}]," adds each run to a file."]}]
+33:["$","p","p-2",{"children":["On Firecracker, run it as root with ",["$","code","code-0",{"children":"HOSTBOX_DATA_DIR"}]," set too, so it can split each sample into the runtime's steps:"]}]
+34:[["$","$L3f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">sudo</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> -E</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> uv</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> run</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> bench</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> create-exec</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --out</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> docs/perf/HOST/create-exec.jsonl</span></span>"}}]}]]
+35:["$","p","p-3",{"children":[["$","code","code-0",{"children":"HOSTBOX_HUGE_PAGE_RECLAIM=0"}]," in ",["$","code","code-1",{"children":"hostboxd"}],"'s environment turns off the memory it asks the kernel to free before a boot, which is how to measure what that buys."]}]
+36:["$","$L3e","h2-1",{"id":"load-tests","children":"Load tests","as":"h2"}]
+37:["$","p","p-4",{"children":["Each writes one run to ",["$","code","code-0",{"children":"out/load/"}],", prints a verdict per target, and exits 1 on a fail. ",["$","code","code-1",{"children":"ARGS=\"minutes=5\""}]," changes a setting, and ",["$","code","code-2",{"children":"HOSTBOX_LOAD_RUNTIME"}]," picks the runtime. ",["$","code","code-3",{"children":"kill-api"}]," and ",["$","code","code-4",{"children":"lose-instances"}]," kill a ",["$","code","code-5",{"children":"hostboxd"}]," of their own, so they refuse ",["$","code","code-6",{"children":"HOSTBOX_URL"}],"."]}]
+38:["$","p","p-5",{"children":["To keep a run, move it to ",["$","code","code-0",{"children":"docs/slo/runs/"}]," in a pull request, and run ",["$","code","code-1",{"children":"make slo"}]," to rewrite the tables in ",["$","$L2f","a-0",{"href":"/slo/","children":"service levels"}],"."]}]
+39:["$","$L3e","h2-2",{"id":"scripts-that-touch-the-host","children":"Scripts that touch the host","as":"h2"}]
+3a:["$","p","p-6",{"children":[["$","code","code-0",{"children":"scripts/dirty-cost.sh"}]," starts Postgres in a container it labels, and changes four ",["$","code","code-1",{"children":"vm.dirty_*"}]," values, which it puts back on every exit. ",["$","code","code-2",{"children":"round MACHINE"}]," runs while that hostbox machine writes. ",["$","code","code-3",{"children":"DIR"}]," names its folder. ",["$","code","code-4",{"children":"scripts/desktop-cost.py"}]," makes a desktop machine and deletes it whatever fails, unless ",["$","code","code-5",{"children":"--keep"}],". ",["$","code","code-6",{"children":"--help"}]," lists its cases."]}]
+3b:["$","p","p-7",{"children":["Next: read ",["$","$L2f","a-0",{"href":"/spec/ops/#how-the-numbers-are-chosen","children":"how the numbers are chosen"}]," before you commit one."]}]
+3d:null
+d:C
+b:"$undefined"
+2b:"$undefined"
+24:"$undefined"

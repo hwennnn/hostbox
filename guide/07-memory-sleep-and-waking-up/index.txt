@@ -1,0 +1,350 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"guide/07-memory-sleep-and-waking-up","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","guide","07-memory-sleep-and-waking-up",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+41:T30b4,# 7. Memory, sleep, and waking up
+
+A program inside a microVM frees 500 MB. The guest reports more free memory, but the host sees no change. Which number matters if you want to start another machine?
+
+You'll compare the two kernels' memory counters as a program allocates and releases pages. Then you'll suspend a running machine and check what happens to its clock and processes when it resumes.
+
+**Allow about 12 minutes.** You'll need [chapter 4](/hostbox/guide/04-what-a-microvm-is/), [chapter 6](/hostbox/guide/06-disks-that-share/), and the same Firecracker lab. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## Why the guest and host report different memory use
+
+Memory is what limits how many machines fit on a host. When a container's process gives memory back, it goes to the host's kernel, because there is only one. In a microVM there are two, and they don't talk:
+
+| | The guest's kernel | The host's kernel |
+|---|---|---|
+| A guest program frees 500 MB | Marks the pages free | Sees nothing. They were written once, so they stay |
+| A guest program wants 500 MB | Hands out free pages | Sees page faults, one by one |
+
+## Page faults, huge pages and memory balloons
+
+**A page fault.** Memory you ask for isn't there yet. The kernel only notes that you may have it. The first touch of each page stops the program. The kernel finds a free page, clears it, puts it in the table, and lets the program go on. That stop is a [page fault](https://docs.kernel.org/admin-guide/mm/concepts.html).
+
+A guest can do this twice: once in its own table, and once in the second one from chapter 4. The second one is an exit.
+
+**Huge pages: fewer, bigger faults.** A page is 4 KiB. For 1 GiB that is 262,144 faults. The CPU can also map [2 MiB in one step](https://docs.kernel.org/admin-guide/mm/transhuge.html): 512 faults for the same memory, and a shorter walk through the tables. The host needs 2 MiB free **in one piece** for each.
+
+**A balloon: a guest that says what it doesn't need.** A [balloon](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/ballooning.md) is a driver inside the guest that talks to the host about memory. hostbox uses its gentle half, **free page reporting**: the guest keeps telling the host which pages it is not using, and the host takes those back. The next touch is a normal fault again.
+
+These three are all you need for the first exercise. Sleep comes after it.
+
+## Try it: watch memory go and come back
+
+In the lab, as root, with `demo` running, run `work=$(mktemp -d) && cd "$work"` and stop on failure. Save both files there, away from the installed data. This script asks both kernels the same question. Save it as `mem.sh`:
+
+```sh
+g=/sys/fs/cgroup$(cut -d: -f3 /proc/$(pgrep -nx firecracker)/cgroup)
+echo "$1: the host holds $(($(cat $g/memory.current) / 1048576)) MiB," \
+  "the guest uses $(hostbox-lab exec demo -- 'awk "/MemTotal/ {t=\$2} /MemAvailable/ {print int((t-\$2)/1024)}" /proc/meminfo') MiB"
+```
+
+And this as `eat.py`. It takes 300 MiB, touches every page of it, holds it for 5 seconds, and ends:
+
+```python
+import time
+block = bytearray(300 << 20)
+block[::4096] = bytes(len(block[::4096]))
+time.sleep(5)
+```
+
+```console
+# hostbox-lab push demo eat.py
+# bash mem.sh "idle"
+idle: the host holds 55 MiB, the guest uses 18 MiB
+# hostbox-lab jobs start demo -- 'python3 eat.py'; sleep 3; bash mem.sh "holding 300 MiB"
+job_80677b769c12 running
+holding 300 MiB: the host holds 365 MiB, the guest uses 322 MiB
+# sleep 3; bash mem.sh "just freed"
+just freed: the host holds 365 MiB, the guest uses 20 MiB
+# sleep 10; bash mem.sh "10 s later"
+10 s later: the host holds 69 MiB, the guest uses 20 MiB
+```
+
+Read the four lines slowly:
+
+1. This is a 512 MiB machine, and the host holds 55. Nobody pays for memory that was never touched.
+2. The guest touched 300, and the host supplied it.
+3. The program ended. **The guest is back at 20, and the host still holds 365.** That is the gap from the table above.
+4. A few seconds later, the guest had told the host which pages were free.
+
+Are they on huge pages? Nearly all:
+
+```console
+# grep -E "Rss|AnonHuge" /proc/$(pgrep -nx firecracker)/smaps_rollup
+Rss:               70020 kB
+AnonHugePages:     67584 kB
+```
+
+## Try it: put a machine to sleep
+
+Start `demo` fresh (`hostbox-lab stop demo; hostbox-lab start demo`). Then start something that counts, one a second, and note three things: the count, how long the guest thinks it has been up, and the time.
+
+```console
+# hostbox-lab jobs start demo -- 'i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done'
+# look() { hostbox-lab exec demo -- 'cat /tmp/count; cut -d" " -f1 /proc/uptime; date +%T'; }
+# look
+6
+5.81
+08:28:02
+# time hostbox-lab suspend demo
+demo suspended
+real	0m2.243s
+# pgrep -xc firecracker
+0
+# ls -lsh /var/lib/hostbox/installs/*/images/*
+ 43M -rw------- 1 root root 512M Dec 23 16:28 mem
+4.0K -rw------- 1 root root  136 Dec 23 16:28 meta
+4.0K -rw------- 1 root root   32 Dec 23 16:28 run
+8.0K -rw------- 1 root root 6.6K Dec 23 16:28 state
+```
+
+There is no process any more. (Suspending took ten times as long as waking will: everything had to be written, checked for zeros, and flushed to disk.) The machine is a folder. `mem` is its RAM: 512 MiB long, and 43 on disk, because the untouched and freed parts are **holes**, chapter 6's trick again. `state` is the CPU's registers and the devices, in under 7 KB.
+
+Wait 20 seconds and wake it:
+
+```console
+# time hostbox-lab resume demo; look
+demo running
+real	0m0.196s
+6
+6.01
+08:28:24
+```
+
+(The guest's clock is in UTC, and `ls` shows the lab's own time, 8 hours ahead.) The clock on the wall moved 22 seconds. The guest lived for 0.2 of them. The program is at 6 and carries on, and never knew. (hostbox sets the guest's clock after a resume. The uptime is left as it was.)
+
+## How Firecracker suspends and resumes a guest
+
+**A suspend** ([`suspend_instance`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py)) flushes the disk, pauses the CPUs, has Firecracker write both files, turns zeros into holes, and only then ends the process. The slot is free for somebody else.
+
+**A resume** is the clever one. The simple way is to let the kernel read `mem` back page by page, as the guest touches it. That gives small pages and a slow machine, as the next section shows. So hostbox fills the memory itself, in big pieces: Firecracker loads with its memory empty, hostbox pours the file in, and only then does the guest run. It uses [`userfaultfd`](https://docs.kernel.org/admin-guide/mm/userfaultfd.html), which lets a program answer another program's page faults:
+
+```mermaid
+sequenceDiagram
+    participant H as hostboxd
+    participant F as a new Firecracker
+    participant K as the host's kernel
+
+    H->>F: load this state. For memory, ask me
+    F->>K: (touches a few pages while loading)
+    K->>H: somebody touched this empty page
+    H->>K: here it is, from the file
+    H->>K: freeze Firecracker, fill in all the rest on huge pages, thaw
+    H->>F: run
+```
+
+Three details show what waking somebody up really involves:
+
+| Detail | Why |
+|---|---|
+| The network cable is unplugged until the memory is in place | A packet that arrives early would be written to memory, and then overwritten by the image |
+| Fresh random bytes go into the guest's kernel | Its random numbers came from a file. Nobody should be able to replay them |
+| The image is deleted just before the guest runs | One sleeper, one waker. Two copies of a machine would both think they own its disk, its keys, and its identity |
+
+<details>
+<summary>More detail: how big pages stay available, and what happens on an older kernel</summary>
+
+- **Before a boot,** if the host has no free 2 MiB blocks, [`make_room`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/huge_pages.py) has the kernel drop some of its file cache. It does this at most twice for each boot, and within a budget, so that starting machines can't keep emptying the host's cache.
+- **While a guest runs,** it reports free memory in blocks of 2 MiB, so scattered free pages can't be reported. Process 1 tells the guest's kernel to keep tidying its free memory into whole blocks ([`compactFreely`](https://github.com/hwennnn/hostbox/blob/main/agent/main.go)). The balloon itself has a size of 0 and never inflates.
+- **A resume** needs `/dev/userfaultfd`, on Linux 6.1 or newer. Without it, hostbox maps the file and copies every page over itself. That works, and is slower.
+
+</details>
+
+## Slow builds and memory that stayed allocated
+
+**Small pages, twice.** A small Go build took 13 s in a container, and between 135 and 485 s in a microVM on the same host. The CPU was fine. The disk was fine. But a build touches a lot of new memory, and the first touch of each 4 KiB page cost 150 to 320 µs. This host is itself a virtual machine, so each fault went down two floors and back.
+
+Later the same thing came back in disguise. A resume took a third of a second, and then the first look at a web page took so long that hostbox gave up on it. The memory came from a file, in 4 KiB pages.
+
+**The desktop that would not let go.** A machine closed its browser and still held 698 MiB on the host, where a container held 1. Nobody had told the host that the pages were free.
+
+| | Before | Now |
+|---|---|---|
+| A cold Go build, nested | 135 to 485 s | 15.6 s |
+| First look at a page after a resume | 22 to 28 s, and then refused | 1.4 to 1.6 s |
+| Given back by a closed desktop, of about 1,600 MiB | Nothing | 864 to 956 MiB in about 10 s |
+
+(Where these come from: [the build and the resume](/hostbox/spec/performance/#guest-memory-on-a-nested-host), [the desktop](/hostbox/perf/desktop-cost/#memory-a-microvm-gives-back).) All of them are from nested labs. On a host with its own `/dev/kvm`, small pages are expected to cost far less, and nobody has measured it.
+
+## When to suspend, stop or keep a guest running
+
+**Why not reserve huge pages for guests?** Linux can set 2 MiB pages aside at boot, and it was as fast. But that memory is then gone for everything else, used or not. Asking for them each time costs nothing when nobody is there.
+
+**Why not inflate the balloon?** Somebody must then decide how much to take, from outside, without knowing what the guest is about to do. Take too much and the guest kills its own programs. Reporting has no such number.
+
+**Why not just leave idle machines running?** They keep their memory, and a microVM's kernel wakes up on a timer, so it is never quite idle. A sleeping desktop uses no memory and no CPU, only 764 to 773 MiB of disk. An idle one costs [about 0.8 s of CPU a minute on nested Firecracker, and 0.2 s on Docker](/hostbox/perf/desktop-cost/).
+
+**Then why not suspend them all, and never stop one?** A memory image fits only a Firecracker that reads its format, on the same kind of CPU. A disk can be booted by anything. So a stop is the safe rest: it loses every running program, and keeps the disk. A suspend keeps the programs, and is more fragile. The default is a stop.
+
+**Why no suspend on Docker?** The processes are in the host's kernel, with their open files and sockets spread through it. There is no single block of memory to save. Tools such as [CRIU](https://github.com/checkpoint-restore/criu) collect the pieces, and it is hard work with many exceptions. A microVM's whole world is one block and a few registers, so saving it is the easy part.
+
+## Check yourself
+
+1. A guest has 2048 MiB, used 1,500 for a minute, and now uses 100. What would the host hold if there were no balloon, and why can't it just take the pages back?
+2. Your suspended machine's `mem` file says 512M and takes 43M. Where are the other 469?
+3. A machine is suspended on Monday and resumed on Friday. Name two things inside it that would be wrong if nobody fixed them.
+
+<details>
+<summary>Answers</summary>
+
+1. About 1,500. To the host, those pages hold data. Only the guest's kernel knows that the data is garbage.
+2. Nowhere. They were zero or free, so they became holes in the file.
+3. Its clock, and its random numbers. A third is the network: every connection it had open is long dead, and its programs find that out for themselves.
+
+</details>
+
+**Next:** [8. One way out](/hostbox/guide/08-one-way-out/): how a machine reaches the internet, and how it doesn't.
+38:[["$","$L3b","/guide/07-memory-sleep-and-waking-up/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#why-the-guest-and-host-report-different-memory-use","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why the guest and host report different memory use"}}]},{"url":"#page-faults-huge-pages-and-memory-balloons","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Page faults, huge pages and memory balloons"}}]},{"url":"#try-it-watch-memory-go-and-come-back","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: watch memory go and come back"}}]},{"url":"#try-it-put-a-machine-to-sleep","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: put a machine to sleep"}}]},{"url":"#how-firecracker-suspends-and-resumes-a-guest","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How Firecracker suspends and resumes a guest"}}]},{"url":"#slow-builds-and-memory-that-stayed-allocated","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Slow builds and memory that stayed allocated"}}]},{"url":"#when-to-suspend-stop-or-keep-a-guest-running","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When to suspend, stop or keep a guest running"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L3f",null,{"children":"7. Memory, sleep, and waking up"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L40",null,{"href":"/hostbox/md/guide/07-memory-sleep-and-waking-up.md","text":"$41"}],"$L42"]}],"$L43",false,"$L44","$L45","$L46"]}]]
+47:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+48:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+49:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+4a:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+74:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadToggle"]
+42:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 7 of 20 · about 12 minutes"}]
+43:["$","$L47",null,{"url":"/guide/07-memory-sleep-and-waking-up/","title":"7. Memory, sleep, and waking up"}]
+44:["$","$L48",null,{"children":["\n",["$","p","p-0",{"children":"A program inside a microVM frees 500 MB. The guest reports more free memory, but the host sees no change. Which number matters if you want to start another machine?"}],"\n",["$","p","p-1",{"children":"You'll compare the two kernels' memory counters as a program allocates and releases pages. Then you'll suspend a running machine and check what happens to its clock and processes when it resumes."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 12 minutes."}]," You'll need ",["$","$L49","a-0",{"href":"/guide/04-what-a-microvm-is/","children":"chapter 4"}],", ",["$","$L49","a-1",{"href":"/guide/06-disks-that-share/","children":"chapter 6"}],", and the same Firecracker lab. Use ",["$","$L49","a-2",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L49","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L4a","h2-0",{"id":"why-the-guest-and-host-report-different-memory-use","children":"Why the guest and host report different memory use","as":"h2"}],"\n",["$","p","p-3",{"children":"Memory is what limits how many machines fit on a host. When a container's process gives memory back, it goes to the host's kernel, because there is only one. In a microVM there are two, and they don't talk:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"The guest's kernel"}],["$","th","th-2",{"children":"The host's kernel"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"A guest program frees 500 MB"}],["$","td","td-1",{"children":"Marks the pages free"}],["$","td","td-2",{"children":"Sees nothing. They were written once, so they stay"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"A guest program wants 500 MB"}],["$","td","td-1",{"children":"Hands out free pages"}],["$","td","td-2",{"children":"Sees page faults, one by one"}]]}]]}]]}]}],"\n",["$","$L4a","h2-1",{"id":"page-faults-huge-pages-and-memory-balloons","children":"Page faults, huge pages and memory balloons","as":"h2"}],"\n",["$","p","p-4",{"children":[["$","strong","strong-0",{"children":"A page fault."}]," Memory you ask for isn't there yet. The kernel only notes that you may have it. The first touch of each page stops the program. The kernel finds a free page, clears it, puts it in the table, and lets the program go on. That stop is a ",["$","$L49","a-0",{"href":"https://docs.kernel.org/admin-guide/mm/concepts.html","rel":"noreferrer","children":"page fault"}],"."]}],"\n",["$","p","p-5",{"children":"A guest can do this twice: once in its own table, and once in the second one from chapter 4. The second one is an exit."}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Huge pages: fewer, bigger faults."}]," A page is 4 KiB. For 1 GiB that is 262,144 faults. The CPU can also map ",["$","$L49","a-0",{"href":"https://docs.kernel.org/admin-guide/mm/transhuge.html","rel":"noreferrer","children":"2 MiB in one step"}],": 512 faults for the same memory, and a shorter walk through the tables. The host needs 2 MiB free ",["$","strong","strong-1",{"children":"in one piece"}]," for each."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"A balloon: a guest that says what it doesn't need."}]," A ",["$","$L49","a-0",{"href":"https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/ballooning.md","rel":"noreferrer","children":"balloon"}]," is a driver inside the guest that talks to the host about memory. hostbox uses its gentle half, ",["$","strong","strong-1",{"children":"free page reporting"}],": the guest keeps telling the host which pages it is not using, and the host takes those back. The next touch is a normal fault again."]}],"\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71","\n","$L72","\n","$L73"]}]
+45:["$","$L74",null,{"url":"/guide/07-memory-sleep-and-waking-up/","title":"7. Memory, sleep, and waking up"}]
+46:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+75:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+79:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ConsoleBlock"]
+7c:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+7d:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordions"]
+7e:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordion"]
+4b:["$","p","p-8",{"children":"These three are all you need for the first exercise. Sleep comes after it."}]
+4c:["$","$L4a","h2-2",{"id":"try-it-watch-memory-go-and-come-back","children":"Try it: watch memory go and come back","as":"h2"}]
+4d:["$","p","p-9",{"children":["In the lab, as root, with ",["$","code","code-0",{"children":"demo"}]," running, run ",["$","code","code-1",{"children":"work=$(mktemp -d) && cd \"$work\""}]," and stop on failure. Save both files there, away from the installed data. This script asks both kernels the same question. Save it as ",["$","code","code-2",{"children":"mem.sh"}],":"]}]
+76:T888,<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">g</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/sys/fs/cgroup</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">cut</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -d:</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -f3</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /proc/</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">pgrep</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -nx</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> firecracker</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/cgroup</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$1</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">: the host holds $(($(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">cat</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> $g</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/memory.current) / 1048576)) MiB,&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> \</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  &quot;the guest uses $(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec demo </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">--</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;awk &quot;/MemTotal/ {t=\$2} /MemAvailable/ {print int((t-\$2)/1024)}&quot; /proc/meminfo&#x27;) MiB&quot;</span></span>4e:[["$","$L75","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$76"}}]}]]
+4f:["$","p","p-10",{"children":["And this as ",["$","code","code-0",{"children":"eat.py"}],". It takes 300 MiB, touches every page of it, holds it for 5 seconds, and ends:"]}]
+77:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>78:T68e,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> time</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">block </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> bytearray</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">300</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &lt;&lt;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 20</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">block[::</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">4096</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">] </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> bytes</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">len</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(block[::</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">4096</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">]))</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">time.sleep(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">5</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>50:[["$","$L75","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$4e:0:props:style","tabIndex":"0","icon":"$77","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$78"}}]}]]
+7a:T41e,<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab push demo eat.py</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">bash mem.sh &quot;idle&quot;</span></span>
+<span class="line">idle: the host holds 55 MiB, the guest uses 18 MiB</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab jobs start demo -- &#x27;python3 eat.py&#x27;; sleep 3; bash mem.sh &quot;holding 300 MiB&quot;</span></span>
+<span class="line">job_80677b769c12 running</span>
+<span class="line">holding 300 MiB: the host holds 365 MiB, the guest uses 322 MiB</span>
+<span class="line"><span class="prompt"># </span><span class="typed">sleep 3; bash mem.sh &quot;just freed&quot;</span></span>
+<span class="line">just freed: the host holds 365 MiB, the guest uses 20 MiB</span>
+<span class="line"><span class="prompt"># </span><span class="typed">sleep 10; bash mem.sh &quot;10 s later&quot;</span></span>
+<span class="line">10 s later: the host holds 69 MiB, the guest uses 20 MiB</span>51:["$","$L79","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7a"}}]}]
+52:["$","p","p-11",{"children":"Read the four lines slowly:"}]
+53:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"This is a 512 MiB machine, and the host holds 55. Nobody pays for memory that was never touched."}],"\n",["$","li","li-1",{"children":"The guest touched 300, and the host supplied it."}],"\n",["$","li","li-2",{"children":["The program ended. ",["$","strong","strong-0",{"children":"The guest is back at 20, and the host still holds 365."}]," That is the gap from the table above."]}],"\n",["$","li","li-3",{"children":"A few seconds later, the guest had told the host which pages were free."}],"\n"]}]
+54:["$","p","p-12",{"children":"Are they on huge pages? Nearly all:"}]
+55:["$","$L79","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">grep -E &quot;Rss|AnonHuge&quot; /proc/$(pgrep -nx firecracker)/smaps_rollup</span></span>\n<span class=\"line\">Rss:               70020 kB</span>\n<span class=\"line\">AnonHugePages:     67584 kB</span>"}}]}]
+56:["$","$L4a","h2-3",{"id":"try-it-put-a-machine-to-sleep","children":"Try it: put a machine to sleep","as":"h2"}]
+57:["$","p","p-13",{"children":["Start ",["$","code","code-0",{"children":"demo"}]," fresh (",["$","code","code-1",{"children":"hostbox-lab stop demo; hostbox-lab start demo"}],"). Then start something that counts, one a second, and note three things: the count, how long the guest thinks it has been up, and the time."]}]
+7b:T534,<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab jobs start demo -- &#x27;i=0; while :; do i=$((i+1)); echo $i &gt; /tmp/count; sleep 1; done&#x27;</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">look() { hostbox-lab exec demo -- &#x27;cat /tmp/count; cut -d&quot; &quot; -f1 /proc/uptime; date +%T&#x27;; }</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">look</span></span>
+<span class="line">6</span>
+<span class="line">5.81</span>
+<span class="line">08:28:02</span>
+<span class="line"><span class="prompt"># </span><span class="typed">time hostbox-lab suspend demo</span></span>
+<span class="line">demo suspended</span>
+<span class="line">real	0m2.243s</span>
+<span class="line"><span class="prompt"># </span><span class="typed">pgrep -xc firecracker</span></span>
+<span class="line">0</span>
+<span class="line"><span class="prompt"># </span><span class="typed">ls -lsh /var/lib/hostbox/installs/*/images/*</span></span>
+<span class="line"> 43M -rw------- 1 root root 512M Dec 23 16:28 mem</span>
+<span class="line">4.0K -rw------- 1 root root  136 Dec 23 16:28 meta</span>
+<span class="line">4.0K -rw------- 1 root root   32 Dec 23 16:28 run</span>
+<span class="line">8.0K -rw------- 1 root root 6.6K Dec 23 16:28 state</span>58:["$","$L79","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7b"}}]}]
+59:["$","p","p-14",{"children":["There is no process any more. (Suspending took ten times as long as waking will: everything had to be written, checked for zeros, and flushed to disk.) The machine is a folder. ",["$","code","code-0",{"children":"mem"}]," is its RAM: 512 MiB long, and 43 on disk, because the untouched and freed parts are ",["$","strong","strong-0",{"children":"holes"}],", chapter 6's trick again. ",["$","code","code-1",{"children":"state"}]," is the CPU's registers and the devices, in under 7 KB."]}]
+5a:["$","p","p-15",{"children":"Wait 20 seconds and wake it:"}]
+5b:["$","$L79","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">time hostbox-lab resume demo; look</span></span>\n<span class=\"line\">demo running</span>\n<span class=\"line\">real\t0m0.196s</span>\n<span class=\"line\">6</span>\n<span class=\"line\">6.01</span>\n<span class=\"line\">08:28:24</span>"}}]}]
+5c:["$","p","p-16",{"children":["(The guest's clock is in UTC, and ",["$","code","code-0",{"children":"ls"}]," shows the lab's own time, 8 hours ahead.) The clock on the wall moved 22 seconds. The guest lived for 0.2 of them. The program is at 6 and carries on, and never knew. (hostbox sets the guest's clock after a resume. The uptime is left as it was.)"]}]
+5d:["$","$L4a","h2-4",{"id":"how-firecracker-suspends-and-resumes-a-guest","children":"How Firecracker suspends and resumes a guest","as":"h2"}]
+5e:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"A suspend"}]," (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"suspend_instance"}]}],") flushes the disk, pauses the CPUs, has Firecracker write both files, turns zeros into holes, and only then ends the process. The slot is free for somebody else."]}]
+5f:["$","p","p-18",{"children":[["$","strong","strong-0",{"children":"A resume"}]," is the clever one. The simple way is to let the kernel read ",["$","code","code-0",{"children":"mem"}]," back page by page, as the guest touches it. That gives small pages and a slow machine, as the next section shows. So hostbox fills the memory itself, in big pieces: Firecracker loads with its memory empty, hostbox pours the file in, and only then does the guest run. It uses ",["$","$L49","a-0",{"href":"https://docs.kernel.org/admin-guide/mm/userfaultfd.html","rel":"noreferrer","children":["$","code","code-0",{"children":"userfaultfd"}]}],", which lets a program answer another program's page faults:"]}]
+60:["$","$L7c","diagram-0",{"chart":"sequenceDiagram\n    participant H as hostboxd\n    participant F as a new Firecracker\n    participant K as the host's kernel\n\n    H->>F: load this state. For memory, ask me\n    F->>K: (touches a few pages while loading)\n    K->>H: somebody touched this empty page\n    H->>K: here it is, from the file\n    H->>K: freeze Firecracker, fill in all the rest on huge pages, thaw\n    H->>F: run"}]
+61:["$","p","p-19",{"children":"Three details show what waking somebody up really involves:"}]
+62:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Detail"}],["$","th","th-1",{"children":"Why"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The network cable is unplugged until the memory is in place"}],["$","td","td-1",{"children":"A packet that arrives early would be written to memory, and then overwritten by the image"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Fresh random bytes go into the guest's kernel"}],["$","td","td-1",{"children":"Its random numbers came from a file. Nobody should be able to replay them"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The image is deleted just before the guest runs"}],["$","td","td-1",{"children":"One sleeper, one waker. Two copies of a machine would both think they own its disk, its keys, and its identity"}]]}]]}]]}]}]
+63:["$","$L7d","fold-0",{"children":["$","$L7e",null,{"title":"More detail: how big pages stay available, and what happens on an older kernel","children":["\n","\n",["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Before a boot,"}]," if the host has no free 2 MiB blocks, ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/huge_pages.py","rel":"noreferrer","children":["$","code","code-0",{"children":"make_room"}]}]," has the kernel drop some of its file cache. It does this at most twice for each boot, and within a budget, so that starting machines can't keep emptying the host's cache."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"While a guest runs,"}]," it reports free memory in blocks of 2 MiB, so scattered free pages can't be reported. Process 1 tells the guest's kernel to keep tidying its free memory into whole blocks (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/agent/main.go","rel":"noreferrer","children":["$","code","code-0",{"children":"compactFreely"}]}],"). The balloon itself has a size of 0 and never inflates."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"A resume"}]," needs ",["$","code","code-0",{"children":"/dev/userfaultfd"}],", on Linux 6.1 or newer. Without it, hostbox maps the file and copies every page over itself. That works, and is slower."]}],"\n"]}],"\n"]}]}]
+64:["$","$L4a","h2-5",{"id":"slow-builds-and-memory-that-stayed-allocated","children":"Slow builds and memory that stayed allocated","as":"h2"}]
+65:["$","p","p-20",{"children":[["$","strong","strong-0",{"children":"Small pages, twice."}]," A small Go build took 13 s in a container, and between 135 and 485 s in a microVM on the same host. The CPU was fine. The disk was fine. But a build touches a lot of new memory, and the first touch of each 4 KiB page cost 150 to 320 µs. This host is itself a virtual machine, so each fault went down two floors and back."]}]
+66:["$","p","p-21",{"children":"Later the same thing came back in disguise. A resume took a third of a second, and then the first look at a web page took so long that hostbox gave up on it. The memory came from a file, in 4 KiB pages."}]
+67:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"The desktop that would not let go."}]," A machine closed its browser and still held 698 MiB on the host, where a container held 1. Nobody had told the host that the pages were free."]}]
+68:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"Before"}],["$","th","th-2",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"A cold Go build, nested"}],["$","td","td-1",{"children":"135 to 485 s"}],["$","td","td-2",{"children":"15.6 s"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"First look at a page after a resume"}],["$","td","td-1",{"children":"22 to 28 s, and then refused"}],["$","td","td-2",{"children":"1.4 to 1.6 s"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Given back by a closed desktop, of about 1,600 MiB"}],["$","td","td-1",{"children":"Nothing"}],["$","td","td-2",{"children":"864 to 956 MiB in about 10 s"}]]}]]}]]}]}]
+69:["$","p","p-23",{"children":["(Where these come from: ",["$","$L49","a-0",{"href":"/spec/performance/#guest-memory-on-a-nested-host","children":"the build and the resume"}],", ",["$","$L49","a-1",{"href":"/perf/desktop-cost/#memory-a-microvm-gives-back","children":"the desktop"}],".) All of them are from nested labs. On a host with its own ",["$","code","code-0",{"children":"/dev/kvm"}],", small pages are expected to cost far less, and nobody has measured it."]}]
+6a:["$","$L4a","h2-6",{"id":"when-to-suspend-stop-or-keep-a-guest-running","children":"When to suspend, stop or keep a guest running","as":"h2"}]
+6b:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"Why not reserve huge pages for guests?"}]," Linux can set 2 MiB pages aside at boot, and it was as fast. But that memory is then gone for everything else, used or not. Asking for them each time costs nothing when nobody is there."]}]
+6c:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"Why not inflate the balloon?"}]," Somebody must then decide how much to take, from outside, without knowing what the guest is about to do. Take too much and the guest kills its own programs. Reporting has no such number."]}]
+6d:["$","p","p-26",{"children":[["$","strong","strong-0",{"children":"Why not just leave idle machines running?"}]," They keep their memory, and a microVM's kernel wakes up on a timer, so it is never quite idle. A sleeping desktop uses no memory and no CPU, only 764 to 773 MiB of disk. An idle one costs ",["$","$L49","a-0",{"href":"/perf/desktop-cost/","children":"about 0.8 s of CPU a minute on nested Firecracker, and 0.2 s on Docker"}],"."]}]
+6e:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"Then why not suspend them all, and never stop one?"}]," A memory image fits only a Firecracker that reads its format, on the same kind of CPU. A disk can be booted by anything. So a stop is the safe rest: it loses every running program, and keeps the disk. A suspend keeps the programs, and is more fragile. The default is a stop."]}]
+6f:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"Why no suspend on Docker?"}]," The processes are in the host's kernel, with their open files and sockets spread through it. There is no single block of memory to save. Tools such as ",["$","$L49","a-0",{"href":"https://github.com/checkpoint-restore/criu","rel":"noreferrer","children":"CRIU"}]," collect the pieces, and it is hard work with many exceptions. A microVM's whole world is one block and a few registers, so saving it is the easy part."]}]
+70:["$","$L4a","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+71:["$","ol","ol-1",{"children":["\n",["$","li","li-0",{"children":"A guest has 2048 MiB, used 1,500 for a minute, and now uses 100. What would the host hold if there were no balloon, and why can't it just take the pages back?"}],"\n",["$","li","li-1",{"children":["Your suspended machine's ",["$","code","code-0",{"children":"mem"}]," file says 512M and takes 43M. Where are the other 469?"]}],"\n",["$","li","li-2",{"children":"A machine is suspended on Monday and resumed on Friday. Name two things inside it that would be wrong if nobody fixed them."}],"\n"]}]
+72:["$","$L7d","fold-1",{"children":["$","$L7e",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"About 1,500. To the host, those pages hold data. Only the guest's kernel knows that the data is garbage."}],"\n",["$","li","li-1",{"children":"Nowhere. They were zero or free, so they became holes in the file."}],"\n",["$","li","li-2",{"children":"Its clock, and its random numbers. A third is the network: every connection it had open is long dead, and its programs find that out for themselves."}],"\n"]}],"\n"]}]}]
+73:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L49","a-0",{"href":"/guide/08-one-way-out/","children":"8. One way out"}],": how a machine reaches the internet, and how it doesn't."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+7f:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"7. Memory, sleep, and waking up · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L7f","6",{}]]
+3a:null

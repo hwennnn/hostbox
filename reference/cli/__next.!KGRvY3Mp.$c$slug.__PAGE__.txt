@@ -1,0 +1,162 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+25:"ViewportBoundary"
+26:I[97367,["$4","$5","$6","$7","$8"],"$25"]
+27:"MetadataBoundary"
+28:I[97367,["$4","$5","$6","$7","$8"],"$27"]
+29:"$Sreact.suspense"
+2a:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:Tff2,# CLI reference
+
+Use `hostbox --help` for the command list. Add `--help` at the level you need. For example, `hostbox jobs --help` lists job actions and `hostbox create --help` lists the settings for a new machine. All three work without a running host.
+
+## Choose a command
+
+Read each name below after `hostbox`. For a first session, follow [Setup](/hostbox/setup/). For commands that change an installed host, see [Run a host](/hostbox/how-to/run-a-host/).
+
+| Goal | Commands |
+|---|---|
+| Start or stop a development daemon | `up`, `down` (stops every machine first) |
+| Manage a Linux install or inspect the host | `host`, `doctor`, `status` |
+| Connect a client or open the dashboard | `connect`, `pair`, `hosts`, `open` |
+| Inspect usage or manage the queue | `pool`, `audit`, `admin` |
+| Prepare an image | `template` |
+| Run one command in a disposable machine | `run` |
+| Keep a machine for more work | `create`, `ls`, `get`, `set`, `exec`, `jobs` |
+| Keep the disk and end the processes | `stop`, then `start` |
+| Save memory and free a slot on Firecracker | `suspend`, then `resume` |
+| Copy a disk | `snapshot`, `fork` |
+| Inspect a machine | `metrics`, `logs`, `egress` |
+| Read or transfer files | `files`, `push`, `pull` |
+| Reach a service or screen | `port`, `desktop` |
+| Delete a machine and its disk permanently | `rm` |
+| Manage agent access and proxy credentials | `token`, `secrets` |
+| Serve tools over stdio | `mcp` |
+| Measure performance | `bench` |
+
+## Working with a machine
+
+Replace `NAME` with the [saved host name](/hostbox/machines/#choose-a-host) and `ID` with the machine ID from `hostbox ls --host NAME`. An exec can start a stopped machine. The examples below assume you have a running workspace.
+
+### Files
+
+To bring a result back to your computer, check the remote path first. Choose a new local filename so you don’t overwrite an earlier result.
+
+```sh
+hostbox files --host NAME ID /data/home
+```
+
+For example, after [saving a note](/hostbox/machines/#keep-a-workspace), copy it into the current directory.
+
+```sh
+hostbox pull --host NAME ID /data/home/note ./note.txt
+```
+
+To send a file in the other direction, put the local path first, as in `hostbox push --host NAME ID ./note.txt /data/home/copy.txt`.
+
+### Background jobs
+
+Use a job when you expect to close the terminal before a command finishes. To print the note from the previous example in a job, run the following command.
+
+```sh
+hostbox jobs start --host NAME ID -- cat /data/home/note
+```
+
+Use `hostbox jobs ls --host NAME ID` to find its ID. Replace `JOB` with that ID.
+
+```sh
+hostbox jobs wait --host NAME ID JOB
+hostbox jobs logs --host NAME ID JOB
+```
+
+The log should contain `saved`. Disconnecting the client leaves a job running, but the job alone won’t prevent idle shutdown. `jobs wait` and `jobs logs -f` keep the machine active while connected. For unattended work, `--idle none` disables the idle timeout. The maximum runtime still applies.
+
+Stopping the machine ends its processes. A job with no recorded exit status may then appear as `lost`. See [job states and storage](/hostbox/spec/api/#jobs).
+
+### Inspect a slow machine
+
+| Question | Command |
+|---|---|
+| Is the machine still starting? | `hostbox get --host NAME ID` |
+| How full is the pool, and how many requests are queued? | `hostbox pool --host NAME` |
+| Which operations ran recently? | `hostbox logs --host NAME ID` |
+| How much CPU and memory did it use? | `hostbox metrics --host NAME ID --since 1h` |
+| Which requests reached the outbound proxy? | `hostbox egress --host NAME ID` |
+
+For a specific process, use its job log. The machine log records operations.
+
+## Before scripting
+
+Check which [host and token](/hostbox/reference/configuration/#client) the command will use. Put the guest command after `--` so its flags reach the guest. For instance, `hostbox exec --help` shows where the machine name goes. Use `jobs` for work that must outlive the connection.
+
+The [CLI contract](/hostbox/spec/api/#cli) defines output, [exit codes](/hostbox/spec/api/#exit-codes) and which operations wait.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/reference/cli/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#choose-a-command","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Choose a command"}}]},{"url":"#working-with-a-machine","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Working with a machine"}}]},{"url":"#files","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Files"}}]},{"url":"#background-jobs","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Background jobs"}}]},{"url":"#inspect-a-slow-machine","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Inspect a slow machine"}}]},{"url":"#before-scripting","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Before scripting"}}]}],"children":[["$","$L19",null,{"children":"CLI reference"}],["$","$L1a",null,{"className":"mb-0","children":"Commands, file transfers, background jobs and diagnostics"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/reference/cli.md","text":"$1c"}],false]}],"$L1d",false,"$L1e",false,"$L1f"]}]],["$L20","$L21","$L22"],"$L23"]}],"p":"$@24","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"reference/cli","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L26",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L28",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$29",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"CLI reference · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2a","6",{}]]}]}],null]}],null]}],"p":"$@2b","v":null,"s":"$d"}},"u":"$@2c","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+49:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1d:["$","$L2d",null,{"url":"/reference/cli/","title":"CLI reference"}]
+1e:["$","$L2e",null,{"children":["\n",["$","p","p-0",{"children":["Use ",["$","code","code-0",{"children":"hostbox --help"}]," for the command list. Add ",["$","code","code-1",{"children":"--help"}]," at the level you need. For example, ",["$","code","code-2",{"children":"hostbox jobs --help"}]," lists job actions and ",["$","code","code-3",{"children":"hostbox create --help"}]," lists the settings for a new machine. All three work without a running host."]}],"\n",["$","$L2f","h2-0",{"id":"choose-a-command","children":"Choose a command","as":"h2"}],"\n",["$","p","p-1",{"children":["Read each name below after ",["$","code","code-0",{"children":"hostbox"}],". For a first session, follow ",["$","$L30","a-0",{"href":"/setup/","children":"Setup"}],". For commands that change an installed host, see ",["$","$L30","a-1",{"href":"/how-to/run-a-host/","children":"Run a host"}],"."]}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Goal"}],["$","th","th-1",{"children":"Commands"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Start or stop a development daemon"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"up"}],", ",["$","code","code-1",{"children":"down"}]," (stops every machine first)"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Manage a Linux install or inspect the host"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"host"}],", ",["$","code","code-1",{"children":"doctor"}],", ",["$","code","code-2",{"children":"status"}]]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Connect a client or open the dashboard"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"connect"}],", ",["$","code","code-1",{"children":"pair"}],", ",["$","code","code-2",{"children":"hosts"}],", ",["$","code","code-3",{"children":"open"}]]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Inspect usage or manage the queue"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"pool"}],", ",["$","code","code-1",{"children":"audit"}],", ",["$","code","code-2",{"children":"admin"}]]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Prepare an image"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"template"}]}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":"Run one command in a disposable machine"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"run"}]}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":"Keep a machine for more work"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"create"}],", ",["$","code","code-1",{"children":"ls"}],", ",["$","code","code-2",{"children":"get"}],", ",["$","code","code-3",{"children":"set"}],", ",["$","code","code-4",{"children":"exec"}],", ",["$","code","code-5",{"children":"jobs"}]]}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":"Keep the disk and end the processes"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"stop"}],", then ",["$","code","code-1",{"children":"start"}]]}]]}],["$","tr","tr-8",{"children":[["$","td","td-0",{"children":"Save memory and free a slot on Firecracker"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"suspend"}],", then ",["$","code","code-1",{"children":"resume"}]]}]]}],["$","tr","tr-9",{"children":[["$","td","td-0",{"children":"Copy a disk"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"snapshot"}],", ",["$","code","code-1",{"children":"fork"}]]}]]}],["$","tr","tr-10",{"children":[["$","td","td-0",{"children":"Inspect a machine"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"metrics"}],", ",["$","code","code-1",{"children":"logs"}],", ",["$","code","code-2",{"children":"egress"}]]}]]}],["$","tr","tr-11",{"children":[["$","td","td-0",{"children":"Read or transfer files"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"files"}],", ",["$","code","code-1",{"children":"push"}],", ",["$","code","code-2",{"children":"pull"}]]}]]}],["$","tr","tr-12",{"children":[["$","td","td-0",{"children":"Reach a service or screen"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"port"}],", ",["$","code","code-1",{"children":"desktop"}]]}]]}],["$","tr","tr-13",{"children":[["$","td","td-0",{"children":"Delete a machine and its disk permanently"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"rm"}]}]]}],["$","tr","tr-14",{"children":[["$","td","td-0",{"children":"Manage agent access and proxy credentials"}],"$L31"]}],"$L32","$L33"]}]]}]}],"\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48"]}]
+1f:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+20:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+21:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+22:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+23:["$","$L49",null,{"children":["$","$29",null,{"name":"Next.MetadataOutlet","children":"$@4a"}]}]
+2c:true
+4b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+d:300
+31:["$","td","td-1",{"children":[["$","code","code-0",{"children":"token"}],", ",["$","code","code-1",{"children":"secrets"}]]}]
+32:["$","tr","tr-15",{"children":[["$","td","td-0",{"children":"Serve tools over stdio"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"mcp"}]}]]}]
+33:["$","tr","tr-16",{"children":[["$","td","td-0",{"children":"Measure performance"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"bench"}]}]]}]
+34:["$","$L2f","h2-1",{"id":"working-with-a-machine","children":"Working with a machine","as":"h2"}]
+35:["$","p","p-2",{"children":["Replace ",["$","code","code-0",{"children":"NAME"}]," with the ",["$","$L30","a-0",{"href":"/machines/#choose-a-host","children":"saved host name"}]," and ",["$","code","code-1",{"children":"ID"}]," with the machine ID from ",["$","code","code-2",{"children":"hostbox ls --host NAME"}],". An exec can start a stopped machine. The examples below assume you have a running workspace."]}]
+36:["$","$L2f","h3-0",{"id":"files","children":"Files","as":"h3"}]
+37:["$","p","p-3",{"children":"To bring a result back to your computer, check the remote path first. Choose a new local filename so you don’t overwrite an earlier result."}]
+38:[["$","$L4b","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> files</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ID</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> /data/home</span></span>"}}]}]]
+39:["$","p","p-4",{"children":["For example, after ",["$","$L30","a-0",{"href":"/machines/#keep-a-workspace","children":"saving a note"}],", copy it into the current directory."]}]
+3a:[["$","$L4b","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$38:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> pull</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ID</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> /data/home/note</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ./note.txt</span></span>"}}]}]]
+3b:["$","p","p-5",{"children":["To send a file in the other direction, put the local path first, as in ",["$","code","code-0",{"children":"hostbox push --host NAME ID ./note.txt /data/home/copy.txt"}],"."]}]
+3c:["$","$L2f","h3-1",{"id":"background-jobs","children":"Background jobs","as":"h3"}]
+3d:["$","p","p-6",{"children":"Use a job when you expect to close the terminal before a command finishes. To print the note from the previous example in a job, run the following command."}]
+3e:[["$","$L4b","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$38:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> jobs</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> start</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ID</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> cat</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> /data/home/note</span></span>"}}]}]]
+3f:["$","p","p-7",{"children":["Use ",["$","code","code-0",{"children":"hostbox jobs ls --host NAME ID"}]," to find its ID. Replace ",["$","code","code-1",{"children":"JOB"}]," with that ID."]}]
+40:[["$","$L4b","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$38:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> jobs</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> wait</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ID</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> JOB</span></span>\n<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> jobs</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> logs</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --host</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> NAME</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> ID</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> JOB</span></span>"}}]}]]
+41:["$","p","p-8",{"children":["The log should contain ",["$","code","code-0",{"children":"saved"}],". Disconnecting the client leaves a job running, but the job alone won’t prevent idle shutdown. ",["$","code","code-1",{"children":"jobs wait"}]," and ",["$","code","code-2",{"children":"jobs logs -f"}]," keep the machine active while connected. For unattended work, ",["$","code","code-3",{"children":"--idle none"}]," disables the idle timeout. The maximum runtime still applies."]}]
+42:["$","p","p-9",{"children":["Stopping the machine ends its processes. A job with no recorded exit status may then appear as ",["$","code","code-0",{"children":"lost"}],". See ",["$","$L30","a-0",{"href":"/spec/api/#jobs","children":"job states and storage"}],"."]}]
+43:["$","$L2f","h3-2",{"id":"inspect-a-slow-machine","children":"Inspect a slow machine","as":"h3"}]
+44:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"Command"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Is the machine still starting?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox get --host NAME ID"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"How full is the pool, and how many requests are queued?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox pool --host NAME"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Which operations ran recently?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox logs --host NAME ID"}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"How much CPU and memory did it use?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox metrics --host NAME ID --since 1h"}]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Which requests reached the outbound proxy?"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"hostbox egress --host NAME ID"}]}]]}]]}]]}]}]
+45:["$","p","p-10",{"children":"For a specific process, use its job log. The machine log records operations."}]
+46:["$","$L2f","h2-2",{"id":"before-scripting","children":"Before scripting","as":"h2"}]
+47:["$","p","p-11",{"children":["Check which ",["$","$L30","a-0",{"href":"/reference/configuration/#client","children":"host and token"}]," the command will use. Put the guest command after ",["$","code","code-0",{"children":"--"}]," so its flags reach the guest. For instance, ",["$","code","code-1",{"children":"hostbox exec --help"}]," shows where the machine name goes. Use ",["$","code","code-2",{"children":"jobs"}]," for work that must outlive the connection."]}]
+48:["$","p","p-12",{"children":["The ",["$","$L30","a-0",{"href":"/spec/api/#cli","children":"CLI contract"}]," defines output, ",["$","$L30","a-1",{"href":"/spec/api/#exit-codes","children":"exit codes"}]," and which operations wait."]}]
+4a:null
+d:C
+b:"$undefined"
+2b:"$undefined"
+24:"$undefined"

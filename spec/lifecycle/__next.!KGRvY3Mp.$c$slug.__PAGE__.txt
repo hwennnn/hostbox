@@ -1,0 +1,267 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+25:"ViewportBoundary"
+26:I[97367,["$4","$5","$6","$7","$8"],"$25"]
+27:"MetadataBoundary"
+28:I[97367,["$4","$5","$6","$7","$8"],"$27"]
+29:"$Sreact.suspense"
+2a:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:T2eda,# Lifecycle model
+
+`Lifecycle.tla` is a TLA+ model of how a machine moves between states. TLC checked it, and the design passes every rule. Four deliberately broken variants each break the rule they should.
+
+## What the model contains
+
+The model has two stores, as the real system does. The database holds each machine's state, its active operation, and its slot row. The runtime holds instances, memory images, and disks. No action changes both stores. A crash between a runtime effect and its database commit is therefore an ordinary reachable state, and TLC visits all of them.
+
+The converger keeps no memory. Each converger action reads both stores and makes one change. An API crash loses only what the reaper remembered.
+
+| Scenario | Where it is in the model |
+|---|---|
+| API crash mid-transition | Every converger step is its own action, so every partial sequence is reachable. `ApiCrash` also clears the reaper's memory |
+| Host reboot | `HostReboot` kills every instance and keeps disks and memory images |
+| Reaper racing a resume | `ReaperLook` and `ReaperAct` are two actions. Any request can run between them |
+| Slot accounting | `AcquireSlot`, `Launch`, `Destroy`, and the commit actions. Rules I2 to I5 |
+| A restored guest running before its image is gone | `Launch` makes a restored instance that is `paused`. `Unpause` is the moment its guest executes. The ghost `stale` is set there, and not at the database commit |
+| A disk attached to two instances | Rule I1, `OneInstancePerDisk` |
+
+## Results
+
+TLC version 2.19 with `tla2tools.jar` 1.7.4 and OpenJDK 21. `run.sh` re-runs every config.
+
+| Config | Constants | Distinct states | Depth | Result |
+|---|---|---|---|---|
+| `Lifecycle.cfg` | 2 machines, 1 slot, 1 reboot, suspend available | 13,884 | 32 | All 14 rules hold. No deadlock |
+| `LifecycleDocker.cfg` | Same, suspend not available | 3,444 | 27 | All 14 rules hold. No deadlock |
+| `LifecycleLarge.cfg` | 3 machines, 2 slots, 2 reboots, suspend available | 5,787,288 | 50 | No error. Plain TLC, 6 workers, 91 seconds |
+| `LifecycleChart.cfg` | 1 machine, 1 slot, 1 reboot | 157 | 19 | All 14 rules hold. Draws the chart below |
+| `MutantRecordLater.cfg` | `ReserveFirst = FALSE` | | | Breaks I3 in 4 steps and I2 in 10 steps |
+| `MutantReaperNoCAS.cfg` | `ReaperCAS = FALSE` | | | Breaks I11 in 14 steps |
+| `MutantKeepImage.cfg` | `ConsumeImage = FALSE` | | | Breaks I13 in 16 steps and I7 in 18 steps |
+| `MutantRunBeforeDrop.cfg` | `RestorePaused = FALSE` | | | Breaks I13 in 15 steps |
+
+## What each broken variant shows
+
+**Record the slot after the instance exists.** Create the container, then record its name, with a grace period in the reaper to cover the gap. In the model, an instance exists with no slot row after 4 steps, and two machines run on one slot after 10. hostbox commits the slot row first. The instance id is chosen in that same transaction, so a crash leaves a slot without an instance, which the converger finishes, and never an instance without a slot.
+
+**A reaper that writes without checking the revision.** The shortest failure has a host reboot in it: the reaper reads a machine as idle, the host reboots, the reconciler marks the machine stopped, a person starts it again, and the reaper then stops the fresh run. hostbox's reaper submits its stop with the revision it read. The store refuses the write when the revision moved.
+
+**A resume that leaves the memory image in place.** Two rules break. I13 breaks in 16 steps: the machine resumes, its guest runs, the host reboots before `running` is committed, and the converger restores again from the image the guest had already run past. I7 breaks in 18 steps: the machine resumes, runs, and is suspended again. The second suspend finds an image already there, skips the save, and the machine is `suspended` with memory from the previous run. This bug was in the first draft of the model, and the rule that catches it, I13, was added because of it.
+
+**A restored guest that runs before its image is deleted.** The order here is: restore, let the guest run, delete the image, commit `running`. The model marked the image stale at the database commit, so it never saw the gap, and that order passed all 14 rules. The model now marks the image stale when the guest executes. The old order then breaks I13 in 15 steps: the machine is suspended and resumed, the restored guest runs and writes to its disk, the host reboots before the image is deleted, and the converger launches again from the same image. Old memory is restored over a newer disk. The reviewer's probe found this sequence by hand, and steps 13 to 15 of the report (`Launch`, `HostReboot`, `Launch`) are that sequence.
+
+hostbox now restores with the guest paused, removes the image, and only then lets the guest run. All three steps are inside the runtime's `ensure_instance` ([runtime](/hostbox/spec/runtime/#the-rules-every-runtime-keeps) rule 8). The cost is one window: a host reboot after the removal and before the guest runs loses the suspended memory. The disk is then exactly as the suspend left it, and the resume ends as a stop with `image_missing`. The model reaches that state and it breaks no rule.
+
+## The chart
+
+One machine, one slot. Delete is accepted in every state. The chart draws it from the two resting states only, to stay readable. The chart also hides steps that do not change the label, such as making the disk or saving memory.
+
+```mermaid
+---
+title: "hostbox machine lifecycle, one machine, one slot"
+---
+stateDiagram-v2
+  s0: No machine
+  s1: Creating the disk
+  s2: Deleting
+  s3: Error, no usable disk
+  s4: Deleted
+  s5: Starting, waiting for a slot
+  s6: Stopped, disk kept
+  s7: Starting, slot held
+  s8: Stopping
+  s9: Running
+  s10: Running on record, instance gone
+  s11: Suspending
+  s12: Suspended, memory on disk
+  s13: Resuming, waiting for a slot
+  s14: Resuming, slot held
+  [*] --> s0
+  s0 --> s1: you create
+  s1 --> s3: the disk cannot be made
+  s1 --> s5: the disk is ready
+  s1 --> s6: the disk is ready [create asked for stopped]
+  s2 --> s4: nothing is left
+  s5 --> s7: a slot is free
+  s5 --> s8: the start or resume fails
+  s5 --> s8: a token is revoked with a stop
+  s6 --> s2: you delete
+  s6 --> s5: you start
+  s7 --> s8: the start or resume fails
+  s8 --> s6: the instance is gone
+  s7 --> s9: the instance is ready
+  s9 --> s8: you stop or the reaper finds it idle
+  s9 --> s10: the host reboots
+  s9 --> s11: you suspend
+  s10 --> s8: you stop or the reaper finds it idle
+  s10 --> s6: the reconciler sees the instance is gone
+  s10 --> s11: you suspend
+  s11 --> s8: the instance dies before memory is saved
+  s11 --> s12: memory is saved, the instance is gone
+  s12 --> s2: you delete
+  s12 --> s13: you resume
+  s13 --> s14: a slot is free
+  s13 --> s8: the start or resume fails
+  s13 --> s11: a token is revoked with a stop
+  s14 --> s8: the start or resume fails
+  s14 --> s9: the instance is ready
+```
+
+Three things in the chart are design decisions and not accidents.
+
+- A failed start or resume becomes a stop. The machine ends `stopped` with `lastError` set. It never ends half-started.
+- A failed suspend becomes a stop. If the instance dies before its memory is saved, the processes are lost and the API says so.
+- "Running on record, instance gone" is a real state the system passes through after a host reboot or an OOM kill. The reconciler moves it to `stopped`. Nothing restarts it, because nothing runs unattended, unless the owner set `startOnBoot`: the reconciler then asks for an ordinary start after the reboot. That is `ReconcileLost` followed by `ReqStart`, two actions the model already has, so it needs no action of its own. `test_model_conformance.py` takes both steps on the real reducer.
+
+## What the model leaves out
+
+- **Snapshots.** A `snapshot` operation holds a `stopped` machine and copies its disk. It does not change the lifecycle state. A listing that fails is not read as a missing disk: the copy waits, and a `start` is refused with `operation_conflict` meanwhile. At the 120-second attempt deadline it ends `failed` with `disk_failed` whether or not the runtime answers, because the machine is already at rest, and its snapshot row goes to `deleting` to be swept. An `update_egress` ends the same way at its deadline. A lifecycle operation does not: it shows a transitional state until the runtime agrees ([ops](/hostbox/spec/ops/#crash-recovery)), and a `delete` replaces it.
+- **Egress changes.** An `update_egress` operation holds a `running` machine while the proxy takes its new hosts. It does not change the lifecycle state. It never makes or starts an instance: one that is gone or not running ends it `egress_failed`, and the reconciler then stops the machine as for any lost instance. A `stop` or a `delete` replaces it, whoever sends the stop: the API, a token revoked with `stopMachines`, the reaper's idle or maximum-runtime stop, or a drain. The `update_egress` ends `failed` with `superseded`, as a `snapshot` does under a delete, and the stop goes on once the runtime call under way returns. The hosts stay in the row for the next start. A `suspend` does not replace it and waits.
+- **Runtime calls that finish late.** A call made by an API process that then crashed can finish after the new process starts. For instances, the runtime refuses a second instance of one machine (rule I1), and the reconciler destroys any instance that no slot row names. For disks, the reconciler reports the orphan and does not delete it (rule I17).
+- **Queue order and priority.** The model lets any waiting machine take a free slot. Order is checked by property tests on `hostbox.domain.admission`.
+- **Memory size.** A slot is one unit. The real pool counts MiB and vCPUs.
+- **Exec, files, desktop control, and secrets.**
+- **A disk or a memory image lost outside hostbox.** Disks vanish only through `RemoveDisk` and images only through `DropImage`. The model could carry a loss action, but I7, I8, and I9 would then be false between the loss and the next reconciler tick, so they would have to become rules about what the reconciler restores. They stay as they are, and the claim is narrower: they hold while nothing outside hostbox removes a disk or an image. The reconciler's `disk_missing` and `image_missing` repairs are tested with the reconciler.
+- **Whether a removal is durable.** `DropImage` is final in the model. A runtime whose removal a power loss could undo would bring a stale image back. Runtime rule 8 asks for the removal to be synced, and the contract suite cannot test a power loss.
+- **The reaper's delete.** The model's reaper only stops. A deadline delete is `ReqDelete` with the reaper's revision check in front of it, and the reaper's tests cover it.
+- **`remove_disk` under a live instance, and a start with no disk.** `RemoveDisk` waits until no instance of the machine is left, and `Launch` assumes the disk. The runtime enforces both with `DiskBusy` and `DiskMissing` ([runtime](/hostbox/spec/runtime/#the-rules-every-runtime-keeps) rule 10), and the contract suite tests them.
+- **Liveness.** The model checks safety rules and deadlock. It does not prove that every operation ends, because a start can wait for a slot forever if nobody stops anything.
+
+## Replaying the model against code
+
+The reducer has a conformance test that runs random actions with injected crashes and checks rules I1 to I13 after every step. The converger's tests replay each mutant's bug path as a named test: the test must pass on the real converger and fail when the guard is removed. For `MutantRunBeforeDrop` the guard is in the runtime, so the test runs against the fake runtime with a fault between the restore and the image removal.
+
+## Run it again
+
+```sh
+TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java docs/spec/lifecycle/run.sh /tmp/hostbox-lifecycle-out
+```
+
+The script prints one exit code per config. `Lifecycle`, `LifecycleDocker`, and `LifecycleChart` exit 0. The four mutant configs exit 1.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/spec/lifecycle/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#what-the-model-contains","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What the model contains"}}]},{"url":"#results","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Results"}}]},{"url":"#what-each-broken-variant-shows","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What each broken variant shows"}}]},{"url":"#the-chart","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The chart"}}]},{"url":"#what-the-model-leaves-out","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What the model leaves out"}}]},{"url":"#replaying-the-model-against-code","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Replaying the model against code"}}]},{"url":"#run-it-again","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Run it again"}}]}],"children":[["$","$L19",null,{"children":"Lifecycle model"}],["$","$L1a",null,{"className":"mb-0","children":"The checked model of every state change"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/spec/lifecycle.md","text":"$1c"}],false]}],"$L1d",false,"$L1e",false,"$L1f"]}]],["$L20","$L21","$L22"],"$L23"]}],"p":"$@24","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"spec/lifecycle","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L26",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L28",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$29",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Lifecycle model · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2a","6",{}]]}]}],null]}],null]}],"p":"$@2b","v":null,"s":"$d"}},"u":"$@2c","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+4b:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1d:["$","$L2d",null,{"url":"/spec/lifecycle/","title":"Lifecycle model"}]
+1e:["$","$L2e",null,{"children":["\n",["$","p","p-0",{"children":[["$","code","code-0",{"children":"Lifecycle.tla"}]," is a TLA+ model of how a machine moves between states. TLC checked it, and the design passes every rule. Four deliberately broken variants each break the rule they should."]}],"\n",["$","$L2f","h2-0",{"id":"what-the-model-contains","children":"What the model contains","as":"h2"}],"\n",["$","p","p-1",{"children":"The model has two stores, as the real system does. The database holds each machine's state, its active operation, and its slot row. The runtime holds instances, memory images, and disks. No action changes both stores. A crash between a runtime effect and its database commit is therefore an ordinary reachable state, and TLC visits all of them."}],"\n",["$","p","p-2",{"children":"The converger keeps no memory. Each converger action reads both stores and makes one change. An API crash loses only what the reaper remembered."}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Scenario"}],["$","th","th-1",{"children":"Where it is in the model"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"API crash mid-transition"}],["$","td","td-1",{"children":["Every converger step is its own action, so every partial sequence is reachable. ",["$","code","code-0",{"children":"ApiCrash"}]," also clears the reaper's memory"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Host reboot"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"HostReboot"}]," kills every instance and keeps disks and memory images"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Reaper racing a resume"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"ReaperLook"}]," and ",["$","code","code-1",{"children":"ReaperAct"}]," are two actions. Any request can run between them"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Slot accounting"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"AcquireSlot"}],", ",["$","code","code-1",{"children":"Launch"}],", ",["$","code","code-2",{"children":"Destroy"}],", and the commit actions. Rules I2 to I5"]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"A restored guest running before its image is gone"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"Launch"}]," makes a restored instance that is ",["$","code","code-1",{"children":"paused"}],". ",["$","code","code-2",{"children":"Unpause"}]," is the moment its guest executes. The ghost ",["$","code","code-3",{"children":"stale"}]," is set there, and not at the database commit"]}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":"A disk attached to two instances"}],["$","td","td-1",{"children":["Rule I1, ",["$","code","code-0",{"children":"OneInstancePerDisk"}]]}]]}]]}]]}]}],"\n",["$","$L2f","h2-1",{"id":"results","children":"Results","as":"h2"}],"\n",["$","p","p-3",{"children":["TLC version 2.19 with ",["$","code","code-0",{"children":"tla2tools.jar"}]," 1.7.4 and OpenJDK 21. ",["$","code","code-1",{"children":"run.sh"}]," re-runs every config."]}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Config"}],["$","th","th-1",{"children":"Constants"}],["$","th","th-2",{"children":"Distinct states"}],["$","th","th-3",{"children":"Depth"}],["$","th","th-4",{"children":"Result"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"Lifecycle.cfg"}]}],["$","td","td-1",{"children":"2 machines, 1 slot, 1 reboot, suspend available"}],["$","td","td-2",{"children":"13,884"}],["$","td","td-3",{"children":"32"}],["$","td","td-4",{"children":"All 14 rules hold. No deadlock"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"LifecycleDocker.cfg"}]}],["$","td","td-1",{"children":"Same, suspend not available"}],"$L30","$L31","$L32"]}],"$L33","$L34","$L35","$L36","$L37","$L38"]}]]}]}],"\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a"]}]
+1f:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+20:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+21:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+22:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+23:["$","$L4b",null,{"children":["$","$29",null,{"name":"Next.MetadataOutlet","children":"$@4c"}]}]
+2c:true
+4d:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+4e:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+56:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+d:300
+30:["$","td","td-2",{"children":"3,444"}]
+31:["$","td","td-3",{"children":"27"}]
+32:["$","td","td-4",{"children":"All 14 rules hold. No deadlock"}]
+33:["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"LifecycleLarge.cfg"}]}],["$","td","td-1",{"children":"3 machines, 2 slots, 2 reboots, suspend available"}],["$","td","td-2",{"children":"5,787,288"}],["$","td","td-3",{"children":"50"}],["$","td","td-4",{"children":"No error. Plain TLC, 6 workers, 91 seconds"}]]}]
+34:["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"LifecycleChart.cfg"}]}],["$","td","td-1",{"children":"1 machine, 1 slot, 1 reboot"}],["$","td","td-2",{"children":"157"}],["$","td","td-3",{"children":"19"}],["$","td","td-4",{"children":"All 14 rules hold. Draws the chart below"}]]}]
+35:["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"MutantRecordLater.cfg"}]}],["$","td","td-1",{"children":["$","code","code-0",{"children":"ReserveFirst = FALSE"}]}],["$","td","td-2",{}],["$","td","td-3",{}],["$","td","td-4",{"children":"Breaks I3 in 4 steps and I2 in 10 steps"}]]}]
+36:["$","tr","tr-5",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"MutantReaperNoCAS.cfg"}]}],["$","td","td-1",{"children":["$","code","code-0",{"children":"ReaperCAS = FALSE"}]}],["$","td","td-2",{}],["$","td","td-3",{}],["$","td","td-4",{"children":"Breaks I11 in 14 steps"}]]}]
+37:["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"MutantKeepImage.cfg"}]}],["$","td","td-1",{"children":["$","code","code-0",{"children":"ConsumeImage = FALSE"}]}],["$","td","td-2",{}],["$","td","td-3",{}],["$","td","td-4",{"children":"Breaks I13 in 16 steps and I7 in 18 steps"}]]}]
+38:["$","tr","tr-7",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"MutantRunBeforeDrop.cfg"}]}],["$","td","td-1",{"children":["$","code","code-0",{"children":"RestorePaused = FALSE"}]}],["$","td","td-2",{}],["$","td","td-3",{}],["$","td","td-4",{"children":"Breaks I13 in 15 steps"}]]}]
+39:["$","$L2f","h2-2",{"id":"what-each-broken-variant-shows","children":"What each broken variant shows","as":"h2"}]
+3a:["$","p","p-4",{"children":[["$","strong","strong-0",{"children":"Record the slot after the instance exists."}]," Create the container, then record its name, with a grace period in the reaper to cover the gap. In the model, an instance exists with no slot row after 4 steps, and two machines run on one slot after 10. hostbox commits the slot row first. The instance id is chosen in that same transaction, so a crash leaves a slot without an instance, which the converger finishes, and never an instance without a slot."]}]
+3b:["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"A reaper that writes without checking the revision."}]," The shortest failure has a host reboot in it: the reaper reads a machine as idle, the host reboots, the reconciler marks the machine stopped, a person starts it again, and the reaper then stops the fresh run. hostbox's reaper submits its stop with the revision it read. The store refuses the write when the revision moved."]}]
+3c:["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"A resume that leaves the memory image in place."}]," Two rules break. I13 breaks in 16 steps: the machine resumes, its guest runs, the host reboots before ",["$","code","code-0",{"children":"running"}]," is committed, and the converger restores again from the image the guest had already run past. I7 breaks in 18 steps: the machine resumes, runs, and is suspended again. The second suspend finds an image already there, skips the save, and the machine is ",["$","code","code-1",{"children":"suspended"}]," with memory from the previous run. This bug was in the first draft of the model, and the rule that catches it, I13, was added because of it."]}]
+3d:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"A restored guest that runs before its image is deleted."}]," The order here is: restore, let the guest run, delete the image, commit ",["$","code","code-0",{"children":"running"}],". The model marked the image stale at the database commit, so it never saw the gap, and that order passed all 14 rules. The model now marks the image stale when the guest executes. The old order then breaks I13 in 15 steps: the machine is suspended and resumed, the restored guest runs and writes to its disk, the host reboots before the image is deleted, and the converger launches again from the same image. Old memory is restored over a newer disk. The reviewer's probe found this sequence by hand, and steps 13 to 15 of the report (",["$","code","code-1",{"children":"Launch"}],", ",["$","code","code-2",{"children":"HostReboot"}],", ",["$","code","code-3",{"children":"Launch"}],") are that sequence."]}]
+3e:["$","p","p-8",{"children":["hostbox now restores with the guest paused, removes the image, and only then lets the guest run. All three steps are inside the runtime's ",["$","code","code-0",{"children":"ensure_instance"}]," (",["$","$L4d","a-0",{"href":"/spec/runtime/#the-rules-every-runtime-keeps","children":"runtime"}]," rule 8). The cost is one window: a host reboot after the removal and before the guest runs loses the suspended memory. The disk is then exactly as the suspend left it, and the resume ends as a stop with ",["$","code","code-1",{"children":"image_missing"}],". The model reaches that state and it breaks no rule."]}]
+3f:["$","$L2f","h2-3",{"id":"the-chart","children":"The chart","as":"h2"}]
+40:["$","p","p-9",{"children":"One machine, one slot. Delete is accepted in every state. The chart draws it from the two resting states only, to stay readable. The chart also hides steps that do not change the label, such as making the disk or saving memory."}]
+4f:T5d9,---
+title: "hostbox machine lifecycle, one machine, one slot"
+---
+stateDiagram-v2
+  s0: No machine
+  s1: Creating the disk
+  s2: Deleting
+  s3: Error, no usable disk
+  s4: Deleted
+  s5: Starting, waiting for a slot
+  s6: Stopped, disk kept
+  s7: Starting, slot held
+  s8: Stopping
+  s9: Running
+  s10: Running on record, instance gone
+  s11: Suspending
+  s12: Suspended, memory on disk
+  s13: Resuming, waiting for a slot
+  s14: Resuming, slot held
+  [*] --> s0
+  s0 --> s1: you create
+  s1 --> s3: the disk cannot be made
+  s1 --> s5: the disk is ready
+  s1 --> s6: the disk is ready [create asked for stopped]
+  s2 --> s4: nothing is left
+  s5 --> s7: a slot is free
+  s5 --> s8: the start or resume fails
+  s5 --> s8: a token is revoked with a stop
+  s6 --> s2: you delete
+  s6 --> s5: you start
+  s7 --> s8: the start or resume fails
+  s8 --> s6: the instance is gone
+  s7 --> s9: the instance is ready
+  s9 --> s8: you stop or the reaper finds it idle
+  s9 --> s10: the host reboots
+  s9 --> s11: you suspend
+  s10 --> s8: you stop or the reaper finds it idle
+  s10 --> s6: the reconciler sees the instance is gone
+  s10 --> s11: you suspend
+  s11 --> s8: the instance dies before memory is saved
+  s11 --> s12: memory is saved, the instance is gone
+  s12 --> s2: you delete
+  s12 --> s13: you resume
+  s13 --> s14: a slot is free
+  s13 --> s8: the start or resume fails
+  s13 --> s11: a token is revoked with a stop
+  s14 --> s8: the start or resume fails
+  s14 --> s9: the instance is ready41:["$","$L4e","diagram-0",{"chart":"$4f"}]
+42:["$","p","p-10",{"children":"Three things in the chart are design decisions and not accidents."}]
+43:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":["A failed start or resume becomes a stop. The machine ends ",["$","code","code-0",{"children":"stopped"}]," with ",["$","code","code-1",{"children":"lastError"}]," set. It never ends half-started."]}],"\n",["$","li","li-1",{"children":"A failed suspend becomes a stop. If the instance dies before its memory is saved, the processes are lost and the API says so."}],"\n",["$","li","li-2",{"children":["\"Running on record, instance gone\" is a real state the system passes through after a host reboot or an OOM kill. The reconciler moves it to ",["$","code","code-0",{"children":"stopped"}],". Nothing restarts it, because nothing runs unattended, unless the owner set ",["$","code","code-1",{"children":"startOnBoot"}],": the reconciler then asks for an ordinary start after the reboot. That is ",["$","code","code-2",{"children":"ReconcileLost"}]," followed by ",["$","code","code-3",{"children":"ReqStart"}],", two actions the model already has, so it needs no action of its own. ",["$","code","code-4",{"children":"test_model_conformance.py"}]," takes both steps on the real reducer."]}],"\n"]}]
+44:["$","$L2f","h2-4",{"id":"what-the-model-leaves-out","children":"What the model leaves out","as":"h2"}]
+45:["$","ul","ul-1",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Snapshots."}]," A ",["$","code","code-0",{"children":"snapshot"}]," operation holds a ",["$","code","code-1",{"children":"stopped"}]," machine and copies its disk. It does not change the lifecycle state. A listing that fails is not read as a missing disk: the copy waits, and a ",["$","code","code-2",{"children":"start"}]," is refused with ",["$","code","code-3",{"children":"operation_conflict"}]," meanwhile. At the 120-second attempt deadline it ends ",["$","code","code-4",{"children":"failed"}]," with ",["$","code","code-5",{"children":"disk_failed"}]," whether or not the runtime answers, because the machine is already at rest, and its snapshot row goes to ",["$","code","code-6",{"children":"deleting"}]," to be swept. An ",["$","code","code-7",{"children":"update_egress"}]," ends the same way at its deadline. A lifecycle operation does not: it shows a transitional state until the runtime agrees (",["$","$L4d","a-0",{"href":"/spec/ops/#crash-recovery","children":"ops"}],"), and a ",["$","code","code-8",{"children":"delete"}]," replaces it."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"Egress changes."}]," An ",["$","code","code-0",{"children":"update_egress"}]," operation holds a ",["$","code","code-1",{"children":"running"}]," machine while the proxy takes its new hosts. It does not change the lifecycle state. It never makes or starts an instance: one that is gone or not running ends it ",["$","code","code-2",{"children":"egress_failed"}],", and the reconciler then stops the machine as for any lost instance. A ",["$","code","code-3",{"children":"stop"}]," or a ",["$","code","code-4",{"children":"delete"}]," replaces it, whoever sends the stop: the API, a token revoked with ",["$","code","code-5",{"children":"stopMachines"}],", the reaper's idle or maximum-runtime stop, or a drain. The ",["$","code","code-6",{"children":"update_egress"}]," ends ",["$","code","code-7",{"children":"failed"}]," with ",["$","code","code-8",{"children":"superseded"}],", as a ",["$","code","code-9",{"children":"snapshot"}]," does under a delete, and the stop goes on once the runtime call under way returns. The hosts stay in the row for the next start. A ",["$","code","code-10",{"children":"suspend"}]," does not replace it and waits."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"Runtime calls that finish late."}]," A call made by an API process that then crashed can finish after the new process starts. For instances, the runtime refuses a second instance of one machine (rule I1), and the reconciler destroys any instance that no slot row names. For disks, the reconciler reports the orphan and does not delete it (rule I17)."]}],"\n",["$","li","li-3",{"children":[["$","strong","strong-0",{"children":"Queue order and priority."}]," The model lets any waiting machine take a free slot. Order is checked by property tests on ",["$","code","code-0",{"children":"hostbox.domain.admission"}],"."]}],"\n",["$","li","li-4",{"children":[["$","strong","strong-0",{"children":"Memory size."}]," A slot is one unit. The real pool counts MiB and vCPUs."]}],"\n",["$","li","li-5",{"children":["$","strong","strong-0",{"children":"Exec, files, desktop control, and secrets."}]}],"\n",["$","li","li-6",{"children":[["$","strong","strong-0",{"children":"A disk or a memory image lost outside hostbox."}]," Disks vanish only through ",["$","code","code-0",{"children":"RemoveDisk"}]," and images only through ",["$","code","code-1",{"children":"DropImage"}],". The model could carry a loss action, but I7, I8, and I9 would then be false between the loss and the next reconciler tick, so they would have to become rules about what the reconciler restores. They stay as they are, and the claim is narrower: they hold while nothing outside hostbox removes a disk or an image. The reconciler's ","$L50"," and ","$L51"," repairs are tested with the reconciler."]}],"\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n"]}]
+46:["$","$L2f","h2-5",{"id":"replaying-the-model-against-code","children":"Replaying the model against code","as":"h2"}]
+47:["$","p","p-11",{"children":["The reducer has a conformance test that runs random actions with injected crashes and checks rules I1 to I13 after every step. The converger's tests replay each mutant's bug path as a named test: the test must pass on the real converger and fail when the guard is removed. For ",["$","code","code-0",{"children":"MutantRunBeforeDrop"}]," the guard is in the runtime, so the test runs against the fake runtime with a fault between the restore and the image removal."]}]
+48:["$","$L2f","h2-6",{"id":"run-it-again","children":"Run it again","as":"h2"}]
+49:[["$","$L56","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\">TLA2TOOLS</span><span style=\"--shiki-light:#b31d28;--shiki-dark:#F97583\">=</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\">/path/to/tla2tools.jar</span><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\"> JAVA</span><span style=\"--shiki-light:#b31d28;--shiki-dark:#F97583\">=</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\">/path/to/java</span><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\"> docs/spec/lifecycle/run.sh</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> /tmp/hostbox-lifecycle-out</span></span>"}}]}]]
+4a:["$","p","p-12",{"children":["The script prints one exit code per config. ",["$","code","code-0",{"children":"Lifecycle"}],", ",["$","code","code-1",{"children":"LifecycleDocker"}],", and ",["$","code","code-2",{"children":"LifecycleChart"}]," exit 0. The four mutant configs exit 1."]}]
+4c:null
+d:C
+50:["$","code","code-2",{"children":"disk_missing"}]
+51:["$","code","code-3",{"children":"image_missing"}]
+52:["$","li","li-7",{"children":[["$","strong","strong-0",{"children":"Whether a removal is durable."}]," ",["$","code","code-0",{"children":"DropImage"}]," is final in the model. A runtime whose removal a power loss could undo would bring a stale image back. Runtime rule 8 asks for the removal to be synced, and the contract suite cannot test a power loss."]}]
+53:["$","li","li-8",{"children":[["$","strong","strong-0",{"children":"The reaper's delete."}]," The model's reaper only stops. A deadline delete is ",["$","code","code-0",{"children":"ReqDelete"}]," with the reaper's revision check in front of it, and the reaper's tests cover it."]}]
+54:["$","li","li-9",{"children":[["$","strong","strong-0",{"children":[["$","code","code-0",{"children":"remove_disk"}]," under a live instance, and a start with no disk."]}]," ",["$","code","code-0",{"children":"RemoveDisk"}]," waits until no instance of the machine is left, and ",["$","code","code-1",{"children":"Launch"}]," assumes the disk. The runtime enforces both with ",["$","code","code-2",{"children":"DiskBusy"}]," and ",["$","code","code-3",{"children":"DiskMissing"}]," (",["$","$L4d","a-0",{"href":"/spec/runtime/#the-rules-every-runtime-keeps","children":"runtime"}]," rule 10), and the contract suite tests them."]}]
+55:["$","li","li-10",{"children":[["$","strong","strong-0",{"children":"Liveness."}]," The model checks safety rules and deadlock. It does not prove that every operation ends, because a start can wait for a slot forever if nobody stops anything."]}]
+b:"$undefined"
+2b:"$undefined"
+24:"$undefined"

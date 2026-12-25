@@ -1,0 +1,423 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T3b47,# 15. Databases: the part that must not forget
+
+Two requests both succeed in reserving the last slot. Each ran inside a transaction. What did the database guarantee, and what did the programs still need to check?
+
+hostbox stores its state in one local SQLite file, with no separate database server or replica. You'll use PostgreSQL in the lab to watch two concurrent writers interfere with each other, then see how an index changes a query and what a second copy of the data can protect.
+
+**Allow about 15 minutes.** You'll need chapter [3](/hostbox/guide/03-desired-and-actual/) and [the lab](/hostbox/how-to/make-a-lab/), steps 1 to 3 only. [Glossary](/hostbox/guide/glossary/)
+
+## The problem
+
+| | Request A | Request B |
+|---|---|---|
+| 1 | reads "1 free" | |
+| 2 | | reads "1 free" |
+| 3 | writes "0 free", takes it | |
+| 4 | | writes "0 free", takes it |
+
+Two winners, one slot. Each program is correct alone. The bug lives *between* them, in the time from the read to the write. This is a **lost update**, and it happens with coupons, seats, and bank balances every day.
+
+## Transactions, isolation levels and indexes
+
+**A transaction is all or nothing.** "Take the slot, write the grant, note the event" are three writes. If the power goes after the second, none of them happened. That is *atomic*.
+
+**A commit is a promise to the disk.** "Committed" should mean "still there after a power cut". Writing the whole table each time would be slow, so databases write a short note to a log first, the **write-ahead log** (WAL), and tidy the tables later. After a crash, they replay it.
+
+**Isolation is a dial, not a switch.** It says how much of others' work you may see half way through:
+
+| Level | What it means | What it costs |
+|---|---|---|
+| Read committed (PostgreSQL's default) | Each *statement* sees what is committed now | The lost update above can happen |
+| Repeatable read | The whole transaction sees one snapshot | You may be refused, and must retry |
+| Serializable | As if all ran one at a time | The same, more often |
+
+**An index is a second copy, sorted another way.** To find "the last five events of machine 42", a table in time order is the wrong book. An index is the right one, kept up to date at every write.
+
+## Try it: lose ninety updates
+
+**Inside the lab**, become root, so that Docker answers without fuss:
+
+```sh
+sudo -i
+```
+
+In that root shell, confirm Docker uses the disposable guest’s local engine. Keep this shell open. Stop if setup fails. The database needs a few seconds to accept TCP connections.
+
+Use a fresh root Bash. If setup fails, the exit handler attempts cleanup by the full ID. If it reports a failure or Docker never returned an ID, stop and inspect the guest’s inventory. Never remove a container by a guessed name. If ownership is uncertain, use the lab’s verified disposal procedure.
+
+```bash
+work=$(mktemp -d) && cd "$work" || exit 1
+pg=
+finish_pg() {
+  if [[ $pg =~ ^[0-9a-f]{64}$ ]]; then
+    docker rm -fv "$pg" || { echo "Check container $pg in this guest" >&2; return 1; }
+    pg=
+  else
+    echo "No verified container ID. Inspect this guest." >&2
+    return 1
+  fi
+  test "$PWD" = "$work" && test . -ef "$work" && rm -f -- take.sql && cd / && rmdir "$work"
+}
+trap 'finish_pg || echo "Inspect $work before leaving the lab" >&2' EXIT
+captured=$(docker run -d -e POSTGRES_PASSWORD=lab postgres:18-alpine) && [[ $captured =~ ^[0-9a-f]{64}$ ]] || exit 1
+pg=$captured
+for i in $(seq 30); do
+  docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres && break
+  sleep 1
+done
+docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres || exit 1
+sql() { docker exec "$pg" psql -U postgres -q "$@"; }
+sql_stream() { docker exec -i "$pg" psql -U postgres -q "$@"; }
+bench() { docker cp -q take.sql "$pg":/tmp/ && docker exec -e PGDATABASE=postgres "$pg" pgbench -U postgres -n -f /tmp/take.sql -c 10 -t 10 "$@" 2>&1 | grep -E 'actually|failed'; }
+```
+
+`bench` runs a file as 10 clients at once, 10 times each: 100 takes from a pool of 100.
+
+```console
+$ sql -c "create table pool (id int primary key, free int); insert into pool values (1, 100)"
+$ cat > take.sql <<'S'
+begin;
+select free from pool where id = 1 \gset
+update pool set free = :free - 1 where id = 1;
+commit;
+S
+$ bench
+number of transactions actually processed: 100/100
+number of failed transactions: 0 (0.000%)
+$ sql -tc "select free from pool"
+   90
+```
+
+(If the first command says it can't connect, wait a few seconds: the server is still starting. `\gset` puts the answer into the variable `:free`.)
+
+Here 100 were taken and 90 are left. The exact count and the number of retries below depend on timing. **Ninety updates vanished, inside transactions, with no error.** Now fix it two ways.
+
+**Lock first.** `for update` means "I will change this row, so everybody else wait":
+
+```console
+$ sql -c "update pool set free = 100"
+$ sed -i 's/ .gset/ for update \\gset/' take.sql; bench; sql -tc "select free from pool"
+number of transactions actually processed: 100/100
+number of failed transactions: 0 (0.000%)
+    0
+```
+
+**Or be strict, and retry.** No lock, but the serializable level:
+
+```console
+$ sql -c "update pool set free = 100"
+$ sed -i 's/ for update//; s/^begin;/begin isolation level serializable;/' take.sql; bench; sql -tc "select free from pool"
+number of transactions actually processed: 13/100
+number of failed transactions: 87 (87.000%)
+   87
+$ sql -c "update pool set free = 100"
+$ bench --max-tries=100; sql -tc "select free from pool"
+number of transactions actually processed: 100/100
+number of failed transactions: 0 (0.000%)
+    0
+```
+
+In the first run 87 were refused, and the pool is still right: 13 taken, 87 left. Nothing was lost, because nothing was accepted wrongly. PostgreSQL's docs say it plainly: a program that uses this level [must be ready to retry](https://www.postgresql.org/docs/current/transaction-iso.html).
+
+The level below, repeatable read, also refuses this one, because both change the *same* row. Serializable also catches conflicts between *different* rows, such as two doctors who each go off duty because the other is still on.
+
+When all you need is a number that goes down, don't read it at all: `update pool set free = free - 1 where id = 1 and free > 0` does it in one statement.
+
+## Try it: the right book
+
+Half a million events from 5,000 machines. Who did what, last?
+
+```console
+$ sql -c "create table events (id bigserial primary key, machine int, note text)"
+$ sql -c "insert into events (machine, note) select i % 5000, 'x' from generate_series(1, 500000) i; analyze events"
+$ explain() { sql -tc "explain (analyze, costs off, timing off, buffers off, summary off) select * from events where machine = 42 order by id desc limit 5"; }
+$ explain
+ Limit (actual rows=5.00 loops=1)
+   ->  Index Scan Backward using events_pkey on events (actual rows=5.00 loops=1)
+         Filter: (machine = 42)
+         Rows Removed by Filter: 24954
+         Index Searches: 1
+$ sql -c "create index on events (machine, id)"
+$ explain
+ Limit (actual rows=5.00 loops=1)
+   ->  Index Scan Backward using events_machine_id_idx on events (actual rows=5.00 loops=1)
+         Index Cond: (machine = 42)
+         Index Searches: 1
+```
+
+It read 24,959 rows to give you 5. With an index on `(machine, id)`, it goes to machine 42 and reads five in a row. The order of the two columns matters: `(id, machine)` would be the first book again.
+
+**It isn't free:**
+
+```console
+$ sql -tc "select pg_size_pretty(pg_table_size('events')), pg_size_pretty(pg_indexes_size('events'))"
+ 21 MB          | 26 MB
+```
+
+The indexes are now bigger than the data, and every insert has to write them all.
+
+## Try it: a queue in a table
+
+Several workers want the next job, and no two may get the same. One takes a job and holds it for three seconds, while another asks:
+
+```console
+$ sql -c "create table jobs as select i as id, 'queued' as state from generate_series(1, 4) i"
+$ (echo "begin; select id from jobs where state = 'queued' order by id limit 1 for update skip locked;"; sleep 3; echo "commit;") | sql_stream -t &
+$ sleep 1; sql -tc "select id from jobs where state = 'queued' order by id limit 1 for update skip locked"; wait
+  1
+
+  2
+```
+
+The second didn't wait and didn't get job 1. [`skip locked`](https://www.postgresql.org/docs/current/sql-select.html) steps over a row that somebody holds. If a worker dies, its transaction ends, and the job is free again. Many teams need no other queue than this.
+
+This demo leaves out one step: a real worker writes `state = 'done'` before it commits, or the job is still `queued` and comes round again. The cost is a transaction that stays open as long as the job, so long jobs need another way, such as a lease.
+
+Only the piped transaction uses `sql_stream`, which reads stdin. Clean up the container by its returned ID and leave the root shell. If setup failed or the ID was lost, inspect the disposable lab before cleanup.
+
+```sh
+trap - EXIT
+finish_pg && exit
+```
+
+## How SQLite protects the last slot
+
+```mermaid
+flowchart LR
+    A[request] --> W
+    B[converger] --> W
+    C[reconciler] --> W[one lock, one writer:<br/>BEGIN IMMEDIATE]
+    W --> L[(WAL)]
+    L --> S[sync to disk]
+    S --> OK[only now: the answer]
+    R[lists, dashboard] --> RO[a read-only<br/>connection] --> L
+```
+
+**Two requests can't both take the last slot, because there is one writer.** Every change takes one lock and opens with [`BEGIN IMMEDIATE`](https://www.sqlite.org/lang_transaction.html), which claims the right to write *before* the first read. The gap between reading and writing is still there. Nobody else can be in it. The grant, the slot's row, and its event are one transaction ([the store](https://github.com/hwennnn/hostbox/blob/main/hostbox/store/store.py)).
+
+**Rules live in the database too.** A unique index allows one live machine per name, and another allows one active operation per machine ([the schema](https://github.com/hwennnn/hostbox/blob/main/hostbox/store/schema.sql)). If the code has a bug, the write fails. That is better than a second truth.
+
+**An answer waits for the disk.** SQLite's setting here (`synchronous = NORMAL`) may lose the last commits in a power cut. So hostbox syncs the log itself, once for many commits that arrive together, and tells you "yes" only after that.
+
+SQLite's own page says [when that is the right choice](https://www.sqlite.org/whentouse.html): data on the same computer as the program, and few writers at once. A server database starts to pay when programs on *different* computers write to the same data.
+
+## Slow commits and a growing table
+
+**The disk that stopped everything.** hostbox's server runs many requests on one thread, in turns. The database was called on that thread. That is fine while a write is quick. On a busy disk some were not, and then *every* request stood still, even "are you alive?".
+
+Moving the writes to another thread was the plain part. A stall remained, and it was in **reads**. By default Linux notes when a file was last read, and that note can wait for the disk's own log.
+
+| On a busy disk, 12 runs a side | Before the last fix | Now |
+|---|---|---|
+| Slowest "are you alive?", median run | 41 ms | 16 ms |
+| The same, worst run | 1,409 ms | 34 ms |
+
+**A list that got slower with age.** A page of machines looked through the deleted ones too. It took 149 SQLite steps with 10 of them in the database, and 12,089 with 2,000. The page shown was the same. With the right index and question it is 106 steps, whatever the history. Ask of each list: does its cost grow with what I *show*, or with what I ever *stored*?
+
+## Copies: what a second one gives you
+
+A **replica** is another server that replays the first one's log. It can answer reads, and it can take over.
+
+| You might expect | What you get |
+|---|---|
+| No data lost when the first one dies | By default PostgreSQL's copy is [a little behind](https://www.postgresql.org/docs/current/warm-standby.html#STREAMING-REPLICATION). The last commits can be lost |
+| "Then make it wait for the copy" | You can (*synchronous* replication). Each commit then costs a network trip, and stops if the copy is gone |
+| Read what I just wrote | Not from a copy that is behind |
+| A backup | No. A wrong `delete` is copied in a moment. A backup is a copy *from before* |
+
+When one server can't hold the writes, you split the rows over several by some key. That is **sharding**. Each question that crosses two shards gets hard, so it comes last, after better indexes, a bigger server, and replicas for reads.
+
+## When stricter isolation and more indexes help
+
+**Why not serializable everywhere?** It is a good default if every caller can retry. Many can't: they already sent the e-mail.
+
+**Why not an index on every column?** Each one is paid for at every write, in memory, and on disk. Add one for a question you really ask.
+
+**Why not a cache in front, when it is slow?** A cache is a second truth that can be old. First look at the question with `explain`. Going from 24,959 rows to 5 beats any cache.
+
+**Why not a NoSQL database, "because it scales"?** You give up something by name, often joins or transactions across rows, and get easy splitting. Do it when you can say which one you give up, and why you need the splitting.
+
+## Check yourself
+
+1. Two requests take the last seat inside transactions, and both succeed. How, and what are two fixes?
+2. What does "committed" promise, and what can break that promise?
+3. Why does an index on `(machine, id)` help "the last five of one machine", and one on `(id, machine)` not?
+4. You read your own write from a replica, and it isn't there. What happened, and what do you do?
+5. **A trade-off.** A service on one server uses SQLite and works well. Somebody wants to move it to PostgreSQL "for production". What do you ask, and when do you agree?
+
+<details>
+<summary>Answers</summary>
+
+1. At read committed, both read the row before either wrote it. Lock it with `for update`, or use one statement that checks and changes, or use repeatable read or stricter, and retry. A unique constraint on the seat also stops the second.
+2. That the change survives a crash. A disk that says "synced" too early breaks it, and so does a setting that skips the sync, or a failover to a copy that was behind.
+3. An index is sorted by its first column. The first one keeps all of machine 42 together, newest at one end. The second is in time order, so machine 42 is scattered.
+4. The copy was behind. Send that user's reads to the main server for a while, or wait until the copy has reached the position of your write.
+5. Ask how many programs write, from how many computers, and what must survive the loss of this one. SQLite has nothing to run, no network trip, and a backup is one file, made with [its backup command](https://www.sqlite.org/backup.html). PostgreSQL gives many writers, a standby, and access over a network, and it needs somebody to run it. Agree when a second server must write, or when losing this server must not mean restoring from a backup.
+
+</details>
+
+**Next:** [16. Services that fail well](/hostbox/guide/16-services/): the program in front of the database, and the callers that never wait politely.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/15-databases/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#the-problem","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The problem"}}]},{"url":"#transactions-isolation-levels-and-indexes","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Transactions, isolation levels and indexes"}}]},{"url":"#try-it-lose-ninety-updates","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: lose ninety updates"}}]},{"url":"#try-it-the-right-book","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: the right book"}}]},{"url":"#try-it-a-queue-in-a-table","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: a queue in a table"}}]},{"url":"#how-sqlite-protects-the-last-slot","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How SQLite protects the last slot"}}]},{"url":"#slow-commits-and-a-growing-table","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Slow commits and a growing table"}}]},{"url":"#copies-what-a-second-one-gives-you","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Copies: what a second one gives you"}}]},{"url":"#when-stricter-isolation-and-more-indexes-help","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When stricter isolation and more indexes help"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"15. Databases: the part that must not forget"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/15-databases.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/15-databases","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"15. Databases: the part that must not forget · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+6b:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+6c:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 15 of 20 · about 15 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/15-databases/","title":"15. Databases: the part that must not forget"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":"Two requests both succeed in reserving the last slot. Each ran inside a transaction. What did the database guarantee, and what did the programs still need to check?"}],"\n",["$","p","p-1",{"children":"hostbox stores its state in one local SQLite file, with no separate database server or replica. You'll use PostgreSQL in the lab to watch two concurrent writers interfere with each other, then see how an index changes a query and what a second copy of the data can protect."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 15 minutes."}]," You'll need chapter ",["$","$L30","a-0",{"href":"/guide/03-desired-and-actual/","children":"3"}]," and ",["$","$L30","a-1",{"href":"/how-to/make-a-lab/","children":"the lab"}],", steps 1 to 3 only. ",["$","$L30","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"the-problem","children":"The problem","as":"h2"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"Request A"}],["$","th","th-2",{"children":"Request B"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"1"}],["$","td","td-1",{"children":"reads \"1 free\""}],["$","td","td-2",{}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"2"}],["$","td","td-1",{}],["$","td","td-2",{"children":"reads \"1 free\""}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"3"}],["$","td","td-1",{"children":"writes \"0 free\", takes it"}],["$","td","td-2",{}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"4"}],["$","td","td-1",{}],["$","td","td-2",{"children":"writes \"0 free\", takes it"}]]}]]}]]}]}],"\n",["$","p","p-3",{"children":["Two winners, one slot. Each program is correct alone. The bug lives ",["$","em","em-0",{"children":"between"}]," them, in the time from the read to the write. This is a ",["$","strong","strong-0",{"children":"lost update"}],", and it happens with coupons, seats, and bank balances every day."]}],"\n",["$","$L31","h2-1",{"id":"transactions-isolation-levels-and-indexes","children":"Transactions, isolation levels and indexes","as":"h2"}],"\n",["$","p","p-4",{"children":[["$","strong","strong-0",{"children":"A transaction is all or nothing."}]," \"Take the slot, write the grant, note the event\" are three writes. If the power goes after the second, none of them happened. That is ",["$","em","em-0",{"children":"atomic"}],"."]}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"A commit is a promise to the disk."}]," \"Committed\" should mean \"still there after a power cut\". Writing the whole table each time would be slow, so databases write a short note to a log first, the ",["$","strong","strong-1",{"children":"write-ahead log"}]," (WAL), and tidy the tables later. After a crash, they replay it."]}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Isolation is a dial, not a switch."}]," It says how much of others' work you may see half way through:"]}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Level"}],["$","th","th-1",{"children":"What it means"}],["$","th","th-2",{"children":"What it costs"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Read committed (PostgreSQL's default)"}],["$","td","td-1",{"children":["Each ",["$","em","em-0",{"children":"statement"}]," sees what is committed now"]}],["$","td","td-2",{"children":"The lost update above can happen"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Repeatable read"}],["$","td","td-1",{"children":"The whole transaction sees one snapshot"}],["$","td","td-2",{"children":"You may be refused, and must retry"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Serializable"}],["$","td","td-1",{"children":"As if all ran one at a time"}],"$L32"]}]]}]]}]}],"\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a"]}]
+1f:["$","$L6b",null,{"url":"/guide/15-databases/","title":"15. Databases: the part that must not forget"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L6c",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@6d"}]}]
+2d:true
+6e:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+70:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+73:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+74:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+75:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","td","td-2",{"children":"The same, more often"}]
+33:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"An index is a second copy, sorted another way."}]," To find \"the last five events of machine 42\", a table in time order is the wrong book. An index is the right one, kept up to date at every write."]}]
+34:["$","$L31","h2-2",{"id":"try-it-lose-ninety-updates","children":"Try it: lose ninety updates","as":"h2"}]
+35:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"Inside the lab"}],", become root, so that Docker answers without fuss:"]}]
+36:[["$","$L6e","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">sudo</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> -i</span></span>"}}]}]]
+37:["$","p","p-9",{"children":"In that root shell, confirm Docker uses the disposable guest’s local engine. Keep this shell open. Stop if setup fails. The database needs a few seconds to accept TCP connections."}]
+38:["$","p","p-10",{"children":"Use a fresh root Bash. If setup fails, the exit handler attempts cleanup by the full ID. If it reports a failure or Docker never returned an ID, stop and inspect the guest’s inventory. Never remove a container by a guessed name. If ownership is uncertain, use the lab’s verified disposal procedure."}]
+6f:T3b0f,<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">work</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">mktemp</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -d</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">pg</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">finish_pg</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() {</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  if</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [[ $pg </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=~</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ^[0-9a-f]{</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">64</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}$ ]]; </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">then</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">    docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -fv</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> { </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;Check container </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> in this guest&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;&amp;2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">return</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    pg</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  else</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">    echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;No verified container ID. Inspect this guest.&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;&amp;2</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">    return</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  fi</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$PWD</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -ef</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> take.sql</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rmdir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$work</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">trap</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;finish_pg || echo &quot;Inspect $work before leaving the lab&quot; &gt;&amp;2&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> EXIT</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">captured</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> run</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -d</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> POSTGRES_PASSWORD=lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres:18-alpine</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; [[ $captured </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=~</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ^[0-9a-f]{</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">64</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}$ ]] </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">pg</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$captured</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">for</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> i </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">in</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> $(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">seq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 30</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">); </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">do</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> pg_isready</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -h</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 127.0.0.1</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -U</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">break</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  sleep</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">done</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> pg_isready</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -h</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 127.0.0.1</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -U</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sql</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> psql</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -U</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$@</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sql_stream</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -i</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> psql</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -U</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$@</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">bench</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> cp</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> take.sql</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;:/tmp/</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> exec</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> PGDATABASE=postgres</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$pg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> pgbench</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -U</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> postgres</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -f</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /tmp/take.sql</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 10</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -t</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 10</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$@</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> 2&gt;&amp;1</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> grep</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -E</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;actually|failed&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>39:[["$","$L6e","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$36:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6f"}}]}]]
+3a:["$","p","p-11",{"children":[["$","code","code-0",{"children":"bench"}]," runs a file as 10 clients at once, 10 times each: 100 takes from a pool of 100."]}]
+71:T4b8,<span class="line"><span class="prompt">$ </span><span class="typed">sql -c &quot;create table pool (id int primary key, free int); insert into pool values (1, 100)&quot;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">cat &gt; take.sql &lt;&lt;&#x27;S&#x27;</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">begin;</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">select free from pool where id = 1 \gset</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">update pool set free = :free - 1 where id = 1;</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">commit;</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">S</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">bench</span></span>
+<span class="line">number of transactions actually processed: 100/100</span>
+<span class="line">number of failed transactions: 0 (0.000%)</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sql -tc &quot;select free from pool&quot;</span></span>
+<span class="line">   90</span>3b:["$","$L70","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$71"}}]}]
+3c:["$","p","p-12",{"children":["(If the first command says it can't connect, wait a few seconds: the server is still starting. ",["$","code","code-0",{"children":"\\gset"}]," puts the answer into the variable ",["$","code","code-1",{"children":":free"}],".)"]}]
+3d:["$","p","p-13",{"children":["Here 100 were taken and 90 are left. The exact count and the number of retries below depend on timing. ",["$","strong","strong-0",{"children":"Ninety updates vanished, inside transactions, with no error."}]," Now fix it two ways."]}]
+3e:["$","p","p-14",{"children":[["$","strong","strong-0",{"children":"Lock first."}]," ",["$","code","code-0",{"children":"for update"}]," means \"I will change this row, so everybody else wait\":"]}]
+3f:["$","$L70","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sql -c &quot;update pool set free = 100&quot;</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sed -i &#x27;s/ .gset/ for update \\\\gset/&#x27; take.sql; bench; sql -tc &quot;select free from pool&quot;</span></span>\n<span class=\"line\">number of transactions actually processed: 100/100</span>\n<span class=\"line\">number of failed transactions: 0 (0.000%)</span>\n<span class=\"line\">    0</span>"}}]}]
+40:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"Or be strict, and retry."}]," No lock, but the serializable level:"]}]
+41:["$","$L70","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sql -c &quot;update pool set free = 100&quot;</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sed -i &#x27;s/ for update//; s/^begin;/begin isolation level serializable;/&#x27; take.sql; bench; sql -tc &quot;select free from pool&quot;</span></span>\n<span class=\"line\">number of transactions actually processed: 13/100</span>\n<span class=\"line\">number of failed transactions: 87 (87.000%)</span>\n<span class=\"line\">   87</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sql -c &quot;update pool set free = 100&quot;</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">bench --max-tries=100; sql -tc &quot;select free from pool&quot;</span></span>\n<span class=\"line\">number of transactions actually processed: 100/100</span>\n<span class=\"line\">number of failed transactions: 0 (0.000%)</span>\n<span class=\"line\">    0</span>"}}]}]
+42:["$","p","p-16",{"children":["In the first run 87 were refused, and the pool is still right: 13 taken, 87 left. Nothing was lost, because nothing was accepted wrongly. PostgreSQL's docs say it plainly: a program that uses this level ",["$","$L30","a-0",{"href":"https://www.postgresql.org/docs/current/transaction-iso.html","rel":"noreferrer","children":"must be ready to retry"}],"."]}]
+43:["$","p","p-17",{"children":["The level below, repeatable read, also refuses this one, because both change the ",["$","em","em-0",{"children":"same"}]," row. Serializable also catches conflicts between ",["$","em","em-1",{"children":"different"}]," rows, such as two doctors who each go off duty because the other is still on."]}]
+44:["$","p","p-18",{"children":["When all you need is a number that goes down, don't read it at all: ",["$","code","code-0",{"children":"update pool set free = free - 1 where id = 1 and free > 0"}]," does it in one statement."]}]
+45:["$","$L31","h2-3",{"id":"try-it-the-right-book","children":"Try it: the right book","as":"h2"}]
+46:["$","p","p-19",{"children":"Half a million events from 5,000 machines. Who did what, last?"}]
+72:T644,<span class="line"><span class="prompt">$ </span><span class="typed">sql -c &quot;create table events (id bigserial primary key, machine int, note text)&quot;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sql -c &quot;insert into events (machine, note) select i % 5000, &#x27;x&#x27; from generate_series(1, 500000) i; analyze events&quot;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">explain() { sql -tc &quot;explain (analyze, costs off, timing off, buffers off, summary off) select * from events where machine = 42 order by id desc limit 5&quot;; }</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">explain</span></span>
+<span class="line"> Limit (actual rows=5.00 loops=1)</span>
+<span class="line">   -&gt;  Index Scan Backward using events_pkey on events (actual rows=5.00 loops=1)</span>
+<span class="line">         Filter: (machine = 42)</span>
+<span class="line">         Rows Removed by Filter: 24954</span>
+<span class="line">         Index Searches: 1</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sql -c &quot;create index on events (machine, id)&quot;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">explain</span></span>
+<span class="line"> Limit (actual rows=5.00 loops=1)</span>
+<span class="line">   -&gt;  Index Scan Backward using events_machine_id_idx on events (actual rows=5.00 loops=1)</span>
+<span class="line">         Index Cond: (machine = 42)</span>
+<span class="line">         Index Searches: 1</span>47:["$","$L70","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$72"}}]}]
+48:["$","p","p-20",{"children":["It read 24,959 rows to give you 5. With an index on ",["$","code","code-0",{"children":"(machine, id)"}],", it goes to machine 42 and reads five in a row. The order of the two columns matters: ",["$","code","code-1",{"children":"(id, machine)"}]," would be the first book again."]}]
+49:["$","p","p-21",{"children":["$","strong","strong-0",{"children":"It isn't free:"}]}]
+4a:["$","$L70","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sql -tc &quot;select pg_size_pretty(pg_table_size(&#x27;events&#x27;)), pg_size_pretty(pg_indexes_size(&#x27;events&#x27;))&quot;</span></span>\n<span class=\"line\"> 21 MB          | 26 MB</span>"}}]}]
+4b:["$","p","p-22",{"children":"The indexes are now bigger than the data, and every insert has to write them all."}]
+4c:["$","$L31","h2-4",{"id":"try-it-a-queue-in-a-table","children":"Try it: a queue in a table","as":"h2"}]
+4d:["$","p","p-23",{"children":"Several workers want the next job, and no two may get the same. One takes a job and holds it for three seconds, while another asks:"}]
+4e:["$","$L70","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sql -c &quot;create table jobs as select i as id, &#x27;queued&#x27; as state from generate_series(1, 4) i&quot;</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">(echo &quot;begin; select id from jobs where state = &#x27;queued&#x27; order by id limit 1 for update skip locked;&quot;; sleep 3; echo &quot;commit;&quot;) | sql_stream -t &amp;</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sleep 1; sql -tc &quot;select id from jobs where state = &#x27;queued&#x27; order by id limit 1 for update skip locked&quot;; wait</span></span>\n<span class=\"line\">  1</span>\n<span class=\"line\"></span>\n<span class=\"line\">  2</span>"}}]}]
+4f:["$","p","p-24",{"children":["The second didn't wait and didn't get job 1. ",["$","$L30","a-0",{"href":"https://www.postgresql.org/docs/current/sql-select.html","rel":"noreferrer","children":["$","code","code-0",{"children":"skip locked"}]}]," steps over a row that somebody holds. If a worker dies, its transaction ends, and the job is free again. Many teams need no other queue than this."]}]
+50:["$","p","p-25",{"children":["This demo leaves out one step: a real worker writes ",["$","code","code-0",{"children":"state = 'done'"}]," before it commits, or the job is still ",["$","code","code-1",{"children":"queued"}]," and comes round again. The cost is a transaction that stays open as long as the job, so long jobs need another way, such as a lease."]}]
+51:["$","p","p-26",{"children":["Only the piped transaction uses ",["$","code","code-0",{"children":"sql_stream"}],", which reads stdin. Clean up the container by its returned ID and leave the root shell. If setup failed or the ID was lost, inspect the disposable lab before cleanup."]}]
+52:[["$","$L6e","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$36:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\">trap</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> -</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> EXIT</span></span>\n<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">finish_pg</span><span style=\"--shiki-light:#24292E;--shiki-dark:#E1E4E8\"> &amp;&amp; </span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\">exit</span></span>"}}]}]]
+53:["$","$L31","h2-5",{"id":"how-sqlite-protects-the-last-slot","children":"How SQLite protects the last slot","as":"h2"}]
+54:["$","$L73","diagram-0",{"chart":"flowchart LR\n    A[request] --> W\n    B[converger] --> W\n    C[reconciler] --> W[one lock, one writer:<br/>BEGIN IMMEDIATE]\n    W --> L[(WAL)]\n    L --> S[sync to disk]\n    S --> OK[only now: the answer]\n    R[lists, dashboard] --> RO[a read-only<br/>connection] --> L"}]
+55:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"Two requests can't both take the last slot, because there is one writer."}]," Every change takes one lock and opens with ",["$","$L30","a-0",{"href":"https://www.sqlite.org/lang_transaction.html","rel":"noreferrer","children":["$","code","code-0",{"children":"BEGIN IMMEDIATE"}]}],", which claims the right to write ",["$","em","em-0",{"children":"before"}]," the first read. The gap between reading and writing is still there. Nobody else can be in it. The grant, the slot's row, and its event are one transaction (",["$","$L30","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/store/store.py","rel":"noreferrer","children":"the store"}],")."]}]
+56:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"Rules live in the database too."}]," A unique index allows one live machine per name, and another allows one active operation per machine (",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/store/schema.sql","rel":"noreferrer","children":"the schema"}],"). If the code has a bug, the write fails. That is better than a second truth."]}]
+57:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"An answer waits for the disk."}]," SQLite's setting here (",["$","code","code-0",{"children":"synchronous = NORMAL"}],") may lose the last commits in a power cut. So hostbox syncs the log itself, once for many commits that arrive together, and tells you \"yes\" only after that."]}]
+58:["$","p","p-30",{"children":["SQLite's own page says ",["$","$L30","a-0",{"href":"https://www.sqlite.org/whentouse.html","rel":"noreferrer","children":"when that is the right choice"}],": data on the same computer as the program, and few writers at once. A server database starts to pay when programs on ",["$","em","em-0",{"children":"different"}]," computers write to the same data."]}]
+59:["$","$L31","h2-6",{"id":"slow-commits-and-a-growing-table","children":"Slow commits and a growing table","as":"h2"}]
+5a:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"The disk that stopped everything."}]," hostbox's server runs many requests on one thread, in turns. The database was called on that thread. That is fine while a write is quick. On a busy disk some were not, and then ",["$","em","em-0",{"children":"every"}]," request stood still, even \"are you alive?\"."]}]
+5b:["$","p","p-32",{"children":["Moving the writes to another thread was the plain part. A stall remained, and it was in ",["$","strong","strong-0",{"children":"reads"}],". By default Linux notes when a file was last read, and that note can wait for the disk's own log."]}]
+5c:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"On a busy disk, 12 runs a side"}],["$","th","th-1",{"children":"Before the last fix"}],["$","th","th-2",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Slowest \"are you alive?\", median run"}],["$","td","td-1",{"children":"41 ms"}],["$","td","td-2",{"children":"16 ms"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The same, worst run"}],["$","td","td-1",{"children":"1,409 ms"}],["$","td","td-2",{"children":"34 ms"}]]}]]}]]}]}]
+5d:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"A list that got slower with age."}]," A page of machines looked through the deleted ones too. It took 149 SQLite steps with 10 of them in the database, and 12,089 with 2,000. The page shown was the same. With the right index and question it is 106 steps, whatever the history. Ask of each list: does its cost grow with what I ",["$","em","em-0",{"children":"show"}],", or with what I ever ",["$","em","em-1",{"children":"stored"}],"?"]}]
+5e:["$","$L31","h2-7",{"id":"copies-what-a-second-one-gives-you","children":"Copies: what a second one gives you","as":"h2"}]
+5f:["$","p","p-34",{"children":["A ",["$","strong","strong-0",{"children":"replica"}]," is another server that replays the first one's log. It can answer reads, and it can take over."]}]
+60:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"You might expect"}],["$","th","th-1",{"children":"What you get"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"No data lost when the first one dies"}],["$","td","td-1",{"children":["By default PostgreSQL's copy is ",["$","$L30","a-0",{"href":"https://www.postgresql.org/docs/current/warm-standby.html#STREAMING-REPLICATION","rel":"noreferrer","children":"a little behind"}],". The last commits can be lost"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"\"Then make it wait for the copy\""}],["$","td","td-1",{"children":["You can (",["$","em","em-0",{"children":"synchronous"}]," replication). Each commit then costs a network trip, and stops if the copy is gone"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Read what I just wrote"}],["$","td","td-1",{"children":"Not from a copy that is behind"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"A backup"}],["$","td","td-1",{"children":["No. A wrong ",["$","code","code-0",{"children":"delete"}]," is copied in a moment. A backup is a copy ",["$","em","em-0",{"children":"from before"}]]}]]}]]}]]}]}]
+61:["$","p","p-35",{"children":["When one server can't hold the writes, you split the rows over several by some key. That is ",["$","strong","strong-0",{"children":"sharding"}],". Each question that crosses two shards gets hard, so it comes last, after better indexes, a bigger server, and replicas for reads."]}]
+62:["$","$L31","h2-8",{"id":"when-stricter-isolation-and-more-indexes-help","children":"When stricter isolation and more indexes help","as":"h2"}]
+63:["$","p","p-36",{"children":[["$","strong","strong-0",{"children":"Why not serializable everywhere?"}]," It is a good default if every caller can retry. Many can't: they already sent the e-mail."]}]
+64:["$","p","p-37",{"children":[["$","strong","strong-0",{"children":"Why not an index on every column?"}]," Each one is paid for at every write, in memory, and on disk. Add one for a question you really ask."]}]
+65:["$","p","p-38",{"children":[["$","strong","strong-0",{"children":"Why not a cache in front, when it is slow?"}]," A cache is a second truth that can be old. First look at the question with ",["$","code","code-0",{"children":"explain"}],". Going from 24,959 rows to 5 beats any cache."]}]
+66:["$","p","p-39",{"children":[["$","strong","strong-0",{"children":"Why not a NoSQL database, \"because it scales\"?"}]," You give up something by name, often joins or transactions across rows, and get easy splitting. Do it when you can say which one you give up, and why you need the splitting."]}]
+67:["$","$L31","h2-9",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+68:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"Two requests take the last seat inside transactions, and both succeed. How, and what are two fixes?"}],"\n",["$","li","li-1",{"children":"What does \"committed\" promise, and what can break that promise?"}],"\n",["$","li","li-2",{"children":["Why does an index on ",["$","code","code-0",{"children":"(machine, id)"}]," help \"the last five of one machine\", and one on ",["$","code","code-1",{"children":"(id, machine)"}]," not?"]}],"\n",["$","li","li-3",{"children":"You read your own write from a replica, and it isn't there. What happened, and what do you do?"}],"\n",["$","li","li-4",{"children":[["$","strong","strong-0",{"children":"A trade-off."}]," A service on one server uses SQLite and works well. Somebody wants to move it to PostgreSQL \"for production\". What do you ask, and when do you agree?"]}],"\n"]}]
+69:["$","$L74","fold-0",{"children":["$","$L75",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["At read committed, both read the row before either wrote it. Lock it with ",["$","code","code-0",{"children":"for update"}],", or use one statement that checks and changes, or use repeatable read or stricter, and retry. A unique constraint on the seat also stops the second."]}],"\n",["$","li","li-1",{"children":"That the change survives a crash. A disk that says \"synced\" too early breaks it, and so does a setting that skips the sync, or a failover to a copy that was behind."}],"\n",["$","li","li-2",{"children":"An index is sorted by its first column. The first one keeps all of machine 42 together, newest at one end. The second is in time order, so machine 42 is scattered."}],"\n",["$","li","li-3",{"children":"The copy was behind. Send that user's reads to the main server for a while, or wait until the copy has reached the position of your write."}],"\n",["$","li","li-4",{"children":["Ask how many programs write, from how many computers, and what must survive the loss of this one. SQLite has nothing to run, no network trip, and a backup is one file, made with ",["$","$L30","a-0",{"href":"https://www.sqlite.org/backup.html","rel":"noreferrer","children":"its backup command"}],". PostgreSQL gives many writers, a standby, and access over a network, and it needs somebody to run it. Agree when a second server must write, or when losing this server must not mean restoring from a backup."]}],"\n"]}],"\n"]}]}]
+6a:["$","p","p-40",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/16-services/","children":"16. Services that fail well"}],": the program in front of the database, and the callers that never wait politely."]}]
+6d:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

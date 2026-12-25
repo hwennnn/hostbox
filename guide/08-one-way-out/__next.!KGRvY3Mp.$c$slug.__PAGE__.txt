@@ -1,0 +1,504 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T4926,# 8. One way out
+
+A guest can download a package from `pypi.org` even though its DNS configuration is empty. When you tell the same program to skip the proxy, it can't even look up the name. Which computer made the connection to PyPI?
+
+By default, a hostbox machine has no network access. With an allowlist, the guest can reach an **egress proxy**. The proxy checks the hostname, resolves it and opens the outbound connection. You'll follow a request on both sides of the proxy.
+
+**Allow about 15 minutes.** You'll need [chapter 2](/hostbox/guide/02-what-a-container-is/) for namespaces, [chapter 4](/hostbox/guide/04-what-a-microvm-is/), and the same lab. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## Why an IP address is a poor rule for a website
+
+The agent needs to download packages. If someone takes control of the agent, unrestricted network access would also let them send your files to a server they control.
+
+A firewall that knows only addresses doesn't help much:
+
+| The rule you want | What a firewall sees |
+|---|---|
+| Allow `pypi.org` | An address. It changes, and thousands of other sites may share it |
+| No DNS tricks | A query to a normal DNS server. The *name* asked for can carry stolen data |
+| Nothing on my own network, such as a fictional printer | `192.168.1.10`, or a public name that somebody pointed at it |
+| Not the cloud's keys | `169.254.169.254`, below |
+
+**The metadata address.** On most clouds, any program on a server can ask `http://169.254.169.254` who it is, and [on AWS that can include the server's own credentials](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html). (Newer setups ask for a token first. Any program can get that too.) It is handy for you. For a guest it is a free key to your account.
+
+## Network namespaces, packet filters and the proxy
+
+**A network namespace** has its own cards, its own routes, and its own firewall. A new one has only `lo`, switched off. That is not a rule that blocks things. There is nothing there to send with.
+
+**Cables you can make.** Linux has two kinds that matter here:
+
+| | It is | One end | The other end |
+|---|---|---|---|
+| **veth** | A cable with two plugs | A network card in one namespace | A network card in another |
+| **tap** | A cable with a program on one end | A network card in a namespace | A file that a program, such as Firecracker, reads and writes |
+
+**nftables** is the firewall. [A rule hangs on a hook](https://wiki.nftables.org/wiki-nftables/index.php/Netfilter_hooks), a fixed place that packets pass:
+
+| Hook | Packets that |
+|---|---|
+| `input` | Are for this namespace |
+| `forward` | Only pass through it |
+| `output` | A program here is sending |
+
+(A fourth, `prerouting`, comes before all of them.)
+
+**A proxy that is told names.** A browser behind a company proxy doesn't look up `pypi.org`. It connects to the proxy and says [`CONNECT pypi.org:443`](https://www.rfc-editor.org/rfc/rfc9110.html#name-connect). The proxy opens the connection, and then copies bytes. So the thing that decides sees the **name**, and the guest needs no DNS.
+
+## Try it: ask politely, then don't
+
+In the lab, as root, clear connection overrides and check the local host. Keep this shell open. Save the new machine's ID for every step, including cleanup. If creation fails or prints no ID, stop here.
+
+```console
+# unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1
+# hostbox-lab status --host .
+# web_id=$(reply=$(hostbox-lab create --name web --disk-gib 1 --egress allowlist --allow pypi.org --host . --json) && printf '%s' "$reply" | jq -er '.id | select(startswith("m_"))')
+# printf '%s\n' "$web_id"
+m_…
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS -o /dev/null -w "%{http_code}\n" https://pypi.org/simple/pip/'
+200
+```
+
+It works, with nothing special in the command. Look at why:
+
+```console
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'ls /sys/class/net; echo $https_proxy; wc -c /etc/resolv.conf'
+eth0
+lo
+http://10.201.0.2:3128
+0 /etc/resolv.conf
+```
+
+A network card, a proxy in the environment, and an **empty** DNS file. Now try to get around it. The messages below abbreviate the ID as `m_…`. Leave the allowlist unchanged.
+
+```console
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS https://example.com/'
+curl: (56) CONNECT tunnel failed, response 403
+hostbox: the egress proxy refused example.com:443 while this ran, which may be why it failed. If its list was why, hostbox set m_… --allow example.com adds it. hostbox egress m_… lists its connections.
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS https://1.1.1.1/'
+curl: (56) CONNECT tunnel failed, response 403
+hostbox: the egress proxy refused 1.1.1.1:443 while this ran, which may be why it failed. The proxy reaches only hostnames on port 443, whatever the list. hostbox egress m_… lists its connections.
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS --noproxy "*" https://pypi.org/'
+curl: (6) Could not resolve host: pypi.org
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS --noproxy "*" http://169.254.169.254/'
+curl: (7) Failed to connect to 169.254.169.254 port 80 after 0 ms: Could not connect to server
+# hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS --noproxy "*" -m 3 http://10.201.0.2:22/'
+curl: (28) Connection timed out after 3002 milliseconds
+```
+
+Five refusals, by four different things. That is worth a table:
+
+| Tried | Stopped by | How you can tell |
+|---|---|---|
+| A name that is not on the list | The proxy | `403` |
+| An address instead of a name | The proxy | `403` |
+| Without the proxy, by name | There is no DNS | "Could not resolve" |
+| Without the proxy, by address | There is no route | Failed after **0 ms**: the guest's own kernel had nowhere to send it |
+| Another port on the proxy | The firewall | A **timeout**: the packet left, and was dropped without a word |
+
+**Three ways to fail.** `curl` says "could not connect" for two different things. Python shows the kernel's own words. Save this as `why.py`:
+
+```python
+import socket
+for address in ("169.254.169.254", 80), ("127.0.0.1", 81), ("10.201.0.2", 22):
+    try:
+        socket.create_connection(address, timeout=3)
+    except OSError as error:
+        print(address, error)
+```
+
+```console
+# hostbox-lab push --host . "${web_id:?create web first}" why.py; hostbox-lab exec --host . "${web_id:?create web first}" -- 'python3 why.py'
+('169.254.169.254', 80) [Errno 101] Network is unreachable
+('127.0.0.1', 81) [Errno 111] Connection refused
+('10.201.0.2', 22) timed out
+```
+
+| The kernel says | What happened to the packet |
+|---|---|
+| Unreachable | It was never sent. There is no route |
+| Refused | **It arrived.** A computer answered: nobody listens on that port |
+| Timed out | It was sent, and something dropped it without a word |
+
+The middle one is the one to fear, and chapter 9 needs it.
+
+**One more, for the sly.** Ask for the allowed name, and then speak to a different one inside the tunnel. Save this as `sni.py`:
+
+```python
+import socket, ssl
+raw = socket.create_connection(("10.201.0.2", 3128))
+raw.sendall(b"CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org:443\r\n\r\n")
+print(raw.recv(200))
+ssl.create_default_context().wrap_socket(raw, server_hostname="example.com")
+```
+
+```console
+# hostbox-lab push --host . "${web_id:?create web first}" sni.py; hostbox-lab exec --host . "${web_id:?create web first}" -- 'python3 sni.py 2>&1 | grep -v "^ "'
+b'HTTP/1.1 200 Connection established\r\n\r\n'
+Traceback (most recent call last):
+ssl.SSLEOFError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1029)
+# hostbox-lab egress --host . "${web_id:?create web first}"
+AT                    HOST         PORT  RESULT   OUT   IN
+2026-12-23T08:29:40Z  pypi.org     443   refused  0     0
+2026-12-23T08:29:36Z  1.1.1.1      443   refused  0     0
+2026-12-23T08:29:36Z  example.com  443   refused  0     0
+2026-12-23T08:29:36Z  pypi.org     443   allowed  1914  118751
+```
+
+The top line is this one. The proxy said yes, then read the first message of the TLS handshake, which carries the server's name in the clear. The names didn't match, so it hung up. (One big hosting company can serve both names from one address. Without this check, the first name would open the door to the second.)
+
+## How the egress proxy checks a destination
+
+Every machine has a namespace of its own, and so does the proxy. Follow the arrows from the left:
+
+```mermaid
+flowchart LR
+    subgraph vm[the guest]
+        E["eth0<br/>10.201.0.3"]
+    end
+    subgraph m["namespace hostbox-uid"]
+        T[tap0] <-->|"tc: copy every frame across"| V[veth0]
+    end
+    subgraph p["namespace hostbox-egress-…"]
+        H["hb-uid<br/>10.201.0.2"] --> X["the proxy<br/>port 3128"]
+        X --> O["out"]
+    end
+    subgraph h[the host]
+        L["hostbox-p…"] --> N["nftables:<br/>drop to the host,<br/>drop to 169.254.0.0/16,<br/>NAT the rest"]
+    end
+    E <-->|Firecracker| T
+    V <-->|cable| H
+    O <-->|cable| L
+    N --> W((internet))
+```
+
+| Stage | Its job | The code |
+|---|---|---|
+| The machine's namespace | Holds two cards and **no address**. [`tc`](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) moves each frame from one to the other. There is nothing in it to attack or to talk to | [`joined`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/microvm_net.py) |
+| The proxy's namespace | Takes only TCP to 3128 from a machine, forwards **nothing**, and lets only the proxy's own uid send | `TABLE`, in the [same file](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/microvm_net.py) |
+| The proxy | Reads names and decides | [`proxy.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/egress/proxy.py) |
+| The host's firewall | Drops anything from hostbox's networks to the host itself and to `169.254.0.0/16` | `FIREWALL`, in [`units.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/host/units.py) |
+
+See the middle one yourself:
+
+```console
+# proxy=$(ip netns | awk '/^hostbox-egress-/{name=$1; n++} END {if (n!=1) exit 1; print name}') || exit 1
+# ip netns exec "$proxy" nft list ruleset
+table inet hostbox {
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		fib saddr . iif oif missing drop
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		iifname "hb*" tcp dport 3128 accept
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+		ct state established,related accept
+		oifname "out" meta skuid 1075000005 accept
+	}
+}
+```
+
+Three of the four chains say **drop** first, and then list the exceptions:
+
+| Line | In plain words |
+|---|---|
+| `fib saddr . iif oif missing drop` | Drop a packet whose sender's address doesn't belong on the card it came from |
+| `ct state established,related accept` | Let the answers through, for a connection that is already open |
+| `iifname "hb*" tcp dport 3128 accept` | From a machine, only the proxy's port |
+| `forward … policy drop`, and nothing else | Two machines whose cables both end here can't reach each other |
+| `meta skuid 1075000005 accept` | Only this one user, the proxy, may send anything out |
+
+**What the proxy checks,** in order: the machine this connection comes from, `CONNECT` and port 443, a name and not an address, a name on *this* machine's list. Then it looks the name up, and refuses any address that is not public ([`refused_address`](https://github.com/hwennnn/hostbox/blob/main/hostbox/egress/proxy.py)). For the printer at `192.168.1.10`, this check is the only wall: the host's firewall protects the host and `169.254.0.0/16`, and not the rest of your network. It connects to the very address it checked. If it looked the name up twice, somebody who controls the name could answer differently the second time.
+
+## Try it: follow one request out
+
+Listen on every card in the proxy's namespace at once and run the first `curl` again. GNU `timeout` sends INT to its capture after ten seconds. Wait for that job alone. Exit 124 means the timer expired.
+
+The trace below uses documentation addresses for the proxy's outbound interface (`192.0.2.10`), its DNS resolver (`198.51.100.53`) and the server (`203.0.113.80`). The temporary ports are examples too. The guest network, service ports, packet order and byte counts are unchanged. The real server passed the proxy's public address check. The example addresses would fail it.
+
+```console
+# trace_dir=$(mktemp -d) || exit 1
+# timeout --foreground -s INT 10 ip netns exec "${proxy:?check namespace first}" tcpdump -nn -l -q -t -i any 'tcp or port 53' > "$trace_dir/trace" &
+# capture=$!
+# sleep 1; hostbox-lab exec --host . "${web_id:?create web first}" -- 'curl -sS -o /dev/null -w "%{http_code}\n" https://pypi.org/simple/pip/'
+200
+# wait "$capture" || test "$?" = 124 || exit 1
+# finished_trace=$trace_dir
+# grep -v "tcp 0$" "$trace_dir/trace" | head -8
+hb1075000004 In  IP 10.201.0.3.51001 > 10.201.0.2.3128: tcp 108
+out   Out IP 192.0.2.10.51002 > 198.51.100.53.53: UDP, length 26
+out   Out IP 192.0.2.10.51002 > 198.51.100.53.53: UDP, length 26
+out   In  IP 198.51.100.53.53 > 192.0.2.10.51002: UDP, length 26
+out   In  IP 198.51.100.53.53 > 192.0.2.10.51002: UDP, length 122
+hb1075000004 Out IP 10.201.0.2.3128 > 10.201.0.3.51001: tcp 39
+hb1075000004 In  IP 10.201.0.3.51001 > 10.201.0.2.3128: tcp 1568
+out   Out IP 192.0.2.10.51003 > 203.0.113.80.443: tcp 1568
+```
+
+(`grep` drops the packets with no data in them.) The first word is the card: `hb…` is the guest's cable, and `out` is the way out. `198.51.100.53` stands for the lab's DNS server. The proxy may talk to it. A guest may not. Step by step:
+
+1. The guest sends 108 bytes to the proxy: `CONNECT pypi.org:443`.
+2. **The proxy** asks DNS, twice: once for IPv4 and once for IPv6.
+3. It answers the guest with 39 bytes: `200 Connection established`. It has not connected to anything yet.
+4. The guest sends 1,568 bytes, the TLS hello with the name in it. The proxy reads the name.
+5. Only then does it connect, and pass on the same 1,568 bytes.
+
+Look at the addresses: `10.201.0.3`, the guest, is on no line that *starts* with `out`. **The guest's packets never leave.** There are two connections, and the proxy stands between them. The raw trace can reveal real addresses. After the timed job finishes, delete the private copy. Remove only the machine whose ID you saved in this shell.
+
+```sh
+test -n "${finished_trace:-}" && rm -- "$finished_trace/trace" && rmdir "$finished_trace"
+test -n "${web_id:-}" && hostbox-lab rm --host . "$web_id" --yes
+```
+
+## On Docker
+
+| | Firecracker | Docker |
+|---|---|---|
+| The cable | tap, `tc`, veth | One internal Docker network for each machine |
+| The proxy | A process on the host, with no capabilities, in its own namespace | The same code, in a container |
+| DNS | None: an empty file | The engine puts a resolver in every container, so hostbox cuts the route to it |
+| The host's firewall | The same table | The same table |
+
+## DNS leaks and missing firewall rules
+
+**The resolver that knew too much.** A Docker container on a private network still has the engine's DNS at `127.0.0.11`. It wouldn't answer for outside names. But ask it backwards, "who is 10.201.0.2?", and it gave the proxy's container name, which holds the install's id. hostbox cut the resolver off, and the leak came back in 1 of 20 starts: another machine's launch could join the proxy to a new network *before* the cut.
+
+**The machine that woke up and couldn't call.** After a resume, the first connection took from 17 to over 50 seconds. A network card has a hardware address, and the guest remembers its neighbour's. hostbox made a new cable at each resume, with a new random address. So the woken guest kept calling a neighbour that had moved.
+
+| | Before | Now |
+|---|---|---|
+| The order "cut, then join" | One place kept it, others did not | Every path that joins the proxy checks first |
+| The proxy's hardware address | Random, for each launch | Made from the machine's network number, always the same |
+| First connection after a resume | 17 to over 50 s | 0.8 to 1.4 s |
+
+**The firewall somebody else deleted.** Another tool on the host can run `nft flush ruleset`, and hostbox's rules are gone with it. hostboxd puts its tables back [within 2 seconds](/hostbox/spec/isolation/#when-another-tool-removes-the-table). A wall made of rules needs somebody to keep looking at it.
+
+## What a hostname allowlist can enforce
+
+**Why not just allow the addresses of `pypi.org` in the firewall?** They change, and they are shared. An address is where a site is today. The name is what you meant.
+
+**Why not give the guest DNS, and filter the names?** DNS is itself a way out. A lookup of `my-stolen-key.evil.example` delivers the key to whoever runs `evil.example`, before any connection is made.
+
+**Why not read inside the TLS?** hostbox does, in one case: when you gave the machine a secret for that host, so the proxy can swap a placeholder for the real key ([the spec](/hostbox/spec/security/#egress)). For everything else it only passes bytes. Reading everything would put every password of every guest in one process.
+
+**What it doesn't stop.** An allowed host can receive stolen data. If `pypi.org` is on the list, something could be uploaded to `pypi.org`. The list decides *where*, and never *what*. Keep it short.
+
+## Check yourself
+
+1. Three connects fail: unreachable, refused, timed out. Which one shows that a packet got all the way to somebody?
+2. `forward` is `drop` in the proxy's namespace, and yet `pypi.org` answers. How?
+3. Somebody owns `evil.example`, gets you to allow it, and points it at `169.254.169.254`. Name the two places that stop it.
+
+<details>
+<summary>Answers</summary>
+
+1. Refused. Unreachable means it was never sent, and timed out means it was dropped, or lost, on the way.
+2. Nothing is forwarded. The guest's connection *ends* at the proxy (`input`), and the proxy opens one of its own (`output`).
+3. The proxy refuses an address that is not public. If that failed, the host's firewall drops everything from hostbox to `169.254.0.0/16`.
+
+</details>
+
+**Next:** [9. The wall, and how you know it holds](/hostbox/guide/09-the-wall/): all these walls were claims. This is how they are attacked.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/08-one-way-out/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#why-an-ip-address-is-a-poor-rule-for-a-website","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why an IP address is a poor rule for a website"}}]},{"url":"#network-namespaces-packet-filters-and-the-proxy","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Network namespaces, packet filters and the proxy"}}]},{"url":"#try-it-ask-politely-then-dont","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: ask politely, then don't"}}]},{"url":"#how-the-egress-proxy-checks-a-destination","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How the egress proxy checks a destination"}}]},{"url":"#try-it-follow-one-request-out","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: follow one request out"}}]},{"url":"#on-docker","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"On Docker"}}]},{"url":"#dns-leaks-and-missing-firewall-rules","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"DNS leaks and missing firewall rules"}}]},{"url":"#what-a-hostname-allowlist-can-enforce","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What a hostname allowlist can enforce"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"8. One way out"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/08-one-way-out.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/08-one-way-out","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"8. One way out · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+6a:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+6b:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 8 of 20 · about 15 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/08-one-way-out/","title":"8. One way out"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":["A guest can download a package from ",["$","code","code-0",{"children":"pypi.org"}]," even though its DNS configuration is empty. When you tell the same program to skip the proxy, it can't even look up the name. Which computer made the connection to PyPI?"]}],"\n",["$","p","p-1",{"children":["By default, a hostbox machine has no network access. With an allowlist, the guest can reach an ",["$","strong","strong-0",{"children":"egress proxy"}],". The proxy checks the hostname, resolves it and opens the outbound connection. You'll follow a request on both sides of the proxy."]}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 15 minutes."}]," You'll need ",["$","$L30","a-0",{"href":"/guide/02-what-a-container-is/","children":"chapter 2"}]," for namespaces, ",["$","$L30","a-1",{"href":"/guide/04-what-a-microvm-is/","children":"chapter 4"}],", and the same lab. Use ",["$","$L30","a-2",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"why-an-ip-address-is-a-poor-rule-for-a-website","children":"Why an IP address is a poor rule for a website","as":"h2"}],"\n",["$","p","p-3",{"children":"The agent needs to download packages. If someone takes control of the agent, unrestricted network access would also let them send your files to a server they control."}],"\n",["$","p","p-4",{"children":"A firewall that knows only addresses doesn't help much:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The rule you want"}],["$","th","th-1",{"children":"What a firewall sees"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["Allow ",["$","code","code-0",{"children":"pypi.org"}]]}],["$","td","td-1",{"children":"An address. It changes, and thousands of other sites may share it"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"No DNS tricks"}],["$","td","td-1",{"children":["A query to a normal DNS server. The ",["$","em","em-0",{"children":"name"}]," asked for can carry stolen data"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Nothing on my own network, such as a fictional printer"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"192.168.1.10"}],", or a public name that somebody pointed at it"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Not the cloud's keys"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"169.254.169.254"}],", below"]}]]}]]}]]}]}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"The metadata address."}]," On most clouds, any program on a server can ask ",["$","code","code-0",{"children":"http://169.254.169.254"}]," who it is, and ",["$","$L30","a-0",{"href":"https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html","rel":"noreferrer","children":"on AWS that can include the server's own credentials"}],". (Newer setups ask for a token first. Any program can get that too.) It is handy for you. For a guest it is a free key to your account."]}],"\n",["$","$L31","h2-1",{"id":"network-namespaces-packet-filters-and-the-proxy","children":"Network namespaces, packet filters and the proxy","as":"h2"}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"A network namespace"}]," has its own cards, its own routes, and its own firewall. A new one has only ",["$","code","code-0",{"children":"lo"}],", switched off. That is not a rule that blocks things. There is nothing there to send with."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Cables you can make."}]," Linux has two kinds that matter here:"]}],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69"]}]
+1f:["$","$L6a",null,{"url":"/guide/08-one-way-out/","title":"8. One way out"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L6b",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@6c"}]}]
+2d:true
+6d:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+70:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+76:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+7a:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+7b:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"It is"}],["$","th","th-2",{"children":"One end"}],["$","th","th-3",{"children":"The other end"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"veth"}]}],["$","td","td-1",{"children":"A cable with two plugs"}],["$","td","td-2",{"children":"A network card in one namespace"}],["$","td","td-3",{"children":"A network card in another"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"tap"}]}],["$","td","td-1",{"children":"A cable with a program on one end"}],["$","td","td-2",{"children":"A network card in a namespace"}],["$","td","td-3",{"children":"A file that a program, such as Firecracker, reads and writes"}]]}]]}]]}]}]
+33:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"nftables"}]," is the firewall. ",["$","$L30","a-0",{"href":"https://wiki.nftables.org/wiki-nftables/index.php/Netfilter_hooks","rel":"noreferrer","children":"A rule hangs on a hook"}],", a fixed place that packets pass:"]}]
+34:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Hook"}],["$","th","th-1",{"children":"Packets that"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"input"}]}],["$","td","td-1",{"children":"Are for this namespace"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"forward"}]}],["$","td","td-1",{"children":"Only pass through it"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"output"}]}],["$","td","td-1",{"children":"A program here is sending"}]]}]]}]]}]}]
+35:["$","p","p-9",{"children":["(A fourth, ",["$","code","code-0",{"children":"prerouting"}],", comes before all of them.)"]}]
+36:["$","p","p-10",{"children":[["$","strong","strong-0",{"children":"A proxy that is told names."}]," A browser behind a company proxy doesn't look up ",["$","code","code-0",{"children":"pypi.org"}],". It connects to the proxy and says ",["$","$L30","a-0",{"href":"https://www.rfc-editor.org/rfc/rfc9110.html#name-connect","rel":"noreferrer","children":["$","code","code-0",{"children":"CONNECT pypi.org:443"}]}],". The proxy opens the connection, and then copies bytes. So the thing that decides sees the ",["$","strong","strong-1",{"children":"name"}],", and the guest needs no DNS."]}]
+37:["$","$L31","h2-2",{"id":"try-it-ask-politely-then-dont","children":"Try it: ask politely, then don't","as":"h2"}]
+38:["$","p","p-11",{"children":"In the lab, as root, clear connection overrides and check the local host. Keep this shell open. Save the new machine's ID for every step, including cleanup. If creation fails or prints no ID, stop here."}]
+6e:T422,<span class="line"><span class="prompt"># </span><span class="typed">unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab status --host .</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">web_id=$(reply=$(hostbox-lab create --name web --disk-gib 1 --egress allowlist --allow pypi.org --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;)</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">printf &#x27;%s\n&#x27; &quot;$web_id&quot;</span></span>
+<span class="line">m_…</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS -o /dev/null -w &quot;%{http_code}\n&quot; https://pypi.org/simple/pip/&#x27;</span></span>
+<span class="line">200</span>39:["$","$L6d","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6e"}}]}]
+3a:["$","p","p-12",{"children":"It works, with nothing special in the command. Look at why:"}]
+3b:["$","$L6d","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;ls /sys/class/net; echo $https_proxy; wc -c /etc/resolv.conf&#x27;</span></span>\n<span class=\"line\">eth0</span>\n<span class=\"line\">lo</span>\n<span class=\"line\">http://10.201.0.2:3128</span>\n<span class=\"line\">0 /etc/resolv.conf</span>"}}]}]
+3c:["$","p","p-13",{"children":["A network card, a proxy in the environment, and an ",["$","strong","strong-0",{"children":"empty"}]," DNS file. Now try to get around it. The messages below abbreviate the ID as ",["$","code","code-0",{"children":"m_…"}],". Leave the allowlist unchanged."]}]
+6f:T77e,<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS https://example.com/&#x27;</span></span>
+<span class="line">curl: (56) CONNECT tunnel failed, response 403</span>
+<span class="line">hostbox: the egress proxy refused example.com:443 while this ran, which may be why it failed. If its list was why, hostbox set m_… --allow example.com adds it. hostbox egress m_… lists its connections.</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS https://1.1.1.1/&#x27;</span></span>
+<span class="line">curl: (56) CONNECT tunnel failed, response 403</span>
+<span class="line">hostbox: the egress proxy refused 1.1.1.1:443 while this ran, which may be why it failed. The proxy reaches only hostnames on port 443, whatever the list. hostbox egress m_… lists its connections.</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS --noproxy &quot;*&quot; https://pypi.org/&#x27;</span></span>
+<span class="line">curl: (6) Could not resolve host: pypi.org</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS --noproxy &quot;*&quot; http://169.254.169.254/&#x27;</span></span>
+<span class="line">curl: (7) Failed to connect to 169.254.169.254 port 80 after 0 ms: Could not connect to server</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS --noproxy &quot;*&quot; -m 3 http://10.201.0.2:22/&#x27;</span></span>
+<span class="line">curl: (28) Connection timed out after 3002 milliseconds</span>3d:["$","$L6d","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6f"}}]}]
+3e:["$","p","p-14",{"children":"Five refusals, by four different things. That is worth a table:"}]
+3f:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Tried"}],["$","th","th-1",{"children":"Stopped by"}],["$","th","th-2",{"children":"How you can tell"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"A name that is not on the list"}],["$","td","td-1",{"children":"The proxy"}],["$","td","td-2",{"children":["$","code","code-0",{"children":"403"}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"An address instead of a name"}],["$","td","td-1",{"children":"The proxy"}],["$","td","td-2",{"children":["$","code","code-0",{"children":"403"}]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Without the proxy, by name"}],["$","td","td-1",{"children":"There is no DNS"}],["$","td","td-2",{"children":"\"Could not resolve\""}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Without the proxy, by address"}],["$","td","td-1",{"children":"There is no route"}],["$","td","td-2",{"children":["Failed after ",["$","strong","strong-0",{"children":"0 ms"}],": the guest's own kernel had nowhere to send it"]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Another port on the proxy"}],["$","td","td-1",{"children":"The firewall"}],["$","td","td-2",{"children":["A ",["$","strong","strong-0",{"children":"timeout"}],": the packet left, and was dropped without a word"]}]]}]]}]]}]}]
+40:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"Three ways to fail."}]," ",["$","code","code-0",{"children":"curl"}]," says \"could not connect\" for two different things. Python shows the kernel's own words. Save this as ",["$","code","code-1",{"children":"why.py"}],":"]}]
+71:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>72:T94f,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> socket</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">for</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> address </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">in</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> (</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;169.254.169.254&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">80</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">), (</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;127.0.0.1&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">81</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">), (</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;10.201.0.2&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">22</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">):</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">    try</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">        socket.create_connection(address, </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">timeout</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">    except</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> OSError</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> as</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> error:</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">        print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(address, error)</span></span>41:[["$","$L70","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"$71","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$72"}}]}]]
+42:["$","$L6d","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab push --host . &quot;${web_id:?create web first}&quot; why.py; hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;python3 why.py&#x27;</span></span>\n<span class=\"line\">(&#x27;169.254.169.254&#x27;, 80) [Errno 101] Network is unreachable</span>\n<span class=\"line\">(&#x27;127.0.0.1&#x27;, 81) [Errno 111] Connection refused</span>\n<span class=\"line\">(&#x27;10.201.0.2&#x27;, 22) timed out</span>"}}]}]
+43:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The kernel says"}],["$","th","th-1",{"children":"What happened to the packet"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Unreachable"}],["$","td","td-1",{"children":"It was never sent. There is no route"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Refused"}],["$","td","td-1",{"children":[["$","strong","strong-0",{"children":"It arrived."}]," A computer answered: nobody listens on that port"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Timed out"}],["$","td","td-1",{"children":"It was sent, and something dropped it without a word"}]]}]]}]]}]}]
+44:["$","p","p-16",{"children":"The middle one is the one to fear, and chapter 9 needs it."}]
+45:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"One more, for the sly."}]," Ask for the allowed name, and then speak to a different one inside the tunnel. Save this as ",["$","code","code-0",{"children":"sni.py"}],":"]}]
+73:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>74:T815,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> socket, ssl</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">raw </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> socket.create_connection((</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;10.201.0.2&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3128</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">raw.sendall(</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">b</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;CONNECT pypi.org:443 HTTP/1.1</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\r\n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">Host: pypi.org:443</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\r\n\r\n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(raw.recv(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">200</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">ssl.create_default_context().wrap_socket(raw, </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">server_hostname</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;example.com&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>46:[["$","$L70","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$41:0:props:style","tabIndex":"0","icon":"$73","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$74"}}]}]]
+75:T475,<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab push --host . &quot;${web_id:?create web first}&quot; sni.py; hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;python3 sni.py 2&gt;&amp;1 | grep -v &quot;^ &quot;&#x27;</span></span>
+<span class="line">b&#x27;HTTP/1.1 200 Connection established\r\n\r\n&#x27;</span>
+<span class="line">Traceback (most recent call last):</span>
+<span class="line">ssl.SSLEOFError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1029)</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab egress --host . &quot;${web_id:?create web first}&quot;</span></span>
+<span class="line">AT                    HOST         PORT  RESULT   OUT   IN</span>
+<span class="line">2026-12-23T08:29:40Z  pypi.org     443   refused  0     0</span>
+<span class="line">2026-12-23T08:29:36Z  1.1.1.1      443   refused  0     0</span>
+<span class="line">2026-12-23T08:29:36Z  example.com  443   refused  0     0</span>
+<span class="line">2026-12-23T08:29:36Z  pypi.org     443   allowed  1914  118751</span>47:["$","$L6d","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$75"}}]}]
+48:["$","p","p-18",{"children":"The top line is this one. The proxy said yes, then read the first message of the TLS handshake, which carries the server's name in the clear. The names didn't match, so it hung up. (One big hosting company can serve both names from one address. Without this check, the first name would open the door to the second.)"}]
+49:["$","$L31","h2-3",{"id":"how-the-egress-proxy-checks-a-destination","children":"How the egress proxy checks a destination","as":"h2"}]
+4a:["$","p","p-19",{"children":"Every machine has a namespace of its own, and so does the proxy. Follow the arrows from the left:"}]
+4b:["$","$L76","diagram-0",{"chart":"flowchart LR\n    subgraph vm[the guest]\n        E[\"eth0<br/>10.201.0.3\"]\n    end\n    subgraph m[\"namespace hostbox-uid\"]\n        T[tap0] <-->|\"tc: copy every frame across\"| V[veth0]\n    end\n    subgraph p[\"namespace hostbox-egress-…\"]\n        H[\"hb-uid<br/>10.201.0.2\"] --> X[\"the proxy<br/>port 3128\"]\n        X --> O[\"out\"]\n    end\n    subgraph h[the host]\n        L[\"hostbox-p…\"] --> N[\"nftables:<br/>drop to the host,<br/>drop to 169.254.0.0/16,<br/>NAT the rest\"]\n    end\n    E <-->|Firecracker| T\n    V <-->|cable| H\n    O <-->|cable| L\n    N --> W((internet))"}]
+4c:["$","div","table-5",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Stage"}],["$","th","th-1",{"children":"Its job"}],["$","th","th-2",{"children":"The code"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The machine's namespace"}],["$","td","td-1",{"children":["Holds two cards and ",["$","strong","strong-0",{"children":"no address"}],". ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man8/tc-mirred.8.html","rel":"noreferrer","children":["$","code","code-0",{"children":"tc"}]}]," moves each frame from one to the other. There is nothing in it to attack or to talk to"]}],["$","td","td-2",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/microvm_net.py","rel":"noreferrer","children":["$","code","code-0",{"children":"joined"}]}]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The proxy's namespace"}],["$","td","td-1",{"children":["Takes only TCP to 3128 from a machine, forwards ",["$","strong","strong-0",{"children":"nothing"}],", and lets only the proxy's own uid send"]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"TABLE"}],", in the ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/microvm_net.py","rel":"noreferrer","children":"same file"}]]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The proxy"}],["$","td","td-1",{"children":"Reads names and decides"}],["$","td","td-2",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/egress/proxy.py","rel":"noreferrer","children":["$","code","code-0",{"children":"proxy.py"}]}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"The host's firewall"}],["$","td","td-1",{"children":["Drops anything from hostbox's networks to the host itself and to ",["$","code","code-0",{"children":"169.254.0.0/16"}]]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"FIREWALL"}],", in ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/host/units.py","rel":"noreferrer","children":["$","code","code-0",{"children":"units.py"}]}]]}]]}]]}]]}]}]
+4d:["$","p","p-20",{"children":"See the middle one yourself:"}]
+77:T61c,<span class="line"><span class="prompt"># </span><span class="typed">proxy=$(ip netns | awk &#x27;/^hostbox-egress-/{name=$1; n++} END {if (n!=1) exit 1; print name}&#x27;) || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">ip netns exec &quot;$proxy&quot; nft list ruleset</span></span>
+<span class="line">table inet hostbox {</span>
+<span class="line">	chain prerouting {</span>
+<span class="line">		type filter hook prerouting priority raw; policy accept;</span>
+<span class="line">		fib saddr . iif oif missing drop</span>
+<span class="line">	}</span>
+<span class="line"></span>
+<span class="line">	chain input {</span>
+<span class="line">		type filter hook input priority filter; policy drop;</span>
+<span class="line">		iifname &quot;lo&quot; accept</span>
+<span class="line">		ct state established,related accept</span>
+<span class="line">		iifname &quot;hb*&quot; tcp dport 3128 accept</span>
+<span class="line">	}</span>
+<span class="line"></span>
+<span class="line">	chain forward {</span>
+<span class="line">		type filter hook forward priority filter; policy drop;</span>
+<span class="line">	}</span>
+<span class="line"></span>
+<span class="line">	chain output {</span>
+<span class="line">		type filter hook output priority filter; policy drop;</span>
+<span class="line">		oifname &quot;lo&quot; accept</span>
+<span class="line">		ct state established,related accept</span>
+<span class="line">		oifname &quot;out&quot; meta skuid 1075000005 accept</span>
+<span class="line">	}</span>
+<span class="line">}</span>4e:["$","$L6d","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$77"}}]}]
+4f:["$","p","p-21",{"children":["Three of the four chains say ",["$","strong","strong-0",{"children":"drop"}]," first, and then list the exceptions:"]}]
+50:["$","div","table-6",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Line"}],["$","th","th-1",{"children":"In plain words"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"fib saddr . iif oif missing drop"}]}],["$","td","td-1",{"children":"Drop a packet whose sender's address doesn't belong on the card it came from"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"ct state established,related accept"}]}],["$","td","td-1",{"children":"Let the answers through, for a connection that is already open"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"iifname \"hb*\" tcp dport 3128 accept"}]}],["$","td","td-1",{"children":"From a machine, only the proxy's port"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"forward … policy drop"}],", and nothing else"]}],["$","td","td-1",{"children":"Two machines whose cables both end here can't reach each other"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"meta skuid 1075000005 accept"}]}],["$","td","td-1",{"children":"Only this one user, the proxy, may send anything out"}]]}]]}]]}]}]
+51:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"What the proxy checks,"}]," in order: the machine this connection comes from, ",["$","code","code-0",{"children":"CONNECT"}]," and port 443, a name and not an address, a name on ",["$","em","em-0",{"children":"this"}]," machine's list. Then it looks the name up, and refuses any address that is not public (",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/egress/proxy.py","rel":"noreferrer","children":["$","code","code-0",{"children":"refused_address"}]}],"). For the printer at ",["$","code","code-1",{"children":"192.168.1.10"}],", this check is the only wall: the host's firewall protects the host and ",["$","code","code-2",{"children":"169.254.0.0/16"}],", and not the rest of your network. It connects to the very address it checked. If it looked the name up twice, somebody who controls the name could answer differently the second time."]}]
+52:["$","$L31","h2-4",{"id":"try-it-follow-one-request-out","children":"Try it: follow one request out","as":"h2"}]
+53:["$","p","p-23",{"children":["Listen on every card in the proxy's namespace at once and run the first ",["$","code","code-0",{"children":"curl"}]," again. GNU ",["$","code","code-1",{"children":"timeout"}]," sends INT to its capture after ten seconds. Wait for that job alone. Exit 124 means the timer expired."]}]
+54:["$","p","p-24",{"children":["The trace below uses documentation addresses for the proxy's outbound interface (",["$","code","code-0",{"children":"192.0.2.10"}],"), its DNS resolver (",["$","code","code-1",{"children":"198.51.100.53"}],") and the server (",["$","code","code-2",{"children":"203.0.113.80"}],"). The temporary ports are examples too. The guest network, service ports, packet order and byte counts are unchanged. The real server passed the proxy's public address check. The example addresses would fail it."]}]
+78:T776,<span class="line"><span class="prompt"># </span><span class="typed">trace_dir=$(mktemp -d) || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">timeout --foreground -s INT 10 ip netns exec &quot;${proxy:?check namespace first}&quot; tcpdump -nn -l -q -t -i any &#x27;tcp or port 53&#x27; &gt; &quot;$trace_dir/trace&quot; &amp;</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">capture=$!</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">sleep 1; hostbox-lab exec --host . &quot;${web_id:?create web first}&quot; -- &#x27;curl -sS -o /dev/null -w &quot;%{http_code}\n&quot; https://pypi.org/simple/pip/&#x27;</span></span>
+<span class="line">200</span>
+<span class="line"><span class="prompt"># </span><span class="typed">wait &quot;$capture&quot; || test &quot;$?&quot; = 124 || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">finished_trace=$trace_dir</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">grep -v &quot;tcp 0$&quot; &quot;$trace_dir/trace&quot; | head -8</span></span>
+<span class="line">hb1075000004 In  IP 10.201.0.3.51001 &gt; 10.201.0.2.3128: tcp 108</span>
+<span class="line">out   Out IP 192.0.2.10.51002 &gt; 198.51.100.53.53: UDP, length 26</span>
+<span class="line">out   Out IP 192.0.2.10.51002 &gt; 198.51.100.53.53: UDP, length 26</span>
+<span class="line">out   In  IP 198.51.100.53.53 &gt; 192.0.2.10.51002: UDP, length 26</span>
+<span class="line">out   In  IP 198.51.100.53.53 &gt; 192.0.2.10.51002: UDP, length 122</span>
+<span class="line">hb1075000004 Out IP 10.201.0.2.3128 &gt; 10.201.0.3.51001: tcp 39</span>
+<span class="line">hb1075000004 In  IP 10.201.0.3.51001 &gt; 10.201.0.2.3128: tcp 1568</span>
+<span class="line">out   Out IP 192.0.2.10.51003 &gt; 203.0.113.80.443: tcp 1568</span>55:["$","$L6d","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$78"}}]}]
+56:["$","p","p-25",{"children":["(",["$","code","code-0",{"children":"grep"}]," drops the packets with no data in them.) The first word is the card: ",["$","code","code-1",{"children":"hb…"}]," is the guest's cable, and ",["$","code","code-2",{"children":"out"}]," is the way out. ",["$","code","code-3",{"children":"198.51.100.53"}]," stands for the lab's DNS server. The proxy may talk to it. A guest may not. Step by step:"]}]
+57:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["The guest sends 108 bytes to the proxy: ",["$","code","code-0",{"children":"CONNECT pypi.org:443"}],"."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"The proxy"}]," asks DNS, twice: once for IPv4 and once for IPv6."]}],"\n",["$","li","li-2",{"children":["It answers the guest with 39 bytes: ",["$","code","code-0",{"children":"200 Connection established"}],". It has not connected to anything yet."]}],"\n",["$","li","li-3",{"children":"The guest sends 1,568 bytes, the TLS hello with the name in it. The proxy reads the name."}],"\n",["$","li","li-4",{"children":"Only then does it connect, and pass on the same 1,568 bytes."}],"\n"]}]
+58:["$","p","p-26",{"children":["Look at the addresses: ",["$","code","code-0",{"children":"10.201.0.3"}],", the guest, is on no line that ",["$","em","em-0",{"children":"starts"}]," with ",["$","code","code-1",{"children":"out"}],". ",["$","strong","strong-0",{"children":"The guest's packets never leave."}]," There are two connections, and the proxy stands between them. The raw trace can reveal real addresses. After the timed job finishes, delete the private copy. Remove only the machine whose ID you saved in this shell."]}]
+79:T918,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">finished_trace</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:-</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$finished_trace</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/trace&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">rmdir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$finished_trace</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;${</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">web_id</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">:-</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">}&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$web_id</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --yes</span></span>59:[["$","$L70","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$41:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$79"}}]}]]
+5a:["$","$L31","h2-5",{"id":"on-docker","children":"On Docker","as":"h2"}]
+5b:["$","div","table-7",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"Firecracker"}],["$","th","th-2",{"children":"Docker"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The cable"}],["$","td","td-1",{"children":["tap, ",["$","code","code-0",{"children":"tc"}],", veth"]}],["$","td","td-2",{"children":"One internal Docker network for each machine"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The proxy"}],["$","td","td-1",{"children":"A process on the host, with no capabilities, in its own namespace"}],["$","td","td-2",{"children":"The same code, in a container"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"DNS"}],["$","td","td-1",{"children":"None: an empty file"}],["$","td","td-2",{"children":"The engine puts a resolver in every container, so hostbox cuts the route to it"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"The host's firewall"}],["$","td","td-1",{"children":"The same table"}],["$","td","td-2",{"children":"The same table"}]]}]]}]]}]}]
+5c:["$","$L31","h2-6",{"id":"dns-leaks-and-missing-firewall-rules","children":"DNS leaks and missing firewall rules","as":"h2"}]
+5d:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"The resolver that knew too much."}]," A Docker container on a private network still has the engine's DNS at ",["$","code","code-0",{"children":"127.0.0.11"}],". It wouldn't answer for outside names. But ask it backwards, \"who is 10.201.0.2?\", and it gave the proxy's container name, which holds the install's id. hostbox cut the resolver off, and the leak came back in 1 of 20 starts: another machine's launch could join the proxy to a new network ",["$","em","em-0",{"children":"before"}]," the cut."]}]
+5e:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"The machine that woke up and couldn't call."}]," After a resume, the first connection took from 17 to over 50 seconds. A network card has a hardware address, and the guest remembers its neighbour's. hostbox made a new cable at each resume, with a new random address. So the woken guest kept calling a neighbour that had moved."]}]
+5f:["$","div","table-8",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"Before"}],["$","th","th-2",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The order \"cut, then join\""}],["$","td","td-1",{"children":"One place kept it, others did not"}],["$","td","td-2",{"children":"Every path that joins the proxy checks first"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The proxy's hardware address"}],["$","td","td-1",{"children":"Random, for each launch"}],["$","td","td-2",{"children":"Made from the machine's network number, always the same"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"First connection after a resume"}],["$","td","td-1",{"children":"17 to over 50 s"}],["$","td","td-2",{"children":"0.8 to 1.4 s"}]]}]]}]]}]}]
+60:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"The firewall somebody else deleted."}]," Another tool on the host can run ",["$","code","code-0",{"children":"nft flush ruleset"}],", and hostbox's rules are gone with it. hostboxd puts its tables back ",["$","$L30","a-0",{"href":"/spec/isolation/#when-another-tool-removes-the-table","children":"within 2 seconds"}],". A wall made of rules needs somebody to keep looking at it."]}]
+61:["$","$L31","h2-7",{"id":"what-a-hostname-allowlist-can-enforce","children":"What a hostname allowlist can enforce","as":"h2"}]
+62:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":["Why not just allow the addresses of ",["$","code","code-0",{"children":"pypi.org"}]," in the firewall?"]}]," They change, and they are shared. An address is where a site is today. The name is what you meant."]}]
+63:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"Why not give the guest DNS, and filter the names?"}]," DNS is itself a way out. A lookup of ",["$","code","code-0",{"children":"my-stolen-key.evil.example"}]," delivers the key to whoever runs ",["$","code","code-1",{"children":"evil.example"}],", before any connection is made."]}]
+64:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Why not read inside the TLS?"}]," hostbox does, in one case: when you gave the machine a secret for that host, so the proxy can swap a placeholder for the real key (",["$","$L30","a-0",{"href":"/spec/security/#egress","children":"the spec"}],"). For everything else it only passes bytes. Reading everything would put every password of every guest in one process."]}]
+65:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"What it doesn't stop."}]," An allowed host can receive stolen data. If ",["$","code","code-0",{"children":"pypi.org"}]," is on the list, something could be uploaded to ",["$","code","code-1",{"children":"pypi.org"}],". The list decides ",["$","em","em-0",{"children":"where"}],", and never ",["$","em","em-1",{"children":"what"}],". Keep it short."]}]
+66:["$","$L31","h2-8",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+67:["$","ol","ol-1",{"children":["\n",["$","li","li-0",{"children":"Three connects fail: unreachable, refused, timed out. Which one shows that a packet got all the way to somebody?"}],"\n",["$","li","li-1",{"children":[["$","code","code-0",{"children":"forward"}]," is ",["$","code","code-1",{"children":"drop"}]," in the proxy's namespace, and yet ",["$","code","code-2",{"children":"pypi.org"}]," answers. How?"]}],"\n",["$","li","li-2",{"children":["Somebody owns ",["$","code","code-0",{"children":"evil.example"}],", gets you to allow it, and points it at ",["$","code","code-1",{"children":"169.254.169.254"}],". Name the two places that stop it."]}],"\n"]}]
+68:["$","$L7a","fold-0",{"children":["$","$L7b",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"Refused. Unreachable means it was never sent, and timed out means it was dropped, or lost, on the way."}],"\n",["$","li","li-1",{"children":["Nothing is forwarded. The guest's connection ",["$","em","em-0",{"children":"ends"}]," at the proxy (",["$","code","code-0",{"children":"input"}],"), and the proxy opens one of its own (",["$","code","code-1",{"children":"output"}],")."]}],"\n",["$","li","li-2",{"children":["The proxy refuses an address that is not public. If that failed, the host's firewall drops everything from hostbox to ",["$","code","code-0",{"children":"169.254.0.0/16"}],"."]}],"\n"]}],"\n"]}]}]
+69:["$","p","p-34",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/09-the-wall/","children":"9. The wall, and how you know it holds"}],": all these walls were claims. This is how they are attacked."]}]
+6c:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

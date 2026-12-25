@@ -1,0 +1,156 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+25:"ViewportBoundary"
+26:I[97367,["$4","$5","$6","$7","$8"],"$25"]
+27:"MetadataBoundary"
+28:I[97367,["$4","$5","$6","$7","$8"],"$27"]
+29:"$Sreact.suspense"
+2a:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:T1a3c,# Repo
+
+The [manual](/hostbox/) covers daily use and administration. The [tutorial](/hostbox/tutorial/) explains how things work. Start with `AGENTS.md` if you’re changing the code. The tables below list which files to update with each change and how to check them.
+
+## The documents
+
+| Document | For | Says |
+|---|---|---|
+| `AGENTS.md` | An agent starting work in this repo | How to run the gate, where things are, the rules a pull request must keep, and where to find the next piece of work |
+| `CLAUDE.md` | Claude Code | `@AGENTS.md`. It imports the file above, so there is one set of instructions and not two |
+| `README.md` | A person who just arrived | What hostbox is, how to install and try it, and what it does and does not promise |
+| `docs/reference/` | Someone using hostbox | Commands, settings and limits, with links to the contract |
+| `docs/spec/` | An implementer, a reviewer, and anyone learning how it works | What the code must do, with the diagrams of the running system. [The first page](/hostbox/spec/) has the whole picture |
+| `SETUP.md` | Operators | Installation, pairing and verification |
+| `docs/README.md` | Users and operators | Tasks, command reference, specifications and measurements |
+| `docs/quickstart.md`, `docs/machines.md`, `docs/clients.md` | CLI and SDK users | Executable examples for the simulator or a connected host |
+| `docs/tutorial.md`, `docs/guide/` | Readers learning how the system works | Chapter sequence, lab requirements, experiments, expected output and links to the implementation |
+| `docs/how-to/` | Anyone with a job to do | One page per job: test a change, make a lab, build a release, run a host, measure |
+| `deploy/README.md` | Someone repairing a Linux host | Each installed file and how to check it |
+| `docs/perf/`, `docs/slo.md` | Anyone checking a number | Committed runs, and the targets set from them |
+
+## `AGENTS.md`
+
+For an agent with no memory of this repo. It is read at the start of every session, so every line costs something each time.
+
+- At most 150 lines (a choice, enforced).
+- Commands first: the three gate commands, `make test-docker`, `make test-isolation`, how to start `hostboxd` on the `fake` runtime. Every other command is on its page in `docs/how-to/`, which this file links to and does not repeat.
+- The layout: one line per top-level package.
+- The rules of a pull request: one issue, the acceptance test first and failing, the size limit, the markers, which paths are high-risk, and that a route ships with its MCP tool in the same diff ([api](/hostbox/spec/api/#mcp-tools)).
+- Where the next work is: the GitHub issues. Where the contract is: `docs/spec/`.
+- What an agent must not do without a person: touch a host it was not given, publish anything, spend money.
+- No explanation of how hostbox works. A link to the spec instead.
+
+It names no model and no vendor. Any agent reads it. `CLAUDE.md` exists because Claude Code looks for that name.
+
+## `README.md`
+
+The root `README.md` is at most 150 lines. Start with the pitch, warning, links and a complete example with output. Explain why and what it does, then give the install, quick start, when to use it, security, known limitations, next steps, help and license.
+
+No badges beyond CI and license. No roadmap prose. No marketing. Every command in it has been run. It states only what is built: a feature that is still an issue is not in the README. The tests check the order, the length, and the security claims, and review checks the rest.
+
+## Diagrams
+
+Diagrams are Mermaid, in the Markdown file that uses them. GitHub renders them, the source is text, and a diff shows the change. No image files, and no diagram that lives in a drawing tool.
+
+- [The spec's first page](/hostbox/spec/) has the architecture diagram.
+- A diagram shows one thing. If it needs a legend, it is two diagrams.
+
+## Who updates what
+
+| Document | Updated by | When | Gate test, all in `tests/repo/` and unmarked |
+|---|---|---|---|
+| `AGENTS.md` | The pull request that changes a command, a path, or a rule | Same diff | `test_agents_md.py::test_commands_exist` runs each `make` target and script the file names with `--dry-run` or checks that it exists. `::test_is_short` fails above 150 lines. `::test_claude_md_imports_agents_md` |
+| `docs/how-to/` | The pull request that adds or changes a command | Same diff | `test_agents_md.py::test_how_to_commands_exist`, for each `make` target and script a page names |
+| `docs/guide/` | The pull request that makes a chapter wrong | Same diff | The links, in `test_hygiene.py`. Review checks the rest |
+| `README.md` | The pull request that changes the install, the layout, or the architecture | Same diff | `test_readme.py` for the order, the badges, and no piped root install. `test_security_claims.py` for what it says about Docker and Firecracker. `test_hygiene.py::test_readme_is_at_most_150_lines` |
+| `docs/reference/` | Someone using hostbox | Commands, settings and limits, with links to the contract |
+| `docs/spec/` | The pull request that changes behavior | Same diff | `tests/domain/test_spec_sync.py` for error codes and states. `tests/mcp/test_route_coverage.py` for routes and tools. `tests/isolation/test_matrix.py` for the attack table. `tests/perf/` for the cost counts. `tests/repo/test_spec.py` for the rules at `POST /mcp` and the tests they name |
+| `docs/perf/README.md` | Generated | When a run is committed | `tests/perf/test_perf_index.py::test_table_matches_runs` |
+| Every tracked file | | | `test_hygiene.py`: no private reference or word from how the repo was made, no process file, and every relative link and `#anchor` in a tracked Markdown file points at something that exists |
+
+The tests check what a machine can check: that a file exists, has its parts, and names things that are real. Whether a page reads well is for review.
+
+## What does not go in the repo
+
+- Planning files, scratch notes, and status reports from an agent session. The issues and the pull request carry that.
+- A second copy of a rule. One home, and links to it.
+- Anything about a person's employer, other projects, or accounts.
+
+## Public repo standard
+
+These rules apply to every change.
+
+**README.** As [above](/hostbox/spec/repo/#readmemd).
+
+**Files.** `LICENSE` (Apache-2.0), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `AGENTS.md`, `.github/ISSUE_TEMPLATE`, and `.github/pull_request_template.md`.
+
+**Backlog.** Public GitHub Issues, one per known gap, short.
+
+**First run check.** `test_hygiene.py` fails on a private reference, a dead doc link, or a README over its limit. A fresh agent, given only `README.md` on a clean VM, must get from nothing to an exec. What it trips on gets fixed.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/spec/repo/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#the-documents","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The documents"}}]},{"url":"#agentsmd","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"<code>AGENTS.md</code>"}}]},{"url":"#readmemd","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"<code>README.md</code>"}}]},{"url":"#diagrams","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Diagrams"}}]},{"url":"#who-updates-what","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Who updates what"}}]},{"url":"#what-does-not-go-in-the-repo","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What does not go in the repo"}}]},{"url":"#public-repo-standard","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Public repo standard"}}]}],"children":[["$","$L19",null,{"children":"Repo"}],["$","$L1a",null,{"className":"mb-0","children":"Which document says what, and the test that guards it"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/spec/repo.md","text":"$1c"}],false]}],"$L1d",false,"$L1e",false,"$L1f"]}]],["$L20","$L21","$L22"],"$L23"]}],"p":"$@24","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"spec/repo","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L26",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L28",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$29",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Repo · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2a","6",{}]]}]}],null]}],null]}],"p":"$@2b","v":null,"s":"$d"}},"u":"$@2c","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+30:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+48:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1d:["$","$L2d",null,{"url":"/spec/repo/","title":"Repo"}]
+1e:["$","$L2e",null,{"children":["\n",["$","p","p-0",{"children":["The ",["$","$L2f","a-0",{"href":"/","children":"manual"}]," covers daily use and administration. The ",["$","$L2f","a-1",{"href":"/tutorial/","children":"tutorial"}]," explains how things work. Start with ",["$","code","code-0",{"children":"AGENTS.md"}]," if you’re changing the code. The tables below list which files to update with each change and how to check them."]}],"\n",["$","$L30","h2-0",{"id":"the-documents","children":"The documents","as":"h2"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Document"}],["$","th","th-1",{"children":"For"}],["$","th","th-2",{"children":"Says"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"AGENTS.md"}]}],["$","td","td-1",{"children":"An agent starting work in this repo"}],["$","td","td-2",{"children":"How to run the gate, where things are, the rules a pull request must keep, and where to find the next piece of work"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"CLAUDE.md"}]}],["$","td","td-1",{"children":"Claude Code"}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"@AGENTS.md"}],". It imports the file above, so there is one set of instructions and not two"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"README.md"}]}],["$","td","td-1",{"children":"A person who just arrived"}],["$","td","td-2",{"children":"What hostbox is, how to install and try it, and what it does and does not promise"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/reference/"}]}],["$","td","td-1",{"children":"Someone using hostbox"}],["$","td","td-2",{"children":"Commands, settings and limits, with links to the contract"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/spec/"}]}],["$","td","td-1",{"children":"An implementer, a reviewer, and anyone learning how it works"}],["$","td","td-2",{"children":["What the code must do, with the diagrams of the running system. ",["$","$L2f","a-0",{"href":"/spec/","children":"The first page"}]," has the whole picture"]}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"SETUP.md"}]}],["$","td","td-1",{"children":"Operators"}],["$","td","td-2",{"children":"Installation, pairing and verification"}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/README.md"}]}],["$","td","td-1",{"children":"Users and operators"}],["$","td","td-2",{"children":"Tasks, command reference, specifications and measurements"}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"docs/quickstart.md"}],", ",["$","code","code-1",{"children":"docs/machines.md"}],", ",["$","code","code-2",{"children":"docs/clients.md"}]]}],["$","td","td-1",{"children":"CLI and SDK users"}],["$","td","td-2",{"children":"Executable examples for the simulator or a connected host"}]]}],["$","tr","tr-8",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"docs/tutorial.md"}],", ",["$","code","code-1",{"children":"docs/guide/"}]]}],["$","td","td-1",{"children":"Readers learning how the system works"}],["$","td","td-2",{"children":"Chapter sequence, lab requirements, experiments, expected output and links to the implementation"}]]}],["$","tr","tr-9",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/how-to/"}]}],["$","td","td-1",{"children":"Anyone with a job to do"}],["$","td","td-2",{"children":"One page per job: test a change, make a lab, build a release, run a host, measure"}]]}],["$","tr","tr-10",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"deploy/README.md"}]}],["$","td","td-1",{"children":"Someone repairing a Linux host"}],["$","td","td-2",{"children":"Each installed file and how to check it"}]]}],["$","tr","tr-11",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"docs/perf/"}],", ",["$","code","code-1",{"children":"docs/slo.md"}]]}],"$L31","$L32"]}]]}]]}]}],"\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47"]}]
+1f:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+20:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+21:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+22:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+23:["$","$L48",null,{"children":["$","$29",null,{"name":"Next.MetadataOutlet","children":"$@49"}]}]
+2c:true
+d:300
+31:["$","td","td-1",{"children":"Anyone checking a number"}]
+32:["$","td","td-2",{"children":"Committed runs, and the targets set from them"}]
+33:["$","$L30","h2-1",{"id":"agentsmd","children":["$","code","code-0",{"children":"AGENTS.md"}],"as":"h2"}]
+34:["$","p","p-1",{"children":"For an agent with no memory of this repo. It is read at the start of every session, so every line costs something each time."}]
+35:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":"At most 150 lines (a choice, enforced)."}],"\n",["$","li","li-1",{"children":["Commands first: the three gate commands, ",["$","code","code-0",{"children":"make test-docker"}],", ",["$","code","code-1",{"children":"make test-isolation"}],", how to start ",["$","code","code-2",{"children":"hostboxd"}]," on the ",["$","code","code-3",{"children":"fake"}]," runtime. Every other command is on its page in ",["$","code","code-4",{"children":"docs/how-to/"}],", which this file links to and does not repeat."]}],"\n",["$","li","li-2",{"children":"The layout: one line per top-level package."}],"\n",["$","li","li-3",{"children":["The rules of a pull request: one issue, the acceptance test first and failing, the size limit, the markers, which paths are high-risk, and that a route ships with its MCP tool in the same diff (",["$","$L2f","a-0",{"href":"/spec/api/#mcp-tools","children":"api"}],")."]}],"\n",["$","li","li-4",{"children":["Where the next work is: the GitHub issues. Where the contract is: ",["$","code","code-0",{"children":"docs/spec/"}],"."]}],"\n",["$","li","li-5",{"children":"What an agent must not do without a person: touch a host it was not given, publish anything, spend money."}],"\n",["$","li","li-6",{"children":"No explanation of how hostbox works. A link to the spec instead."}],"\n"]}]
+36:["$","p","p-2",{"children":["It names no model and no vendor. Any agent reads it. ",["$","code","code-0",{"children":"CLAUDE.md"}]," exists because Claude Code looks for that name."]}]
+37:["$","$L30","h2-2",{"id":"readmemd","children":["$","code","code-0",{"children":"README.md"}],"as":"h2"}]
+38:["$","p","p-3",{"children":["The root ",["$","code","code-0",{"children":"README.md"}]," is at most 150 lines. Start with the pitch, warning, links and a complete example with output. Explain why and what it does, then give the install, quick start, when to use it, security, known limitations, next steps, help and license."]}]
+39:["$","p","p-4",{"children":"No badges beyond CI and license. No roadmap prose. No marketing. Every command in it has been run. It states only what is built: a feature that is still an issue is not in the README. The tests check the order, the length, and the security claims, and review checks the rest."}]
+3a:["$","$L30","h2-3",{"id":"diagrams","children":"Diagrams","as":"h2"}]
+3b:["$","p","p-5",{"children":"Diagrams are Mermaid, in the Markdown file that uses them. GitHub renders them, the source is text, and a diff shows the change. No image files, and no diagram that lives in a drawing tool."}]
+3c:["$","ul","ul-1",{"children":["\n",["$","li","li-0",{"children":[["$","$L2f","a-0",{"href":"/spec/","children":"The spec's first page"}]," has the architecture diagram."]}],"\n",["$","li","li-1",{"children":"A diagram shows one thing. If it needs a legend, it is two diagrams."}],"\n"]}]
+3d:["$","$L30","h2-4",{"id":"who-updates-what","children":"Who updates what","as":"h2"}]
+3e:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Document"}],["$","th","th-1",{"children":"Updated by"}],["$","th","th-2",{"children":"When"}],["$","th","th-3",{"children":["Gate test, all in ",["$","code","code-0",{"children":"tests/repo/"}]," and unmarked"]}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"AGENTS.md"}]}],["$","td","td-1",{"children":"The pull request that changes a command, a path, or a rule"}],["$","td","td-2",{"children":"Same diff"}],["$","td","td-3",{"children":[["$","code","code-0",{"children":"test_agents_md.py::test_commands_exist"}]," runs each ",["$","code","code-1",{"children":"make"}]," target and script the file names with ",["$","code","code-2",{"children":"--dry-run"}]," or checks that it exists. ",["$","code","code-3",{"children":"::test_is_short"}]," fails above 150 lines. ",["$","code","code-4",{"children":"::test_claude_md_imports_agents_md"}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/how-to/"}]}],["$","td","td-1",{"children":"The pull request that adds or changes a command"}],["$","td","td-2",{"children":"Same diff"}],["$","td","td-3",{"children":[["$","code","code-0",{"children":"test_agents_md.py::test_how_to_commands_exist"}],", for each ",["$","code","code-1",{"children":"make"}]," target and script a page names"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/guide/"}]}],["$","td","td-1",{"children":"The pull request that makes a chapter wrong"}],["$","td","td-2",{"children":"Same diff"}],["$","td","td-3",{"children":["The links, in ",["$","code","code-0",{"children":"test_hygiene.py"}],". Review checks the rest"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"README.md"}]}],["$","td","td-1",{"children":"The pull request that changes the install, the layout, or the architecture"}],["$","td","td-2",{"children":"Same diff"}],["$","td","td-3",{"children":[["$","code","code-0",{"children":"test_readme.py"}]," for the order, the badges, and no piped root install. ",["$","code","code-1",{"children":"test_security_claims.py"}]," for what it says about Docker and Firecracker. ",["$","code","code-2",{"children":"test_hygiene.py::test_readme_is_at_most_150_lines"}]]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/reference/"}]}],["$","td","td-1",{"children":"Someone using hostbox"}],["$","td","td-2",{"children":"Commands, settings and limits, with links to the contract"}],["$","td","td-3",{}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/spec/"}]}],["$","td","td-1",{"children":"The pull request that changes behavior"}],["$","td","td-2",{"children":"Same diff"}],["$","td","td-3",{"children":[["$","code","code-0",{"children":"tests/domain/test_spec_sync.py"}]," for error codes and states. ",["$","code","code-1",{"children":"tests/mcp/test_route_coverage.py"}]," for routes and tools. ",["$","code","code-2",{"children":"tests/isolation/test_matrix.py"}]," for the attack table. ",["$","code","code-3",{"children":"tests/perf/"}]," for the cost counts. ",["$","code","code-4",{"children":"tests/repo/test_spec.py"}]," for the rules at ",["$","code","code-5",{"children":"POST /mcp"}]," and the tests they name"]}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"docs/perf/README.md"}]}],["$","td","td-1",{"children":"Generated"}],["$","td","td-2",{"children":"When a run is committed"}],["$","td","td-3",{"children":["$","code","code-0",{"children":"tests/perf/test_perf_index.py::test_table_matches_runs"}]}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":"Every tracked file"}],["$","td","td-1",{}],["$","td","td-2",{}],["$","td","td-3",{"children":[["$","code","code-0",{"children":"test_hygiene.py"}],": no private reference or word from how the repo was made, no process file, and every relative link and ",["$","code","code-1",{"children":"#anchor"}]," in a tracked Markdown file points at something that exists"]}]]}]]}]]}]}]
+3f:["$","p","p-6",{"children":"The tests check what a machine can check: that a file exists, has its parts, and names things that are real. Whether a page reads well is for review."}]
+40:["$","$L30","h2-5",{"id":"what-does-not-go-in-the-repo","children":"What does not go in the repo","as":"h2"}]
+41:["$","ul","ul-2",{"children":["\n",["$","li","li-0",{"children":"Planning files, scratch notes, and status reports from an agent session. The issues and the pull request carry that."}],"\n",["$","li","li-1",{"children":"A second copy of a rule. One home, and links to it."}],"\n",["$","li","li-2",{"children":"Anything about a person's employer, other projects, or accounts."}],"\n"]}]
+42:["$","$L30","h2-6",{"id":"public-repo-standard","children":"Public repo standard","as":"h2"}]
+43:["$","p","p-7",{"children":"These rules apply to every change."}]
+44:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"README."}]," As ",["$","$L2f","a-0",{"href":"#readmemd","children":"above"}],"."]}]
+45:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"Files."}]," ",["$","code","code-0",{"children":"LICENSE"}]," (Apache-2.0), ",["$","code","code-1",{"children":"SECURITY.md"}],", ",["$","code","code-2",{"children":"CONTRIBUTING.md"}],", ",["$","code","code-3",{"children":"CODE_OF_CONDUCT.md"}],", ",["$","code","code-4",{"children":"CHANGELOG.md"}],", ",["$","code","code-5",{"children":"AGENTS.md"}],", ",["$","code","code-6",{"children":".github/ISSUE_TEMPLATE"}],", and ",["$","code","code-7",{"children":".github/pull_request_template.md"}],"."]}]
+46:["$","p","p-10",{"children":[["$","strong","strong-0",{"children":"Backlog."}]," Public GitHub Issues, one per known gap, short."]}]
+47:["$","p","p-11",{"children":[["$","strong","strong-0",{"children":"First run check."}]," ",["$","code","code-0",{"children":"test_hygiene.py"}]," fails on a private reference, a dead doc link, or a README over its limit. A fresh agent, given only ",["$","code","code-1",{"children":"README.md"}]," on a clean VM, must get from nothing to an exec. What it trips on gets fixed."]}]
+49:null
+d:C
+b:"$undefined"
+2b:"$undefined"
+24:"$undefined"

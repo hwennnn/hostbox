@@ -1,0 +1,186 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+24:"ViewportBoundary"
+25:I[97367,["$4","$5","$6","$7","$8"],"$24"]
+26:"MetadataBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"$Sreact.suspense"
+29:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T1b76,# hostbox
+
+ 
+
+Hostbox runs Linux machines for agents on your own hardware. Use a fresh machine for a single command, or keep a workspace on disk between sessions.
+
+hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver.
+
+[Docs](https://hwennnn.github.io/hostbox/) · [Quickstart](/hostbox/quickstart/) · [Manual](/hostbox/) · [Systems tutorial](/hostbox/tutorial/) · [Security](https://github.com/hwennnn/hostbox/blob/main/SECURITY.md)
+
+## One task in a machine
+
+With a [verified connection](/hostbox/setup/#check-the-source) and the base template installed, [check the selected host](/hostbox/reference/configuration/#client). The following command uses that host.
+
+```sh
+hostbox run -- echo hello
+```
+
+The CLI creates a temporary machine, prints `hello` from the guest and deletes that machine by ID. If you don't have a host, the [quickstart](/hostbox/quickstart/) runs the same command against a local simulator.
+
+## Why
+
+A test suite can start from a clean image on every run. An agent working on a repository for several days needs a different setup. It should be able to stop for the night, release the CPU and memory, then pick up the same checkout in the morning.
+
+## What it does
+
+- `create` gives the machine a disk. Files under `/data` survive `stop` and `start`. Running processes and files in `/tmp` disappear on stop.
+- `exec` runs a command on an existing machine. Use `jobs` for work that needs to outlive the connection.
+- `snapshot` saves a disk. `fork` creates a separate machine from a stopped one.
+- A host can store more machines than it can run. When every slot is in use, new work waits in a queue.
+
+## Install
+
+There's no published release yet. [Check out the source](/hostbox/setup/#check-the-source) to build Hostbox.
+
+- [Linux server](/hostbox/setup/#2-install-on-a-linux-host) or [Mac with Lima](/hostbox/setup/#3-install-on-a-mac) for a persistent host.
+- [Local Docker trial](/hostbox/how-to/try-docker/) for a disposable development machine.
+- [Separate client](/hostbox/setup/#4-connect-the-agents-computer) for an existing host. Run `uv tool install .` from the matching checkout.
+
+## Quick start
+
+For a first run on a laptop, use the [local quickstart](/hostbox/quickstart/). The commands below check an installed Linux host.
+
+Confirm the CLI and running host match [the reviewed build](/hostbox/setup/#check-the-source) before pairing. On an installed Linux host, run this **in the administrator's own shell** with access to the daemon's private runtime directory and owner token. Group membership alone is insufficient. For another account, [pair over SSH or trusted HTTPS](/hostbox/setup/#4-connect-the-agents-computer).
+
+```sh
+unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT &&
+hostbox connect local && hostbox run --host . -- echo hello
+```
+
+`connect` saves the address and an agent token under `~/.hostbox/hosts/` and prints the new default name. The dot bypasses saved hosts. This check runs as the owner. Expect `hello`.
+
+For an agent, [configure the MCP client](/hostbox/setup/#6-connect-an-mcp-client). Keep all three calls on that connection. Stop if creation fails. Replace `ID` below with the returned running machine's `id`.
+
+<!-- first-run -->`create_machine` with `{"name": "demo"}`, then `exec` with `{"machine": "ID", "cmd": "echo hello"}`, which answers `hello` in `guestOutput.stdout`, then `delete_machine` with `{"machine": "ID", "confirm": "ID"}`<!-- /first-run -->.
+
+## When to use hostbox
+
+| If you need | Start with |
+|---|---|
+| One command in a disposable container you trust | Docker alone |
+| Several agents sharing a limited pool on your own host | hostbox with a queue and one machine per task |
+| A proven boundary for hostile code | Neither runtime here has that evidence. Choose a system evaluated for that threat |
+
+## Security
+
+- Docker containers share the host kernel. A guest that exploits a kernel vulnerability could gain access to the host. The rule for development and installed hosts is the same. **If you’re on Docker, run only code you would run on that host as an unprivileged user.**
+- Each microVM boots a separate kernel. Treat Firecracker isolation as designed, not shown across platforms. The isolation tests have run only on arm64 under Apple’s hypervisor on one Mac.
+
+### Access and resource limits
+
+- `hostboxd` listens on loopback only. Another computer comes in over SSH or Tailscale.
+- An agent token has a scope, checked on every request. `hostbox mcp --machine` holds only a token of that one machine.
+- Memory, CPU, and process limits hold between machines, and no guest reaches the Docker engine.
+- A guest has no network unless you make it with `--egress allowlist`. Then its one way out is a proxy that reaches only the hosts you name, and holds the real value of each secret.
+
+### Risks to account for
+
+- Anything that holds the owner token is the owner, and `hostboxd` runs as root on an install.
+- A prompt-injected agent is not contained. It can call every tool it was given.
+- A guest with an allowlist can send what it reads to any host on it, and spend the quota of its secrets.
+- The database keeps each machine's last 200 command lines in plain text.
+
+On an installed host, `sudo hostbox doctor --isolation` runs the attacks on your own install and says which limits held, in 12 to 18 minutes. The [number of slots needed](/hostbox/how-to/run-a-host/#look-first) depends on the CPU count and pool size. A skipped check cannot count as a pass. No attack can show that a kernel has no bug. [Security](/hostbox/spec/security/) has the threat model and every known gap.
+
+## Known limitations
+
+- **Disk size** on Docker is a limit only where `/var/lib/hostbox` is its own XFS mount with project quota. The installer makes one unless something is already there. Without it, a Docker machine can fill the disk it is on. Firecracker uses a fixed-size guest disk. [Compare the limits](/hostbox/reference/limits/).
+- **Suspend** needs Firecracker. Docker cannot save memory.
+- **Firecracker** needs a tarball built with [its kernel and agent](/hostbox/how-to/build-a-release/), and a host where a test microVM boots. Otherwise you get Docker.
+- **Hosts.** It has run on Ubuntu 22.04 and 24.04, Debian 12 and 13, and Rocky Linux 9, on arm64 only, as virtual machines on one Mac. Never on amd64 or bare metal.
+
+## Next steps
+
+[Manage a workspace](/hostbox/machines/), [write a client](/hostbox/clients/) or [follow a machine through the daemon](/hostbox/guide/01-one-machines-life/).
+
+## Help and contributing
+
+[CONTRIBUTING.md](https://github.com/hwennnn/hostbox/blob/main/CONTRIBUTING.md) has the setup and the rules.
+
+Do not open a public issue. [SECURITY.md](https://github.com/hwennnn/hostbox/blob/main/SECURITY.md) says how to report one privately.
+
+## License
+
+[Apache-2.0](https://github.com/hwennnn/hostbox/blob/main/LICENSE).
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/readme/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#one-task-in-a-machine","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"One task in a machine"}}]},{"url":"#why","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why"}}]},{"url":"#what-it-does","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What it does"}}]},{"url":"#install","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Install"}}]},{"url":"#quick-start","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Quick start"}}]},{"url":"#when-to-use-hostbox","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When to use hostbox"}}]},{"url":"#security","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Security"}}]},{"url":"#access-and-resource-limits","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Access and resource limits"}}]},{"url":"#risks-to-account-for","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Risks to account for"}}]},{"url":"#known-limitations","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Known limitations"}}]},{"url":"#next-steps","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Next steps"}}]},{"url":"#help-and-contributing","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Help and contributing"}}]},{"url":"#license","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"License"}}]}],"children":[["$","$L19",null,{"children":"hostbox"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/readme.md","text":"$1b"}],false]}],"$L1c",false,"$L1d",false,"$L1e"]}]],["$L1f","$L20","$L21"],"$L22"]}],"p":"$@23","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"readme","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$28",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"hostbox · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L29","6",{}]]}]}],null]}],null]}],"p":"$@2a","v":null,"s":"$d"}},"u":"$@2b","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2c:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2d:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2e:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+2f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+30:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+4c:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","$L2c",null,{"url":"/readme/","title":"hostbox"}]
+1d:["$","$L2d",null,{"children":["\n","\n",["$","p","p-0",{"children":"Hostbox runs Linux machines for agents on your own hardware. Use a fresh machine for a single command, or keep a workspace on disk between sessions."}],"\n",["$","p","p-1",{"children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}],"\n",["$","p","p-2",{"children":[["$","$L2e","a-0",{"href":"https://hwennnn.github.io/hostbox/","rel":"noreferrer","children":"Docs"}]," · ",["$","$L2e","a-1",{"href":"/quickstart/","children":"Quickstart"}]," · ",["$","$L2e","a-2",{"href":"/","children":"Manual"}]," · ",["$","$L2e","a-3",{"href":"/tutorial/","children":"Systems tutorial"}]," · ",["$","$L2e","a-4",{"href":"https://github.com/hwennnn/hostbox/blob/main/SECURITY.md","rel":"noreferrer","children":"Security"}]]}],"\n",["$","$L2f","h2-0",{"id":"one-task-in-a-machine","children":"One task in a machine","as":"h2"}],"\n",["$","p","p-3",{"children":["With a ",["$","$L2e","a-0",{"href":"/setup/#check-the-source","children":"verified connection"}]," and the base template installed, ",["$","$L2e","a-1",{"href":"/reference/configuration/#client","children":"check the selected host"}],". The following command uses that host."]}],"\n",[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">hostbox</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> run</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> --</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> echo</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> hello</span></span>"}}]}]],"\n",["$","p","p-4",{"children":["The CLI creates a temporary machine, prints ",["$","code","code-0",{"children":"hello"}]," from the guest and deletes that machine by ID. If you don't have a host, the ",["$","$L2e","a-0",{"href":"/quickstart/","children":"quickstart"}]," runs the same command against a local simulator."]}],"\n",["$","$L2f","h2-1",{"id":"why","children":"Why","as":"h2"}],"\n",["$","p","p-5",{"children":"A test suite can start from a clean image on every run. An agent working on a repository for several days needs a different setup. It should be able to stop for the night, release the CPU and memory, then pick up the same checkout in the morning."}],"\n",["$","$L2f","h2-2",{"id":"what-it-does","children":"What it does","as":"h2"}],"\n",["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","code","code-0",{"children":"create"}]," gives the machine a disk. Files under ",["$","code","code-1",{"children":"/data"}]," survive ",["$","code","code-2",{"children":"stop"}]," and ",["$","code","code-3",{"children":"start"}],". Running processes and files in ",["$","code","code-4",{"children":"/tmp"}]," disappear on stop."]}],"\n",["$","li","li-1",{"children":[["$","code","code-0",{"children":"exec"}]," runs a command on an existing machine. Use ",["$","code","code-1",{"children":"jobs"}]," for work that needs to outlive the connection."]}],"\n",["$","li","li-2",{"children":[["$","code","code-0",{"children":"snapshot"}]," saves a disk. ",["$","code","code-1",{"children":"fork"}]," creates a separate machine from a stopped one."]}],"\n",["$","li","li-3",{"children":"A host can store more machines than it can run. When every slot is in use, new work waits in a queue."}],"\n"]}],"\n","$L31","\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","`create_machine` with `{\"name\": \"demo\"}`, then `exec` with `{\"machine\": \"ID\", \"cmd\": \"echo hello\"}`, which answers `hello` in `guestOutput.stdout`, then `delete_machine` with `{\"machine\": \"ID\", \"confirm\": \"ID\"}`",".\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b"]}]
+1e:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+1f:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+20:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+21:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+22:["$","$L4c",null,{"children":["$","$28",null,{"name":"Next.MetadataOutlet","children":"$@4d"}]}]
+2b:true
+d:300
+31:["$","$L2f","h2-3",{"id":"install","children":"Install","as":"h2"}]
+32:["$","p","p-6",{"children":["There's no published release yet. ",["$","$L2e","a-0",{"href":"/setup/#check-the-source","children":"Check out the source"}]," to build Hostbox."]}]
+33:["$","ul","ul-1",{"children":["\n",["$","li","li-0",{"children":[["$","$L2e","a-0",{"href":"/setup/#2-install-on-a-linux-host","children":"Linux server"}]," or ",["$","$L2e","a-1",{"href":"/setup/#3-install-on-a-mac","children":"Mac with Lima"}]," for a persistent host."]}],"\n",["$","li","li-1",{"children":[["$","$L2e","a-0",{"href":"/how-to/try-docker/","children":"Local Docker trial"}]," for a disposable development machine."]}],"\n",["$","li","li-2",{"children":[["$","$L2e","a-0",{"href":"/setup/#4-connect-the-agents-computer","children":"Separate client"}]," for an existing host. Run ",["$","code","code-0",{"children":"uv tool install ."}]," from the matching checkout."]}],"\n"]}]
+34:["$","$L2f","h2-4",{"id":"quick-start","children":"Quick start","as":"h2"}]
+35:["$","p","p-7",{"children":["For a first run on a laptop, use the ",["$","$L2e","a-0",{"href":"/quickstart/","children":"local quickstart"}],". The commands below check an installed Linux host."]}]
+36:["$","p","p-8",{"children":["Confirm the CLI and running host match ",["$","$L2e","a-0",{"href":"/setup/#check-the-source","children":"the reviewed build"}]," before pairing. On an installed Linux host, run this ",["$","strong","strong-0",{"children":"in the administrator's own shell"}]," with access to the daemon's private runtime directory and owner token. Group membership alone is insufficient. For another account, ",["$","$L2e","a-1",{"href":"/setup/#4-connect-the-agents-computer","children":"pair over SSH or trusted HTTPS"}],"."]}]
+4e:T5f0,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_HOST</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_URL</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_TOKEN</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_CONFIG_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RUN_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_PORT</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> connect</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> local</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> run</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hello</span></span>37:[["$","$L30","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$1d:props:children:12:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$4e"}}]}]]
+38:["$","p","p-9",{"children":[["$","code","code-0",{"children":"connect"}]," saves the address and an agent token under ",["$","code","code-1",{"children":"~/.hostbox/hosts/"}]," and prints the new default name. The dot bypasses saved hosts. This check runs as the owner. Expect ",["$","code","code-2",{"children":"hello"}],"."]}]
+39:["$","p","p-10",{"children":["For an agent, ",["$","$L2e","a-0",{"href":"/setup/#6-connect-an-mcp-client","children":"configure the MCP client"}],". Keep all three calls on that connection. Stop if creation fails. Replace ",["$","code","code-0",{"children":"ID"}]," below with the returned running machine's ",["$","code","code-1",{"children":"id"}],"."]}]
+3a:["$","$L2f","h2-5",{"id":"when-to-use-hostbox","children":"When to use hostbox","as":"h2"}]
+3b:["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"If you need"}],["$","th","th-1",{"children":"Start with"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"One command in a disposable container you trust"}],["$","td","td-1",{"children":"Docker alone"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Several agents sharing a limited pool on your own host"}],["$","td","td-1",{"children":"hostbox with a queue and one machine per task"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"A proven boundary for hostile code"}],["$","td","td-1",{"children":"Neither runtime here has that evidence. Choose a system evaluated for that threat"}]]}]]}]]}]}]
+3c:["$","$L2f","h2-6",{"id":"security","children":"Security","as":"h2"}]
+3d:["$","ul","ul-2",{"children":["\n",["$","li","li-0",{"children":["Docker containers share the host kernel. A guest that exploits a kernel vulnerability could gain access to the host. The rule for development and installed hosts is the same. ",["$","strong","strong-0",{"children":"If you’re on Docker, run only code you would run on that host as an unprivileged user."}]]}],"\n",["$","li","li-1",{"children":"Each microVM boots a separate kernel. Treat Firecracker isolation as designed, not shown across platforms. The isolation tests have run only on arm64 under Apple’s hypervisor on one Mac."}],"\n"]}]
+3e:["$","$L2f","h3-0",{"id":"access-and-resource-limits","children":"Access and resource limits","as":"h3"}]
+3f:["$","ul","ul-3",{"children":["\n",["$","li","li-0",{"children":[["$","code","code-0",{"children":"hostboxd"}]," listens on loopback only. Another computer comes in over SSH or Tailscale."]}],"\n",["$","li","li-1",{"children":["An agent token has a scope, checked on every request. ",["$","code","code-0",{"children":"hostbox mcp --machine"}]," holds only a token of that one machine."]}],"\n",["$","li","li-2",{"children":"Memory, CPU, and process limits hold between machines, and no guest reaches the Docker engine."}],"\n",["$","li","li-3",{"children":["A guest has no network unless you make it with ",["$","code","code-0",{"children":"--egress allowlist"}],". Then its one way out is a proxy that reaches only the hosts you name, and holds the real value of each secret."]}],"\n"]}]
+40:["$","$L2f","h3-1",{"id":"risks-to-account-for","children":"Risks to account for","as":"h3"}]
+41:["$","ul","ul-4",{"children":["\n",["$","li","li-0",{"children":["Anything that holds the owner token is the owner, and ",["$","code","code-0",{"children":"hostboxd"}]," runs as root on an install."]}],"\n",["$","li","li-1",{"children":"A prompt-injected agent is not contained. It can call every tool it was given."}],"\n",["$","li","li-2",{"children":"A guest with an allowlist can send what it reads to any host on it, and spend the quota of its secrets."}],"\n",["$","li","li-3",{"children":"The database keeps each machine's last 200 command lines in plain text."}],"\n"]}]
+42:["$","p","p-11",{"children":["On an installed host, ",["$","code","code-0",{"children":"sudo hostbox doctor --isolation"}]," runs the attacks on your own install and says which limits held, in 12 to 18 minutes. The ",["$","$L2e","a-0",{"href":"/how-to/run-a-host/#look-first","children":"number of slots needed"}]," depends on the CPU count and pool size. A skipped check cannot count as a pass. No attack can show that a kernel has no bug. ",["$","$L2e","a-1",{"href":"/spec/security/","children":"Security"}]," has the threat model and every known gap."]}]
+43:["$","$L2f","h2-7",{"id":"known-limitations","children":"Known limitations","as":"h2"}]
+44:["$","ul","ul-5",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Disk size"}]," on Docker is a limit only where ",["$","code","code-0",{"children":"/var/lib/hostbox"}]," is its own XFS mount with project quota. The installer makes one unless something is already there. Without it, a Docker machine can fill the disk it is on. Firecracker uses a fixed-size guest disk. ",["$","$L2e","a-0",{"href":"/reference/limits/","children":"Compare the limits"}],"."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"Suspend"}]," needs Firecracker. Docker cannot save memory."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"Firecracker"}]," needs a tarball built with ",["$","$L2e","a-0",{"href":"/how-to/build-a-release/","children":"its kernel and agent"}],", and a host where a test microVM boots. Otherwise you get Docker."]}],"\n",["$","li","li-3",{"children":[["$","strong","strong-0",{"children":"Hosts."}]," It has run on Ubuntu 22.04 and 24.04, Debian 12 and 13, and Rocky Linux 9, on arm64 only, as virtual machines on one Mac. Never on amd64 or bare metal."]}],"\n"]}]
+45:["$","$L2f","h2-8",{"id":"next-steps","children":"Next steps","as":"h2"}]
+46:["$","p","p-12",{"children":[["$","$L2e","a-0",{"href":"/machines/","children":"Manage a workspace"}],", ",["$","$L2e","a-1",{"href":"/clients/","children":"write a client"}]," or ",["$","$L2e","a-2",{"href":"/guide/01-one-machines-life/","children":"follow a machine through the daemon"}],"."]}]
+47:["$","$L2f","h2-9",{"id":"help-and-contributing","children":"Help and contributing","as":"h2"}]
+48:["$","p","p-13",{"children":[["$","$L2e","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/CONTRIBUTING.md","rel":"noreferrer","children":"CONTRIBUTING.md"}]," has the setup and the rules."]}]
+49:["$","p","p-14",{"children":["Do not open a public issue. ",["$","$L2e","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/SECURITY.md","rel":"noreferrer","children":"SECURITY.md"}]," says how to report one privately."]}]
+4a:["$","$L2f","h2-10",{"id":"license","children":"License","as":"h2"}]
+4b:["$","p","p-15",{"children":[["$","$L2e","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/LICENSE","rel":"noreferrer","children":"Apache-2.0"}],"."]}]
+4d:null
+d:C
+b:"$undefined"
+2a:"$undefined"
+23:"$undefined"

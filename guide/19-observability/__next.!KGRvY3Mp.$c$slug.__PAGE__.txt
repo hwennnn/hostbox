@@ -1,0 +1,396 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T390a,# 19. Observability: asking a system you can't stop
+
+A request to create a machine took 4.6 seconds. Did it spend that time waiting for a slot, looking up an image or starting the guest? By the time you hear about it, everything is fast again.
+
+Metrics show when requests slowed down. Logs record individual events. A trace can show where one request spent its time. hostbox supplies metrics, logs and request IDs. It keeps up to a day of per-machine samples in memory, with no built-in tracing or alerts. You'll use separate tools in the lab to investigate.
+
+**Allow about 14 minutes.** You'll need chapters [13](/hostbox/guide/13-measuring/) and [16](/hostbox/guide/16-services/), and [the lab](/hostbox/how-to/make-a-lab/), steps 1 to 3. Step 2 includes `jq` and `curl`. You can skip step 5. [Glossary](/hostbox/guide/glossary/)
+
+## Reconstructing a slow request
+
+| You have | You can say |
+|---|---|
+| Nothing | "I can't reproduce it" |
+| Logs only | "Here are 40,000 lines from this morning" |
+| Metrics too | "From 9:10 to 9:25, creates took five times longer, and the line for a slot was empty" |
+| A trace of one slow request | "4.1 of its 4.6 seconds were spent listing images" |
+
+You can't add the evidence afterwards. It must have been collected before you knew the question.
+
+## Counters, histograms, labels and traces
+
+**A counter only goes up.** "Requests so far: 80,412." Alone it tells you nothing. The *difference* between two moments does, and a lost reading in between costs you nothing. When the program restarts, it begins at 0, and the tool must notice.
+
+**A histogram is a set of counters.** One for "10 ms or less", one for "50 ms or less", and so on. From them you can work out a percentile, for any time span, over many servers together. You couldn't do that with ready-made p95s ([chapter 13](/hostbox/guide/13-measuring/#why-not-the-obvious-way)). The price: the answer is only as fine as the *buckets*.
+
+**A label is a multiplier.** `requests{route, status}` with 30 routes and 10 statuses is 300 series, each one held in memory and written to disk. Add a label with the user's id, and it is 300 for each user. That is **cardinality**, the usual way to kill a metrics server. [Prometheus's own advice](https://prometheus.io/docs/practices/naming/#labels) is: no ids, no e-mail addresses.
+
+**A trace is a tree of spans.** Each step writes "I am part of request X, my parent is Y, I began here and took this long". For that to work, every program must pass X on. There is [a standard header for it](https://www.w3.org/TR/trace-context/), and [OpenTelemetry](https://opentelemetry.io/docs/concepts/signals/traces/) is the usual library.
+
+## Try it: watch hostbox from outside
+
+Prometheus asks a program for its numbers every few seconds and keeps them. **Do all of this in a disposable Docker lab.** Start with a fresh lab just after step 3, with its original daemon and `demo` running. Return through the lab page’s verified guest login as the same user. Keep one Bash open. Stop on any failure or unexpected identity. Port 9090 must be free.
+
+```bash
+unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1
+cd "$HOME/hostbox" && test "$(pwd -P)" = "$HOME/hostbox" || exit 1
+same_lab() {
+  test "$(command -v hostbox-lab)" = /usr/local/bin/hostbox-lab &&
+  test ! -L /usr/local/bin/hostbox-lab && test -x /usr/local/bin/hostbox-lab &&
+  test -x .venv/bin/hostbox && test ! -L .venv/bin/hostbox &&
+  cmp -s lab-wrapper /usr/local/bin/hostbox-lab &&
+  .venv/bin/python -c '
+import json, sys
+from hostbox.client.client import daemon_identity
+from hostbox.dirs import dirs
+started = json.load(open("lab-start.json"))
+url = "http://127.0.0.1:8817"
+live = daemon_identity(dirs(), url)
+sys.exit(0 if live and started["url"] == url and live[:2] == (url, started["pid"]) else 1)'
+}
+same_lab && /usr/local/bin/hostbox-lab get --host . demo --json | jq -e '.state == "running"' >/dev/null || exit 1
+KEY=$(same_lab && cat ~/.hostbox/token) && test -n "$KEY" && same_lab || exit 1
+metrics() { (cd "$HOME/hostbox" && same_lab) && curl -q --noproxy "*" -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8817/metrics; }
+```
+
+```console
+$ metrics | grep -vc '^#'
+109
+$ metrics | grep -E '^hostbox_(slots_held|invariant_violations.*I1")'
+hostbox_slots_held 1.0
+hostbox_invariant_violations{rule="I1"} 0.0
+```
+
+The count varies with activity and version. That is the whole interface: text, one number a line. Now something to collect it, and one rule for an alarm. `/metrics` answers only the owner's key, which can do everything. So this gives Prometheus a copy that only you can read, runs it as you, and is for a lab that you throw away. **Never do this with a real host's key:**
+
+Stay in this fresh Bash. On failure, exit it to trigger cleanup. If cleanup fails or Docker returns no ID, keep the lab isolated and inspect the reported directory and container in this guest. Verify the original mount and ID before removal. If unsure, discard only the verified disposable guest using the lab page. Never print the token.
+
+```bash
+same_lab && watch_dir=$(mktemp -d /tmp/hb-watch.XXXXXXXX) || exit 1
+watch_id=$(stat -c '%d:%i' "$watch_dir") && test -n "$watch_id" || exit 1
+prom=
+finish_watch() {
+  local failed=0
+  unset KEY
+  if [[ $prom =~ ^[0-9a-f]{64}$ ]]; then
+    sg docker "docker rm -fv $prom" || { echo "Check container $prom in this guest" >&2; failed=1; }
+  else
+    failed=1
+    echo "No verified monitor ID. Inspect this guest." >&2
+  fi
+  cd "$HOME/hostbox" && test -d "$watch_dir" && test ! -L "$watch_dir" &&
+  test "$(stat -c '%d:%i' "$watch_dir")" = "$watch_id" &&
+  rm -f -- "$watch_dir/token" "$watch_dir/prometheus.yml" "$watch_dir/rules.yml" &&
+  rmdir "$watch_dir" || { echo "Inspect private files in $watch_dir" >&2; failed=1; }
+  return "$failed"
+}
+trap finish_watch EXIT
+install -m 600 ~/.hostbox/token "$watch_dir/token" && same_lab && cd "$watch_dir" || exit 1
+test -x /usr/local/bin/hostbox-lab && cat > prometheus.yml <<'Y' || exit 1
+global: {scrape_interval: 2s, evaluation_interval: 2s}
+rule_files: [rules.yml]
+scrape_configs:
+- job_name: hostbox
+  authorization: {credentials_file: /etc/prometheus/token}
+  static_configs: [{targets: ['127.0.0.1:8817']}]
+Y
+test -x /usr/local/bin/hostbox-lab && cat > rules.yml <<'Y' || exit 1
+groups:
+- name: hostbox
+  rules:
+  - alert: HostboxDown
+    expr: up{job="hostbox"} == 0
+    for: 10s
+Y
+captured=$(test -x /usr/local/bin/hostbox-lab && sg docker "docker run -d --network host --user $(id -u):$(id -g) --tmpfs /prometheus:mode=1777 -v $PWD:/etc/prometheus:ro prom/prometheus:v3.9.1 --config.file=/etc/prometheus/prometheus.yml --web.listen-address=127.0.0.1:9090") && [[ $captured =~ ^[0-9a-f]{64}$ ]] || exit 1
+prom=$captured
+sleep 12
+ask() { curl -q --noproxy "*" -s http://127.0.0.1:9090/api/v1/query --data-urlencode "query=$1" | jq -c '.data.result[] | [.metric.outcome // .metric.alertstate // .metric.job, .value[1]]'; }
+```
+
+**Ask how many commands ran.** One of each kind first, so that both counters exist. Then 60 good ones and a bad one:
+
+```console
+$ ask up
+["hostbox","1"]
+$ hostbox-lab exec --host . demo -- true; hostbox-lab exec --host . demo -- false; sleep 5
+$ for i in $(seq 60); do hostbox-lab exec --host . demo -- true; done; hostbox-lab exec --host . demo -- false
+$ sleep 3; ask 'sum by (outcome) (increase(hostbox_execs_total[1m]))'
+["ok","64.235"]
+["nonzero","1.13725"]
+```
+
+**64.235 commands?** You ran 60. Prometheus sees the counter only every two seconds, so it takes the growth it saw and [stretches it](https://prometheus.io/docs/prometheus/latest/querying/functions/#increase) to a full minute. Metrics are for shapes and rates. For an exact count, ask the database.
+
+**Ask for the p95.** This is the time from a request to the start of its program:
+
+```console
+$ ask 'histogram_quantile(0.95, sum by (le) (rate(hostbox_exec_overhead_seconds_bucket[1m])))'
+[null,"0.0095"]
+$ metrics | grep -E 'exec_overhead_seconds_bucket' | head -3
+hostbox_exec_overhead_seconds_bucket{le="0.01"} 63.0
+hostbox_exec_overhead_seconds_bucket{le="0.05"} 63.0
+hostbox_exec_overhead_seconds_bucket{le="0.1"} 63.0
+```
+
+"9.5 ms", it says, and **no command was measured at 9.5 ms.** All 63 are in the first bucket, "10 ms or less". Prometheus [assumes they are spread evenly](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) in it, and 95% of 10 is 9.5. The truth could be 2 ms. Before you trust a percentile, look at which bucket it fell into.
+
+**Now break it**, and watch an alarm think:
+
+```console
+$ (cd "$HOME/hostbox" && same_lab && /usr/local/bin/hostbox-lab down --keep) || exit 1
+hostboxd stopped.
+$ sleep 4; ask up; ask ALERTS; sleep 11; ask ALERTS
+["hostbox","0"]
+["pending","1"]
+["firing","1"]
+```
+
+First `pending`, then `firing`. The rule says `for: 10s`, so a restart of three seconds wakes nobody. And look at who noticed: not hostbox. **A dead program can't say that it is dead.** Something else has to ask.
+
+Clean up, and start hostbox again:
+
+```sh
+trap - EXIT
+finish_watch || exit 1
+sg docker '/usr/local/bin/hostbox-lab up --runtime docker --detach'
+```
+
+## When to page someone about an error budget
+
+| Alarm | Good? |
+|---|---|
+| CPU over 80% | No. Perhaps it is simply working |
+| One request failed | No. Some always will |
+| Creates fail for 5% of users, for 10 minutes | Yes. Somebody is hurt, and it goes on |
+| The disk will be full in 4 hours | Yes. A person can still prevent it |
+
+Use the *error budget* from [chapter 13](/hostbox/guide/13-measuring/#the-idea-look-at-the-shape). Say 99.9% must work over 30 days, so 0.1% may fail. If failures come 14.4 times faster than that, one hour eats 2% of the month's budget. Google's workbook uses [exactly that number](https://sre.google/workbook/alerting-on-slos/) for "wake somebody". A slower burn makes a ticket for the morning.
+
+## Where to find metrics, logs and request IDs
+
+```mermaid
+flowchart LR
+    R[a request] --> H[hostboxd]
+    H --> M[/metrics:<br/>counters, histograms/]
+    H --> L[journal: failures and repairs,<br/>with the request id]
+    H --> E[(events and operations:<br/>what was done)]
+    H --> A[the answer,<br/>with the request id]
+    P[your Prometheus] -- asks --> M
+```
+
+| Question | Where hostbox answers it |
+|---|---|
+| Is it healthy? | `hostbox_invariant_violations`, which must be 0, and the [other metrics](/hostbox/spec/ops/#metrics) |
+| Where did a create spend its time? | `hostbox_runtime_step_seconds`, one label for each step |
+| What happened to machine `demo`? | Its events and operations, in the database |
+| Why did *my* request fail? | The `requestId` in the error, and the same id in the journal |
+
+**One metric is worth copying: the count of broken rules.** The reconciler checks its own promises on each tick, such as "never more slots than the limit", and reports how many are broken. It is 0 or it is a bug. No threshold to argue about.
+
+The step times are a small, home-made trace. The metric sums them over all creates, and each operation also keeps its own list of `steps`. It is a list, not a tree across programs. With one server program that is mostly enough. With ten, it wouldn't be.
+
+## What the logs missed and what they exposed
+
+**The log that hid the news.** hostbox wrote a line for each request. Making, using, and deleting one machine gave about six, half of them "I asked if it is done", answered "200". The journal keeps a fixed amount, so the dull lines pushed out the ones that matter. They also cost disk writes.
+
+| For one create, exec, delete | Before | Now |
+|---|---|---|
+| Journal lines from `hostboxd` | 5.85 | 0 |
+| Journal bytes written to the disk | 666 KiB | 505 KiB |
+
+Now a request that worked writes no line, except an agent's call to `/mcp`, which writes one with its token's id. One that failed writes one, with its id. At most 60 a minute for each kind, so a client in a loop can't flood it.
+
+**The log that said too much, and too little.** At the detailed level, the log held a **live bearer token**, and tickets for screens. At the normal level, some lines that were written for the owner never came out at all, because one part of the logging was not set up. Both were found by reading the real output of a real run. A test now uses a token, a secret, and the proxy, and then searches the log for them.
+
+**A log is a copy of your data that more people can read.** Treat it so.
+
+## How much telemetry to collect
+
+**Why not log everything and search it?** It works until the bill comes. And a search over text is slow at "how many, for each minute, last week", which a metric answers at once.
+
+**Why not trace every request?** Storage again. Most systems keep a sample. The good ones decide at the *end*, so they can keep all that were slow or failed.
+
+**Why not alarm on everything, to be safe?** People stop reading. An alarm that is ignored nine times will be ignored the tenth.
+
+**Why does Prometheus ask, instead of being told?** If a target stops answering, that itself is news: `up` becomes 0. With pushing, silence could mean "fine". For jobs that live only seconds, asking doesn't work, and pushing does.
+
+## Check yourself
+
+1. When do you reach for a metric, a log, or a trace?
+2. A dashboard says p99 is 4.9 s for hours, and never moves. What do you suspect?
+3. Somebody adds `user_id` as a label. What happens?
+4. Your alarm on CPU fires every night, and nobody was ever hurt. What do you do?
+5. **A trade-off.** You can keep every trace for a day, or 1% of them for three months, for the same money. Which?
+
+<details>
+<summary>Answers</summary>
+
+1. Metric: is it bad, how much, since when. Trace: which part of a request that crosses programs. Log: the details of one event. In practice, in that order.
+2. A bucket edge. Most likely all slow requests are in one wide bucket, such as 2.5 to 5 s, and the number is only its upper end. Add buckets there, or look at raw timings.
+3. A new set of series for each user. Memory grows with users until the metrics server falls. Put the id in logs and traces.
+4. Delete it, or make it a line on a dashboard. Alarm on what the CPU would *cause*, such as slow answers.
+5. It depends on your questions. "What happened to this customer an hour ago?" needs all of them, for a short time. "Is it slower than last quarter?" is better asked of a metric than of old traces. So a common answer is: all for a day, or keep the slow and failed ones longer, and let metrics hold the history.
+
+</details>
+
+**Next:** [20. Cloud basics](/hostbox/guide/20-cloud/): the same ideas, rented by the hour.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/19-observability/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#reconstructing-a-slow-request","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Reconstructing a slow request"}}]},{"url":"#counters-histograms-labels-and-traces","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Counters, histograms, labels and traces"}}]},{"url":"#try-it-watch-hostbox-from-outside","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: watch hostbox from outside"}}]},{"url":"#when-to-page-someone-about-an-error-budget","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When to page someone about an error budget"}}]},{"url":"#where-to-find-metrics-logs-and-request-ids","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Where to find metrics, logs and request IDs"}}]},{"url":"#what-the-logs-missed-and-what-they-exposed","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What the logs missed and what they exposed"}}]},{"url":"#how-much-telemetry-to-collect","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How much telemetry to collect"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"19. Observability: asking a system you can't stop"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/19-observability.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/19-observability","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"19. Observability: asking a system you can't stop · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+5c:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+5d:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 19 of 20 · about 14 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/19-observability/","title":"19. Observability: asking a system you can't stop"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":"A request to create a machine took 4.6 seconds. Did it spend that time waiting for a slot, looking up an image or starting the guest? By the time you hear about it, everything is fast again."}],"\n",["$","p","p-1",{"children":"Metrics show when requests slowed down. Logs record individual events. A trace can show where one request spent its time. hostbox supplies metrics, logs and request IDs. It keeps up to a day of per-machine samples in memory, with no built-in tracing or alerts. You'll use separate tools in the lab to investigate."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 14 minutes."}]," You'll need chapters ",["$","$L30","a-0",{"href":"/guide/13-measuring/","children":"13"}]," and ",["$","$L30","a-1",{"href":"/guide/16-services/","children":"16"}],", and ",["$","$L30","a-2",{"href":"/how-to/make-a-lab/","children":"the lab"}],", steps 1 to 3. Step 2 includes ",["$","code","code-0",{"children":"jq"}]," and ",["$","code","code-1",{"children":"curl"}],". You can skip step 5. ",["$","$L30","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"reconstructing-a-slow-request","children":"Reconstructing a slow request","as":"h2"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"You have"}],["$","th","th-1",{"children":"You can say"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Nothing"}],["$","td","td-1",{"children":"\"I can't reproduce it\""}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Logs only"}],["$","td","td-1",{"children":"\"Here are 40,000 lines from this morning\""}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Metrics too"}],["$","td","td-1",{"children":"\"From 9:10 to 9:25, creates took five times longer, and the line for a slot was empty\""}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"A trace of one slow request"}],["$","td","td-1",{"children":"\"4.1 of its 4.6 seconds were spent listing images\""}]]}]]}]]}]}],"\n",["$","p","p-3",{"children":"You can't add the evidence afterwards. It must have been collected before you knew the question."}],"\n",["$","$L31","h2-1",{"id":"counters-histograms-labels-and-traces","children":"Counters, histograms, labels and traces","as":"h2"}],"\n",["$","p","p-4",{"children":[["$","strong","strong-0",{"children":"A counter only goes up."}]," \"Requests so far: 80,412.\" Alone it tells you nothing. The ",["$","em","em-0",{"children":"difference"}]," between two moments does, and a lost reading in between costs you nothing. When the program restarts, it begins at 0, and the tool must notice."]}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"A histogram is a set of counters."}]," One for \"10 ms or less\", one for \"50 ms or less\", and so on. From them you can work out a percentile, for any time span, over many servers together. You couldn't do that with ready-made p95s (",["$","$L30","a-0",{"href":"/guide/13-measuring/#why-not-the-obvious-way","children":"chapter 13"}],"). The price: the answer is only as fine as the ",["$","em","em-0",{"children":"buckets"}],"."]}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"A label is a multiplier."}]," ",["$","code","code-0",{"children":"requests{route, status}"}]," with 30 routes and 10 statuses is 300 series, each one held in memory and written to disk. Add a label with the user's id, and it is 300 for each user. That is ",["$","strong","strong-1",{"children":"cardinality"}],", the usual way to kill a metrics server. ",["$","$L30","a-0",{"href":"https://prometheus.io/docs/practices/naming/#labels","rel":"noreferrer","children":"Prometheus's own advice"}]," is: no ids, no e-mail addresses."]}],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b"]}]
+1f:["$","$L5c",null,{"url":"/guide/19-observability/","title":"19. Observability: asking a system you can't stop"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L5d",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@5e"}]}]
+2d:true
+5f:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+61:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+63:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+64:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+65:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"A trace is a tree of spans."}]," Each step writes \"I am part of request X, my parent is Y, I began here and took this long\". For that to work, every program must pass X on. There is ",["$","$L30","a-0",{"href":"https://www.w3.org/TR/trace-context/","rel":"noreferrer","children":"a standard header for it"}],", and ",["$","$L30","a-1",{"href":"https://opentelemetry.io/docs/concepts/signals/traces/","rel":"noreferrer","children":"OpenTelemetry"}]," is the usual library."]}]
+33:["$","$L31","h2-2",{"id":"try-it-watch-hostbox-from-outside","children":"Try it: watch hostbox from outside","as":"h2"}]
+34:["$","p","p-8",{"children":["Prometheus asks a program for its numbers every few seconds and keeps them. ",["$","strong","strong-0",{"children":"Do all of this in a disposable Docker lab."}]," Start with a fresh lab just after step 3, with its original daemon and ",["$","code","code-0",{"children":"demo"}]," running. Return through the lab page’s verified guest login as the same user. Keep one Bash open. Stop on any failure or unexpected identity. Port 9090 must be free."]}]
+60:T270c,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_HOST</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_URL</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_TOKEN</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_CONFIG_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RUN_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_PORT</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">pwd</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -P</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">)&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() {</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">command</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -v</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> hostbox-lab)&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .venv/bin/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  cmp</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -s</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> lab-wrapper</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  .venv/bin/python</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">import json, sys</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.client.client import daemon_identity</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">from hostbox.dirs import dirs</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">started = json.load(open(&quot;lab-start.json&quot;))</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">url = &quot;http://127.0.0.1:8817&quot;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">live = daemon_identity(dirs(), url)</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">sys.exit(0 if live and started[&quot;url&quot;] == url and live[:2] == (url, started[&quot;pid&quot;]) else 1)&#x27;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">/usr/local/bin/hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> get</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --host</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> .</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> demo</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --json</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> jq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -e</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;.state == &quot;running&quot;&#x27;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/dev/null</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">KEY</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">cat</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ~/.hostbox/token</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$KEY</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">metrics</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">curl</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --noproxy</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;*&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -s</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -H</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;Authorization: Bearer </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$KEY</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> http://127.0.0.1:8817/metrics</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>35:[["$","$L5f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$60"}}]}]]
+36:["$","$L61","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">metrics | grep -vc &#x27;^#&#x27;</span></span>\n<span class=\"line\">109</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">metrics | grep -E &#x27;^hostbox_(slots_held|invariant_violations.*I1&quot;)&#x27;</span></span>\n<span class=\"line\">hostbox_slots_held 1.0</span>\n<span class=\"line\">hostbox_invariant_violations{rule=&quot;I1&quot;} 0.0</span>"}}]}]
+37:["$","p","p-9",{"children":["The count varies with activity and version. That is the whole interface: text, one number a line. Now something to collect it, and one rule for an alarm. ",["$","code","code-0",{"children":"/metrics"}]," answers only the owner's key, which can do everything. So this gives Prometheus a copy that only you can read, runs it as you, and is for a lab that you throw away. ",["$","strong","strong-0",{"children":"Never do this with a real host's key:"}]]}]
+38:["$","p","p-10",{"children":"Stay in this fresh Bash. On failure, exit it to trigger cleanup. If cleanup fails or Docker returns no ID, keep the lab isolated and inspect the reported directory and container in this guest. Verify the original mount and ID before removal. If unsure, discard only the verified disposable guest using the lab page. Never print the token."}]
+62:T48d1,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; watch_dir</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">mktemp</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -d</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /tmp/hb-watch.XXXXXXXX</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">watch_id</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">stat</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;%d:%i&#x27;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_id</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">prom</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">finish_watch</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() {</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  local</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> failed</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> KEY</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  if</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> [[ $prom </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=~</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ^[0-9a-f]{</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">64</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}$ ]]; </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">then</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">    sg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;docker rm -fv </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$prom</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> { </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;Check container </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$prom</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> in this guest&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;&amp;2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; failed</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  else</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    failed</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">    echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;No verified monitor ID. Inspect this guest.&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;&amp;2</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  fi</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$HOME</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/hostbox&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -d</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> !</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -L</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">  test</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">stat</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;%d:%i&#x27; &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;)&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> =</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_id</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  rm</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -f</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/token&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/prometheus.yml&quot;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/rules.yml&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp;</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">  rmdir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> { </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">echo</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;Inspect private files in </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;&amp;2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; failed</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">  return</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$failed</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">trap</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> finish_watch</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> EXIT</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">install</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -m</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 600</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ~/.hostbox/token</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/token&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">same_lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$watch_dir</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">cat</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> prometheus.yml</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &lt;&lt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;Y&#x27;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">global: {scrape_interval: 2s, evaluation_interval: 2s}</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">rule_files: [rules.yml]</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">scrape_configs:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">- job_name: hostbox</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  authorization: {credentials_file: /etc/prometheus/token}</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  static_configs: [{targets: [&#x27;127.0.0.1:8817&#x27;]}]</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">Y</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">cat</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &gt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> rules.yml</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> &lt;&lt;</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&#x27;Y&#x27;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">groups:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">- name: hostbox</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  rules:</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">  - alert: HostboxDown</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    expr: up{job=&quot;hostbox&quot;} == 0</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">    for: 10s</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">Y</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">captured</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sg</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docker</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;docker run -d --network host --user $(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">id</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -u</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">):$(</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">id</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -g</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">) --tmpfs /prometheus:mode=1777 -v </span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$PWD</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">:/etc/prometheus:ro prom/prometheus:v3.9.1 --config.file=/etc/prometheus/prometheus.yml --web.listen-address=127.0.0.1:9090&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) &amp;&amp; [[ $captured </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=~</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ^[0-9a-f]{</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">64</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}$ ]] </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">prom</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$captured</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">sleep</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 12</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">ask</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">() { </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">curl</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -q</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --noproxy</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;*&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -s</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> http://127.0.0.1:9090/api/v1/query</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --data-urlencode</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;query=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$1</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> |</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0"> jq</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;.data.result[] | [.metric.outcome // .metric.alertstate // .metric.job, .value[1]]&#x27;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">; }</span></span>39:[["$","$L5f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$35:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$62"}}]}]]
+3a:["$","p","p-11",{"children":[["$","strong","strong-0",{"children":"Ask how many commands ran."}]," One of each kind first, so that both counters exist. Then 60 good ones and a bad one:"]}]
+3b:["$","$L61","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">ask up</span></span>\n<span class=\"line\">[&quot;hostbox&quot;,&quot;1&quot;]</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec --host . demo -- true; hostbox-lab exec --host . demo -- false; sleep 5</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">for i in $(seq 60); do hostbox-lab exec --host . demo -- true; done; hostbox-lab exec --host . demo -- false</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sleep 3; ask &#x27;sum by (outcome) (increase(hostbox_execs_total[1m]))&#x27;</span></span>\n<span class=\"line\">[&quot;ok&quot;,&quot;64.235&quot;]</span>\n<span class=\"line\">[&quot;nonzero&quot;,&quot;1.13725&quot;]</span>"}}]}]
+3c:["$","p","p-12",{"children":[["$","strong","strong-0",{"children":"64.235 commands?"}]," You ran 60. Prometheus sees the counter only every two seconds, so it takes the growth it saw and ",["$","$L30","a-0",{"href":"https://prometheus.io/docs/prometheus/latest/querying/functions/#increase","rel":"noreferrer","children":"stretches it"}]," to a full minute. Metrics are for shapes and rates. For an exact count, ask the database."]}]
+3d:["$","p","p-13",{"children":[["$","strong","strong-0",{"children":"Ask for the p95."}]," This is the time from a request to the start of its program:"]}]
+3e:["$","$L61","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">ask &#x27;histogram_quantile(0.95, sum by (le) (rate(hostbox_exec_overhead_seconds_bucket[1m])))&#x27;</span></span>\n<span class=\"line\">[null,&quot;0.0095&quot;]</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">metrics | grep -E &#x27;exec_overhead_seconds_bucket&#x27; | head -3</span></span>\n<span class=\"line\">hostbox_exec_overhead_seconds_bucket{le=&quot;0.01&quot;} 63.0</span>\n<span class=\"line\">hostbox_exec_overhead_seconds_bucket{le=&quot;0.05&quot;} 63.0</span>\n<span class=\"line\">hostbox_exec_overhead_seconds_bucket{le=&quot;0.1&quot;} 63.0</span>"}}]}]
+3f:["$","p","p-14",{"children":["\"9.5 ms\", it says, and ",["$","strong","strong-0",{"children":"no command was measured at 9.5 ms."}]," All 63 are in the first bucket, \"10 ms or less\". Prometheus ",["$","$L30","a-0",{"href":"https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile","rel":"noreferrer","children":"assumes they are spread evenly"}]," in it, and 95% of 10 is 9.5. The truth could be 2 ms. Before you trust a percentile, look at which bucket it fell into."]}]
+40:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"Now break it"}],", and watch an alarm think:"]}]
+41:["$","$L61","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">(cd &quot;$HOME/hostbox&quot; &amp;&amp; same_lab &amp;&amp; /usr/local/bin/hostbox-lab down --keep) || exit 1</span></span>\n<span class=\"line\">hostboxd stopped.</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sleep 4; ask up; ask ALERTS; sleep 11; ask ALERTS</span></span>\n<span class=\"line\">[&quot;hostbox&quot;,&quot;0&quot;]</span>\n<span class=\"line\">[&quot;pending&quot;,&quot;1&quot;]</span>\n<span class=\"line\">[&quot;firing&quot;,&quot;1&quot;]</span>"}}]}]
+42:["$","p","p-16",{"children":["First ",["$","code","code-0",{"children":"pending"}],", then ",["$","code","code-1",{"children":"firing"}],". The rule says ",["$","code","code-2",{"children":"for: 10s"}],", so a restart of three seconds wakes nobody. And look at who noticed: not hostbox. ",["$","strong","strong-0",{"children":"A dead program can't say that it is dead."}]," Something else has to ask."]}]
+43:["$","p","p-17",{"children":"Clean up, and start hostbox again:"}]
+44:[["$","$L5f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$35:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\">trap</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> -</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> EXIT</span></span>\n<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">finish_watch</span><span style=\"--shiki-light:#b31d28;--shiki-dark:#F97583\"> ||</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> exit</span><span style=\"--shiki-light:#005CC5;--shiki-dark:#79B8FF\"> 1</span></span>\n<span class=\"line\"><span style=\"--shiki-light:#6F42C1;--shiki-dark:#B392F0\">sg</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> docker</span><span style=\"--shiki-light:#032F62;--shiki-dark:#9ECBFF\"> &#x27;/usr/local/bin/hostbox-lab up --runtime docker --detach&#x27;</span></span>"}}]}]]
+45:["$","$L31","h2-3",{"id":"when-to-page-someone-about-an-error-budget","children":"When to page someone about an error budget","as":"h2"}]
+46:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Alarm"}],["$","th","th-1",{"children":"Good?"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"CPU over 80%"}],["$","td","td-1",{"children":"No. Perhaps it is simply working"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"One request failed"}],["$","td","td-1",{"children":"No. Some always will"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Creates fail for 5% of users, for 10 minutes"}],["$","td","td-1",{"children":"Yes. Somebody is hurt, and it goes on"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"The disk will be full in 4 hours"}],["$","td","td-1",{"children":"Yes. A person can still prevent it"}]]}]]}]]}]}]
+47:["$","p","p-18",{"children":["Use the ",["$","em","em-0",{"children":"error budget"}]," from ",["$","$L30","a-0",{"href":"/guide/13-measuring/#the-idea-look-at-the-shape","children":"chapter 13"}],". Say 99.9% must work over 30 days, so 0.1% may fail. If failures come 14.4 times faster than that, one hour eats 2% of the month's budget. Google's workbook uses ",["$","$L30","a-1",{"href":"https://sre.google/workbook/alerting-on-slos/","rel":"noreferrer","children":"exactly that number"}]," for \"wake somebody\". A slower burn makes a ticket for the morning."]}]
+48:["$","$L31","h2-4",{"id":"where-to-find-metrics-logs-and-request-ids","children":"Where to find metrics, logs and request IDs","as":"h2"}]
+49:["$","$L63","diagram-0",{"chart":"flowchart LR\n    R[a request] --> H[hostboxd]\n    H --> M[/metrics:<br/>counters, histograms/]\n    H --> L[journal: failures and repairs,<br/>with the request id]\n    H --> E[(events and operations:<br/>what was done)]\n    H --> A[the answer,<br/>with the request id]\n    P[your Prometheus] -- asks --> M"}]
+4a:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"Where hostbox answers it"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Is it healthy?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox_invariant_violations"}],", which must be 0, and the ",["$","$L30","a-0",{"href":"/spec/ops/#metrics","children":"other metrics"}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Where did a create spend its time?"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox_runtime_step_seconds"}],", one label for each step"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["What happened to machine ",["$","code","code-0",{"children":"demo"}],"?"]}],["$","td","td-1",{"children":"Its events and operations, in the database"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["Why did ",["$","em","em-0",{"children":"my"}]," request fail?"]}],["$","td","td-1",{"children":["The ",["$","code","code-0",{"children":"requestId"}]," in the error, and the same id in the journal"]}]]}]]}]]}]}]
+4b:["$","p","p-19",{"children":[["$","strong","strong-0",{"children":"One metric is worth copying: the count of broken rules."}]," The reconciler checks its own promises on each tick, such as \"never more slots than the limit\", and reports how many are broken. It is 0 or it is a bug. No threshold to argue about."]}]
+4c:["$","p","p-20",{"children":["The step times are a small, home-made trace. The metric sums them over all creates, and each operation also keeps its own list of ",["$","code","code-0",{"children":"steps"}],". It is a list, not a tree across programs. With one server program that is mostly enough. With ten, it wouldn't be."]}]
+4d:["$","$L31","h2-5",{"id":"what-the-logs-missed-and-what-they-exposed","children":"What the logs missed and what they exposed","as":"h2"}]
+4e:["$","p","p-21",{"children":[["$","strong","strong-0",{"children":"The log that hid the news."}]," hostbox wrote a line for each request. Making, using, and deleting one machine gave about six, half of them \"I asked if it is done\", answered \"200\". The journal keeps a fixed amount, so the dull lines pushed out the ones that matter. They also cost disk writes."]}]
+4f:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"For one create, exec, delete"}],["$","th","th-1",{"children":"Before"}],["$","th","th-2",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["Journal lines from ",["$","code","code-0",{"children":"hostboxd"}]]}],["$","td","td-1",{"children":"5.85"}],["$","td","td-2",{"children":"0"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Journal bytes written to the disk"}],["$","td","td-1",{"children":"666 KiB"}],["$","td","td-2",{"children":"505 KiB"}]]}]]}]]}]}]
+50:["$","p","p-22",{"children":["Now a request that worked writes no line, except an agent's call to ",["$","code","code-0",{"children":"/mcp"}],", which writes one with its token's id. One that failed writes one, with its id. At most 60 a minute for each kind, so a client in a loop can't flood it."]}]
+51:["$","p","p-23",{"children":[["$","strong","strong-0",{"children":"The log that said too much, and too little."}]," At the detailed level, the log held a ",["$","strong","strong-1",{"children":"live bearer token"}],", and tickets for screens. At the normal level, some lines that were written for the owner never came out at all, because one part of the logging was not set up. Both were found by reading the real output of a real run. A test now uses a token, a secret, and the proxy, and then searches the log for them."]}]
+52:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"A log is a copy of your data that more people can read."}]," Treat it so."]}]
+53:["$","$L31","h2-6",{"id":"how-much-telemetry-to-collect","children":"How much telemetry to collect","as":"h2"}]
+54:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"Why not log everything and search it?"}]," It works until the bill comes. And a search over text is slow at \"how many, for each minute, last week\", which a metric answers at once."]}]
+55:["$","p","p-26",{"children":[["$","strong","strong-0",{"children":"Why not trace every request?"}]," Storage again. Most systems keep a sample. The good ones decide at the ",["$","em","em-0",{"children":"end"}],", so they can keep all that were slow or failed."]}]
+56:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"Why not alarm on everything, to be safe?"}]," People stop reading. An alarm that is ignored nine times will be ignored the tenth."]}]
+57:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"Why does Prometheus ask, instead of being told?"}]," If a target stops answering, that itself is news: ",["$","code","code-0",{"children":"up"}]," becomes 0. With pushing, silence could mean \"fine\". For jobs that live only seconds, asking doesn't work, and pushing does."]}]
+58:["$","$L31","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+59:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"When do you reach for a metric, a log, or a trace?"}],"\n",["$","li","li-1",{"children":"A dashboard says p99 is 4.9 s for hours, and never moves. What do you suspect?"}],"\n",["$","li","li-2",{"children":["Somebody adds ",["$","code","code-0",{"children":"user_id"}]," as a label. What happens?"]}],"\n",["$","li","li-3",{"children":"Your alarm on CPU fires every night, and nobody was ever hurt. What do you do?"}],"\n",["$","li","li-4",{"children":[["$","strong","strong-0",{"children":"A trade-off."}]," You can keep every trace for a day, or 1% of them for three months, for the same money. Which?"]}],"\n"]}]
+5a:["$","$L64","fold-0",{"children":["$","$L65",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"Metric: is it bad, how much, since when. Trace: which part of a request that crosses programs. Log: the details of one event. In practice, in that order."}],"\n",["$","li","li-1",{"children":"A bucket edge. Most likely all slow requests are in one wide bucket, such as 2.5 to 5 s, and the number is only its upper end. Add buckets there, or look at raw timings."}],"\n",["$","li","li-2",{"children":"A new set of series for each user. Memory grows with users until the metrics server falls. Put the id in logs and traces."}],"\n",["$","li","li-3",{"children":["Delete it, or make it a line on a dashboard. Alarm on what the CPU would ",["$","em","em-0",{"children":"cause"}],", such as slow answers."]}],"\n",["$","li","li-4",{"children":"It depends on your questions. \"What happened to this customer an hour ago?\" needs all of them, for a short time. \"Is it slower than last quarter?\" is better asked of a metric than of old traces. So a common answer is: all for a day, or keep the slow and failed ones longer, and let metrics hold the history."}],"\n"]}],"\n"]}]}]
+5b:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/20-cloud/","children":"20. Cloud basics"}],": the same ideas, rented by the hour."]}]
+5e:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

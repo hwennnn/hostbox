@@ -1,0 +1,424 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T3df4,# 3. Desired and actual
+
+Four machines are running. A fifth is waiting for memory when `hostboxd` crashes. Who remembers that the fifth machine was next?
+
+The queue is in SQLite. When the daemon restarts, it compares the requests on disk with the machines it can find on the host. You'll interrupt the daemon and watch it pick up the same request.
+
+**Allow about 14 minutes.** You'll need [chapter 1](/hostbox/guide/01-one-machines-life/), and the last exercise uses the lab from [chapter 2](/hostbox/guide/02-what-a-container-is/). Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## When the database and the host disagree
+
+To start a machine, hostbox does several things in order: make a disk, reserve memory, start a container, write down that it runs. Power can fail between any two.
+
+The dangerous cases are the ones where the world and the database disagree:
+
+| Crash | What the database says | What the host has |
+|---|---|---|
+| After the container starts, before that is written | "Not running" | A container nobody knows about, using memory |
+| Someone runs `docker rm -f` | "Running" | Nothing |
+| The host reboots | "Running", for every machine | Nothing at all |
+
+A script that runs the steps from top to bottom cannot fix these. It does not know where it was.
+
+## Reconciling desired and actual state
+
+A recipe says "do step 1, then step 2". If you walk away, the meal is half cooked.
+
+A thermostat has one number you set and one number it reads. It does not care how the room got cold. Every minute it compares the two, and acts.
+
+| | A recipe | A thermostat |
+|---|---|---|
+| Remembers | Which step it is on | Nothing |
+| After a crash | Someone must work out what happened | It looks again |
+| A surprise from outside | Not in the script | One more difference to close |
+
+This is called **reconciling**: driving actual state toward desired state. Kubernetes is built from [the same idea](https://kubernetes.io/docs/concepts/architecture/controller/).
+
+One condition makes it work: **each step must be safe to try twice.** "Make sure the disk exists" is safe. "Add a disk" is not.
+
+## How the converger and reconciler divide the work
+
+### Two truths, two loops
+
+- **The database is the truth for what should exist.** Each machine row has a `state` and a `desired_state`.
+- **The runtime is the truth for what does exist.** hostbox asks Docker or Firecracker, and never trusts its own memory of it.
+
+Two loops compare them, for two different reasons:
+
+| | The converger | The reconciler |
+|---|---|---|
+| Job | Finish what someone asked for | Notice what nobody asked for |
+| Runs | At once, when there is an operation | Every 15 seconds |
+| Looks at | One machine | The whole host |
+| Example | Start this machine | This "running" machine has no container |
+| Code | [`Converger._drive`](https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/converger.py) | [`Reconciler.tick`](https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/reconciler.py) |
+
+### The converger: look, choose, do, write
+
+```mermaid
+flowchart TD
+    A[read the machine and its operation] --> B[ask the runtime what exists]
+    B --> C{next_step:<br/>what is the gap?}
+    C -->|none| Z[done]
+    C -->|one step| D[do it, or commit it]
+    D -->|worked| A
+    D -->|failed| E[wait 1, 2, 4 ... 30 s] --> A
+```
+
+The choice is [`next_step`](https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py), a pure function. Its heart, `_decide`, reads almost like this chapter's idea. For a machine that is starting:
+
+- The instance is ready? Record that it is `running`.
+- A slot is reserved, but there is no ready instance? Launch it.
+- No slot? Ask for one.
+
+It holds no step counter. Which step comes next is worked out from what exists, so a new process, with an empty memory, reaches the same answer as the one that died.
+
+It does not try for ever. After 120 seconds of failures, a start gives up and becomes a stop, and the machine says why in `lastError`.
+
+### Write the name down first
+
+One order matters more than the rest. Before hostbox starts an instance, it commits a slot row that already holds **the name the instance will have**. After it destroys one, it deletes the slot last.
+
+```mermaid
+sequenceDiagram
+    participant C as converger
+    participant DB as SQLite
+    participant R as runtime
+    C->>DB: slot for "demo": instance i_1753
+    Note over C,R: a crash here leaves a slot and no instance.<br/>The next look launches i_1753
+    C->>R: launch i_1753
+    Note over C,R: a crash here leaves an instance the database can name.<br/>The next look finds it ready
+    C->>DB: "demo" is running
+```
+
+Do it the other way round, and a crash leaves an instance that nothing in the database names, using memory nobody counted. So hostbox can use a blunt rule: **an instance no slot names, and no operation is working on, is an orphan, and is destroyed.**
+
+Disks get the opposite rule. A disk that hostbox does not know is reported and **never deleted** by a loop, because an instance can be made again and your data cannot. Only you remove one, with `hostbox admin gc`.
+
+### The queue is the same trick
+
+When every slot is taken, the operation gets the phase `waiting_for_slot` and its task ends. No thread waits, and no list lives in memory. When a slot is freed, [`admit`](https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/admission.py) reads the waiting rows and grants in order: interactive before batch, then oldest first.
+
+If the first in line does not fit, nobody behind it jumps ahead. That wastes a little room, and means that a big machine is never starved by small ones.
+
+### Leases: what if hostboxd never comes back?
+
+The loops only help while `hostboxd` runs. If it dies for good, its guests would run on, unwatched.
+
+So each guest holds a **lease**: a file, `/run/hostbox/lease`, that `hostboxd` touches on every tick. The guest's first process, [`hostbox-init`](https://github.com/hwennnn/hostbox/blob/main/templates/base/hostbox-init), checks the file's age every 5 seconds, and exits when it is over 300 seconds old. Then the instance ends, and the disk stays.
+
+It is a dead man's switch: not "stop when told", but "stop unless told not to". The spec also has an *activity* lease, which a client holds to say "I am still working, do not idle this machine". Same word, other direction ([operations](/hostbox/spec/ops/)).
+
+## Try it
+
+### Kill hostboxd while a machine waits
+
+Use a fresh Bash with the setup from [chapter 1](/hostbox/guide/01-one-machines-life/#try-it). The pretend host has 4 slots, so ask for 5 machines. Save the second operation's `machineId` for cleanup. Stop if any create fails.
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ hostbox-lab create --host . --name a --no-wait
+create op_01magyn80vzcs85c8v5mb83yq4 queued
+$ b_id=$(reply=$(hostbox-lab create --name b --no-wait --host . --json) && printf '%s' "$reply" | jq -er '.machineId | select(startswith("m_"))')
+$ for m in c d e; do hostbox-lab create --host . --name "$m" --no-wait || break; done
+create op_01magyn876tn1f80f3n2v4k1dm queued
+create op_01magyn8a4j8hz8ydya8w2qq9d queued
+create op_01magyn8d5f2s09h9xz4c4gchc queued
+$ hostbox-lab pool
+4 of 4 slots, 2048 of 2304 MiB, 4 of 4 vCPUs, 1 queued
+machines: 4 running, 1 starting, 0 stopped, 0 suspended, 0 error
+invariant violations: 0
+```
+
+Now kill the daemon with no warning, and look at what it left behind:
+
+```console
+$ lab-crash && sqlite3 "$LAB_DIR/hostbox.sqlite3" "select m.name, m.state, m.desired_state, o.phase from machines m join operations o on o.machine_id = m.id where o.state = 'queued'"
+e|starting|running|waiting_for_slot
+```
+
+There it is: actual state, desired state, and why they differ. Start a new daemon and free a slot. Nobody asks for `e` again:
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ test -n "${b_id:-}" && hostbox-lab rm --host . "$b_id" --yes
+b deleted
+$ hostbox-lab ls
+NAME  STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID
+e     running  base@fake  1      512      5         m_01magyn8d5q6q51ebn13d9gqfx
+d     running  base@fake  1      512      5         m_01magyn8a4qpndmcvqwex9509p
+c     running  base@fake  1      512      5         m_01magyn876mwjzz55j4bm0fpvy
+a     running  base@fake  1      512      5         m_01magyn80vwq2361vct7at97fe
+```
+
+Run `lab-finish` and exit this Bash before moving to the Linux VM.
+
+### Pull a container out from under it
+
+In a fresh [Docker lab](/hostbox/how-to/make-a-lab/) with `jq` installed, use `sg docker 'exec bash'` to enter a Bash with Docker access. Stay there. Switch the lab daemon from detached to a child of this shell so you can crash it later. Stop on any failure. Check that the local lab still has your running `demo` before creating `crash`.
+
+```bash
+unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1
+cd ~/hostbox && export PATH="$PWD/.venv/bin:$PATH" || exit 1
+test -x /usr/local/bin/hostbox-lab && hostbox-lab down --keep || exit 1
+hostbox-lab up --runtime docker &
+docker_pid=$!
+```
+
+Wait for the startup message, then run `hostbox-lab ls --host .` and `hostbox-lab create --host . --name crash`. You need two running machines. The second one matters: if every machine is gone at once, hostbox takes it for a restart of the whole host, and says that instead. Remove `demo`'s container, and hostbox believes the old story for a few seconds:
+
+```console
+$ id=$(hostbox-lab get --host . demo --json | jq -er '.id | select(startswith("m_"))')
+$ sudo docker rm -f "hostbox-${id:?check demo first}"
+hostbox-m_01magyjbhzhgacpebj1v26bpt2
+$ hostbox-lab ls --host .
+NAME   STATE    TEMPLATE           VCPUS  MEM MIB  DISK GIB  ID
+crash  running  base@a5b419672f5a  1      512      5         m_01magyka2v29rwk34v6yqh8bqc
+demo   running  base@a5b419672f5a  1      512      5         m_01magyjbhzhgacpebj1v26bpt2
+```
+
+The reconciler ticks every 15 seconds. Here it took six:
+
+```console
+$ hostbox-lab ls --host .
+NAME   STATE    TEMPLATE           VCPUS  MEM MIB  DISK GIB  ID
+crash  running  base@a5b419672f5a  1      512      5         m_01magyka2v29rwk34v6yqh8bqc
+demo   stopped  base@a5b419672f5a  1      512      5         m_01magyjbhzhgacpebj1v26bpt2
+$ hostbox-lab get --host . demo | tail -1
+last error:      2026-12-23 07:59:50 UTC: The machine stopped on its own while the host kept running. Its disk was kept; whatever was running in it was lost. (instance_lost)
+```
+
+It did not quietly start the machine again. The work in it was lost, and hiding that would be a lie. (`hostbox set demo --start-on-boot` asks for a restart after the whole host reboots, and only then.)
+
+### Let the switch fire
+
+Start `demo` again, so that two are running, and leave a file on its disk. Then kill `hostboxd` in the lab, and this time do not bring it back. Check that the job still holds the daemon lock. The containers do not care, at first:
+
+```console
+$ hostbox-lab start --host . demo
+demo running
+$ hostbox-lab exec --host . demo -- 'touch /data/home/x'
+$ jobs -pr | grep -Fxq "$docker_pid" && .venv/bin/python -c 'from pathlib import Path; from hostbox.lock import holder; import sys; sys.exit(holder(Path.home()/".hostbox/hostboxd.pid") != int(sys.argv[1]))' "$docker_pid" && kill -KILL "$docker_pid" || exit 1
+$ wait "$docker_pid" || test "$?" = 137 || exit 1
+$ date +%T
+15:59:51
+$ sudo docker ps --format '{{.Names}} {{.Status}}'
+hostbox-m_01magyjbhzhgacpebj1v26bpt2 Up Less than a second
+hostbox-m_01magyka2v29rwk34v6yqh8bqc Up 15 seconds
+hostbox-keep-1199f838-d80a-4a04-92e6-1ddd98af543e-a8550971 Up 16 seconds
+```
+
+Count them every 10 seconds, with nothing else running. It takes 5 minutes, and stops by itself at 0. The last two lines:
+
+```console
+$ while n=$(sudo docker ps -q --filter name=hostbox-m_ | wc -l); echo "$(date +%T) $n machines up"; [ $n != 0 ]; do sleep 10; done
+16:04:52 2 machines up
+16:05:02 0 machines up
+```
+
+Both guests ended themselves. Bring `hostboxd` back, and it finds two machines that say `running` and two dead instances. It repairs the rows, and the files are still there:
+
+```console
+$ hostbox-lab up --runtime docker --detach
+hostboxd running on http://127.0.0.1:8817
+$ hostbox-lab get --host . demo | tail -1
+last error:      2026-12-23 08:05:04 UTC: Every running machine on this host stopped at once, as when the host restarts. Its disk was kept; whatever was running in it was lost. (instance_lost)
+$ hostbox-lab start --host . demo
+demo running
+$ hostbox-lab exec --host . demo -- 'ls /data/home'
+x
+```
+
+## Failed checks and stale state after a reboot
+
+**A guard that removed the innocent.** Machines with an allowlist need a small proxy container. While looking at the host, hostbox checked that each of them was cut off from Docker's own name server, and removed any guest that was not. That is a sound rule.
+
+But the check first built the proxy's image if it was missing. With no network, the build failed, the check failed with it, and "the check failed" was treated like "the guest is unsafe". One failed build would have deleted **every running allowlist machine**. A rehearsal of an upgrade found it.
+
+| Before | Now |
+|---|---|
+| A failed look counts as a bad answer | A look builds nothing, and a failed one proves nothing |
+| All guests removed | Guests left alone, and the error shown |
+
+In a loop that destroys things, **"I could not look" and "I looked, and it is wrong" must be different values.** You can see the same care in `tick`, which reads the database before and after it lists the host, and repairs only a machine that did not change in between.
+
+**Too early to answer.** After a reboot, the database said `running` for machines that had died with the host. A start answered "already running", and the next command failed. Now requests wait for the first full look.
+
+## What a restart policy can recover
+
+**Why not `docker run --restart=always`?** Docker would restart a container after a crash, and knows nothing of slots, idle stops, or that you asked for a stop while it was down. Two systems would then hold a desired state, and they would fight.
+
+**Why not Kubernetes?** It is this idea, built for many hosts. hostbox has one host and one owner. The whole of its store is a SQLite file, and you can read the whole loop in an afternoon.
+
+**Why trust it?** Not because it looks right. The order of the steps is also written as a small model, and a checker visited every reachable state, crashes included. Turn off "write the name down first" in the model, and it finds a broken state in 4 steps. [The lifecycle model](/hostbox/spec/lifecycle/) has the results, and [the crash tests](https://github.com/hwennnn/hostbox/blob/main/tests/engine/test_crash_matrix.py) do the same to the real code.
+
+**What it costs.** A surprise takes up to 15 seconds to notice, and every step has to look before it acts.
+
+## Check yourself
+
+1. hostboxd dies just after it launches a container and before it writes "running". What does the next hostboxd do with that container?
+2. The reconciler finds a container and a disk that the database does not know. What happens to each, and why not the same thing?
+3. You stop `hostboxd` with `kill -9` and go to lunch. What is still running when you are back an hour later?
+
+<details>
+<summary>Answers</summary>
+
+1. It keeps it. The slot row already names that instance, so the converger finds it ready and commits `running`.
+2. The container is destroyed, and the disk is only reported. A container can be made again. Data cannot.
+3. No machines. Their leases ran out after about 5 minutes. Their disks are all there.
+
+</details>
+
+**Next:** [4. What a microVM is](/hostbox/guide/04-what-a-microvm-is/): the same machine, with a kernel of its own.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/03-desired-and-actual/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#when-the-database-and-the-host-disagree","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When the database and the host disagree"}}]},{"url":"#reconciling-desired-and-actual-state","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Reconciling desired and actual state"}}]},{"url":"#how-the-converger-and-reconciler-divide-the-work","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How the converger and reconciler divide the work"}}]},{"url":"#two-truths-two-loops","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Two truths, two loops"}}]},{"url":"#the-converger-look-choose-do-write","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The converger: look, choose, do, write"}}]},{"url":"#write-the-name-down-first","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Write the name down first"}}]},{"url":"#the-queue-is-the-same-trick","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The queue is the same trick"}}]},{"url":"#leases-what-if-hostboxd-never-comes-back","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Leases: what if hostboxd never comes back?"}}]},{"url":"#try-it","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it"}}]},{"url":"#kill-hostboxd-while-a-machine-waits","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Kill hostboxd while a machine waits"}}]},{"url":"#pull-a-container-out-from-under-it","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Pull a container out from under it"}}]},{"url":"#let-the-switch-fire","depth":3,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Let the switch fire"}}]},{"url":"#failed-checks-and-stale-state-after-a-reboot","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Failed checks and stale state after a reboot"}}]},{"url":"#what-a-restart-policy-can-recover","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What a restart policy can recover"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"3. Desired and actual"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/03-desired-and-actual.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/03-desired-and-actual","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"3. Desired and actual · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+72:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+73:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 3 of 20 · about 14 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/03-desired-and-actual/","title":"3. Desired and actual"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":["Four machines are running. A fifth is waiting for memory when ",["$","code","code-0",{"children":"hostboxd"}]," crashes. Who remembers that the fifth machine was next?"]}],"\n",["$","p","p-1",{"children":"The queue is in SQLite. When the daemon restarts, it compares the requests on disk with the machines it can find on the host. You'll interrupt the daemon and watch it pick up the same request."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 14 minutes."}]," You'll need ",["$","$L30","a-0",{"href":"/guide/01-one-machines-life/","children":"chapter 1"}],", and the last exercise uses the lab from ",["$","$L30","a-1",{"href":"/guide/02-what-a-container-is/","children":"chapter 2"}],". Use ",["$","$L30","a-2",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"when-the-database-and-the-host-disagree","children":"When the database and the host disagree","as":"h2"}],"\n",["$","p","p-3",{"children":"To start a machine, hostbox does several things in order: make a disk, reserve memory, start a container, write down that it runs. Power can fail between any two."}],"\n",["$","p","p-4",{"children":"The dangerous cases are the ones where the world and the database disagree:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Crash"}],["$","th","th-1",{"children":"What the database says"}],["$","th","th-2",{"children":"What the host has"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"After the container starts, before that is written"}],["$","td","td-1",{"children":"\"Not running\""}],["$","td","td-2",{"children":"A container nobody knows about, using memory"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["Someone runs ",["$","code","code-0",{"children":"docker rm -f"}]]}],["$","td","td-1",{"children":"\"Running\""}],["$","td","td-2",{"children":"Nothing"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The host reboots"}],["$","td","td-1",{"children":"\"Running\", for every machine"}],["$","td","td-2",{"children":"Nothing at all"}]]}]]}]]}]}],"\n",["$","p","p-5",{"children":"A script that runs the steps from top to bottom cannot fix these. It does not know where it was."}],"\n",["$","$L31","h2-1",{"id":"reconciling-desired-and-actual-state","children":"Reconciling desired and actual state","as":"h2"}],"\n",["$","p","p-6",{"children":"A recipe says \"do step 1, then step 2\". If you walk away, the meal is half cooked."}],"\n",["$","p","p-7",{"children":"A thermostat has one number you set and one number it reads. It does not care how the room got cold. Every minute it compares the two, and acts."}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"A recipe"}],["$","th","th-2",{"children":"A thermostat"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Remembers"}],["$","td","td-1",{"children":"Which step it is on"}],["$","td","td-2",{"children":"Nothing"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"After a crash"}],["$","td","td-1",{"children":"Someone must work out what happened"}],["$","td","td-2",{"children":"It looks again"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"A surprise from outside"}],["$","td","td-1",{"children":"Not in the script"}],["$","td","td-2",{"children":"One more difference to close"}]]}]]}]]}]}],"\n",["$","p","p-8",{"children":["This is called ",["$","strong","strong-0",{"children":"reconciling"}],": driving actual state toward desired state. Kubernetes is built from ","$L32","."]}],"\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71"]}]
+1f:["$","$L72",null,{"url":"/guide/03-desired-and-actual/","title":"3. Desired and actual"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L73",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@74"}]}]
+2d:true
+75:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+76:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+78:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+7b:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+7c:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","$L30","a-0",{"href":"https://kubernetes.io/docs/concepts/architecture/controller/","rel":"noreferrer","children":"the same idea"}]
+33:["$","p","p-9",{"children":["One condition makes it work: ",["$","strong","strong-0",{"children":"each step must be safe to try twice."}]," \"Make sure the disk exists\" is safe. \"Add a disk\" is not."]}]
+34:["$","$L31","h2-2",{"id":"how-the-converger-and-reconciler-divide-the-work","children":"How the converger and reconciler divide the work","as":"h2"}]
+35:["$","$L31","h3-0",{"id":"two-truths-two-loops","children":"Two truths, two loops","as":"h3"}]
+36:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"The database is the truth for what should exist."}]," Each machine row has a ",["$","code","code-0",{"children":"state"}]," and a ",["$","code","code-1",{"children":"desired_state"}],"."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"The runtime is the truth for what does exist."}]," hostbox asks Docker or Firecracker, and never trusts its own memory of it."]}],"\n"]}]
+37:["$","p","p-10",{"children":"Two loops compare them, for two different reasons:"}]
+38:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"The converger"}],["$","th","th-2",{"children":"The reconciler"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Job"}],["$","td","td-1",{"children":"Finish what someone asked for"}],["$","td","td-2",{"children":"Notice what nobody asked for"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Runs"}],["$","td","td-1",{"children":"At once, when there is an operation"}],["$","td","td-2",{"children":"Every 15 seconds"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Looks at"}],["$","td","td-1",{"children":"One machine"}],["$","td","td-2",{"children":"The whole host"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Example"}],["$","td","td-1",{"children":"Start this machine"}],["$","td","td-2",{"children":"This \"running\" machine has no container"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"Code"}],["$","td","td-1",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/converger.py","rel":"noreferrer","children":["$","code","code-0",{"children":"Converger._drive"}]}]}],["$","td","td-2",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/engine/reconciler.py","rel":"noreferrer","children":["$","code","code-0",{"children":"Reconciler.tick"}]}]}]]}]]}]]}]}]
+39:["$","$L31","h3-1",{"id":"the-converger-look-choose-do-write","children":"The converger: look, choose, do, write","as":"h3"}]
+3a:["$","$L75","diagram-0",{"chart":"flowchart TD\n    A[read the machine and its operation] --> B[ask the runtime what exists]\n    B --> C{next_step:<br/>what is the gap?}\n    C -->|none| Z[done]\n    C -->|one step| D[do it, or commit it]\n    D -->|worked| A\n    D -->|failed| E[wait 1, 2, 4 ... 30 s] --> A"}]
+3b:["$","p","p-11",{"children":["The choice is ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/lifecycle.py","rel":"noreferrer","children":["$","code","code-0",{"children":"next_step"}]}],", a pure function. Its heart, ",["$","code","code-0",{"children":"_decide"}],", reads almost like this chapter's idea. For a machine that is starting:"]}]
+3c:["$","ul","ul-1",{"children":["\n",["$","li","li-0",{"children":["The instance is ready? Record that it is ",["$","code","code-0",{"children":"running"}],"."]}],"\n",["$","li","li-1",{"children":"A slot is reserved, but there is no ready instance? Launch it."}],"\n",["$","li","li-2",{"children":"No slot? Ask for one."}],"\n"]}]
+3d:["$","p","p-12",{"children":"It holds no step counter. Which step comes next is worked out from what exists, so a new process, with an empty memory, reaches the same answer as the one that died."}]
+3e:["$","p","p-13",{"children":["It does not try for ever. After 120 seconds of failures, a start gives up and becomes a stop, and the machine says why in ",["$","code","code-0",{"children":"lastError"}],"."]}]
+3f:["$","$L31","h3-2",{"id":"write-the-name-down-first","children":"Write the name down first","as":"h3"}]
+40:["$","p","p-14",{"children":["One order matters more than the rest. Before hostbox starts an instance, it commits a slot row that already holds ",["$","strong","strong-0",{"children":"the name the instance will have"}],". After it destroys one, it deletes the slot last."]}]
+41:["$","$L75","diagram-1",{"chart":"sequenceDiagram\n    participant C as converger\n    participant DB as SQLite\n    participant R as runtime\n    C->>DB: slot for \"demo\": instance i_1753\n    Note over C,R: a crash here leaves a slot and no instance.<br/>The next look launches i_1753\n    C->>R: launch i_1753\n    Note over C,R: a crash here leaves an instance the database can name.<br/>The next look finds it ready\n    C->>DB: \"demo\" is running"}]
+42:["$","p","p-15",{"children":["Do it the other way round, and a crash leaves an instance that nothing in the database names, using memory nobody counted. So hostbox can use a blunt rule: ",["$","strong","strong-0",{"children":"an instance no slot names, and no operation is working on, is an orphan, and is destroyed."}]]}]
+43:["$","p","p-16",{"children":["Disks get the opposite rule. A disk that hostbox does not know is reported and ",["$","strong","strong-0",{"children":"never deleted"}]," by a loop, because an instance can be made again and your data cannot. Only you remove one, with ",["$","code","code-0",{"children":"hostbox admin gc"}],"."]}]
+44:["$","$L31","h3-3",{"id":"the-queue-is-the-same-trick","children":"The queue is the same trick","as":"h3"}]
+45:["$","p","p-17",{"children":["When every slot is taken, the operation gets the phase ",["$","code","code-0",{"children":"waiting_for_slot"}]," and its task ends. No thread waits, and no list lives in memory. When a slot is freed, ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/domain/admission.py","rel":"noreferrer","children":["$","code","code-0",{"children":"admit"}]}]," reads the waiting rows and grants in order: interactive before batch, then oldest first."]}]
+46:["$","p","p-18",{"children":"If the first in line does not fit, nobody behind it jumps ahead. That wastes a little room, and means that a big machine is never starved by small ones."}]
+47:["$","$L31","h3-4",{"id":"leases-what-if-hostboxd-never-comes-back","children":"Leases: what if hostboxd never comes back?","as":"h3"}]
+48:["$","p","p-19",{"children":["The loops only help while ",["$","code","code-0",{"children":"hostboxd"}]," runs. If it dies for good, its guests would run on, unwatched."]}]
+49:["$","p","p-20",{"children":["So each guest holds a ",["$","strong","strong-0",{"children":"lease"}],": a file, ",["$","code","code-0",{"children":"/run/hostbox/lease"}],", that ",["$","code","code-1",{"children":"hostboxd"}]," touches on every tick. The guest's first process, ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/templates/base/hostbox-init","rel":"noreferrer","children":["$","code","code-0",{"children":"hostbox-init"}]}],", checks the file's age every 5 seconds, and exits when it is over 300 seconds old. Then the instance ends, and the disk stays."]}]
+4a:["$","p","p-21",{"children":["It is a dead man's switch: not \"stop when told\", but \"stop unless told not to\". The spec also has an ",["$","em","em-0",{"children":"activity"}]," lease, which a client holds to say \"I am still working, do not idle this machine\". Same word, other direction (",["$","$L30","a-0",{"href":"/spec/ops/","children":"operations"}],")."]}]
+4b:["$","$L31","h2-3",{"id":"try-it","children":"Try it","as":"h2"}]
+4c:["$","$L31","h3-5",{"id":"kill-hostboxd-while-a-machine-waits","children":"Kill hostboxd while a machine waits","as":"h3"}]
+4d:["$","p","p-22",{"children":["Use a fresh Bash with the setup from ",["$","$L30","a-0",{"href":"/guide/01-one-machines-life/#try-it","children":"chapter 1"}],". The pretend host has 4 slots, so ask for 5 machines. Save the second operation's ",["$","code","code-0",{"children":"machineId"}]," for cleanup. Stop if any create fails."]}]
+77:T540,<span class="line"><span class="prompt">$ </span><span class="typed">lab-start</span></span>
+<span class="line">hostboxd running on http://127.0.0.1:8931</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab create --host . --name a --no-wait</span></span>
+<span class="line">create op_01magyn80vzcs85c8v5mb83yq4 queued</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">b_id=$(reply=$(hostbox-lab create --name b --no-wait --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.machineId | select(startswith(&quot;m_&quot;))&#x27;)</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">for m in c d e; do hostbox-lab create --host . --name &quot;$m&quot; --no-wait || break; done</span></span>
+<span class="line">create op_01magyn876tn1f80f3n2v4k1dm queued</span>
+<span class="line">create op_01magyn8a4j8hz8ydya8w2qq9d queued</span>
+<span class="line">create op_01magyn8d5f2s09h9xz4c4gchc queued</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab pool</span></span>
+<span class="line">4 of 4 slots, 2048 of 2304 MiB, 4 of 4 vCPUs, 1 queued</span>
+<span class="line">machines: 4 running, 1 starting, 0 stopped, 0 suspended, 0 error</span>
+<span class="line">invariant violations: 0</span>4e:["$","$L76","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$77"}}]}]
+4f:["$","p","p-23",{"children":"Now kill the daemon with no warning, and look at what it left behind:"}]
+50:["$","$L76","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-crash &amp;&amp; sqlite3 &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;select m.name, m.state, m.desired_state, o.phase from machines m join operations o on o.machine_id = m.id where o.state = &#x27;queued&#x27;&quot;</span></span>\n<span class=\"line\">e|starting|running|waiting_for_slot</span>"}}]}]
+51:["$","p","p-24",{"children":["There it is: actual state, desired state, and why they differ. Start a new daemon and free a slot. Nobody asks for ",["$","code","code-0",{"children":"e"}]," again:"]}]
+52:["$","$L76","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-start</span></span>\n<span class=\"line\">hostboxd running on http://127.0.0.1:8931</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">test -n &quot;${b_id:-}&quot; &amp;&amp; hostbox-lab rm --host . &quot;$b_id&quot; --yes</span></span>\n<span class=\"line\">b deleted</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab ls</span></span>\n<span class=\"line\">NAME  STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID</span>\n<span class=\"line\">e     running  base@fake  1      512      5         m_01magyn8d5q6q51ebn13d9gqfx</span>\n<span class=\"line\">d     running  base@fake  1      512      5         m_01magyn8a4qpndmcvqwex9509p</span>\n<span class=\"line\">c     running  base@fake  1      512      5         m_01magyn876mwjzz55j4bm0fpvy</span>\n<span class=\"line\">a     running  base@fake  1      512      5         m_01magyn80vwq2361vct7at97fe</span>"}}]}]
+53:["$","p","p-25",{"children":["Run ",["$","code","code-0",{"children":"lab-finish"}]," and exit this Bash before moving to the Linux VM."]}]
+54:["$","$L31","h3-6",{"id":"pull-a-container-out-from-under-it","children":"Pull a container out from under it","as":"h3"}]
+55:["$","p","p-26",{"children":["In a fresh ",["$","$L30","a-0",{"href":"/how-to/make-a-lab/","children":"Docker lab"}]," with ",["$","code","code-0",{"children":"jq"}]," installed, use ",["$","code","code-1",{"children":"sg docker 'exec bash'"}]," to enter a Bash with Docker access. Stay there. Switch the lab daemon from detached to a child of this shell so you can crash it later. Stop on any failure. Check that the local lab still has your running ",["$","code","code-2",{"children":"demo"}]," before creating ",["$","code","code-3",{"children":"crash"}],"."]}]
+79:Tc8c,<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">unset</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_HOST</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_URL</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_TOKEN</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_CONFIG_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_DATA_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_RUN_DIR</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> HOSTBOX_PORT</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> ~/hostbox</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">export</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> PATH</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$PWD</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">/.venv/bin:</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">$PATH</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">test</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -x</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /usr/local/bin/hostbox-lab</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;&amp; </span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> down</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --keep</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> ||</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> exit</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 1</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostbox-lab</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> up</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --runtime</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> docker</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> &amp;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">docker_pid</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">$!</span></span>56:[["$","$L78","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$79"}}]}]]
+57:["$","p","p-27",{"children":["Wait for the startup message, then run ",["$","code","code-0",{"children":"hostbox-lab ls --host ."}]," and ",["$","code","code-1",{"children":"hostbox-lab create --host . --name crash"}],". You need two running machines. The second one matters: if every machine is gone at once, hostbox takes it for a restart of the whole host, and says that instead. Remove ",["$","code","code-2",{"children":"demo"}],"'s container, and hostbox believes the old story for a few seconds:"]}]
+58:["$","$L76","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">id=$(hostbox-lab get --host . demo --json | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;)</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sudo docker rm -f &quot;hostbox-${id:?check demo first}&quot;</span></span>\n<span class=\"line\">hostbox-m_01magyjbhzhgacpebj1v26bpt2</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab ls --host .</span></span>\n<span class=\"line\">NAME   STATE    TEMPLATE           VCPUS  MEM MIB  DISK GIB  ID</span>\n<span class=\"line\">crash  running  base@a5b419672f5a  1      512      5         m_01magyka2v29rwk34v6yqh8bqc</span>\n<span class=\"line\">demo   running  base@a5b419672f5a  1      512      5         m_01magyjbhzhgacpebj1v26bpt2</span>"}}]}]
+59:["$","p","p-28",{"children":"The reconciler ticks every 15 seconds. Here it took six:"}]
+5a:["$","$L76","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab ls --host .</span></span>\n<span class=\"line\">NAME   STATE    TEMPLATE           VCPUS  MEM MIB  DISK GIB  ID</span>\n<span class=\"line\">crash  running  base@a5b419672f5a  1      512      5         m_01magyka2v29rwk34v6yqh8bqc</span>\n<span class=\"line\">demo   stopped  base@a5b419672f5a  1      512      5         m_01magyjbhzhgacpebj1v26bpt2</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab get --host . demo | tail -1</span></span>\n<span class=\"line\">last error:      2026-12-23 07:59:50 UTC: The machine stopped on its own while the host kept running. Its disk was kept; whatever was running in it was lost. (instance_lost)</span>"}}]}]
+5b:["$","p","p-29",{"children":["It did not quietly start the machine again. The work in it was lost, and hiding that would be a lie. (",["$","code","code-0",{"children":"hostbox set demo --start-on-boot"}]," asks for a restart after the whole host reboots, and only then.)"]}]
+5c:["$","$L31","h3-7",{"id":"let-the-switch-fire","children":"Let the switch fire","as":"h3"}]
+5d:["$","p","p-30",{"children":["Start ",["$","code","code-0",{"children":"demo"}]," again, so that two are running, and leave a file on its disk. Then kill ",["$","code","code-1",{"children":"hostboxd"}]," in the lab, and this time do not bring it back. Check that the job still holds the daemon lock. The containers do not care, at first:"]}]
+7a:T56c,<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab start --host . demo</span></span>
+<span class="line">demo running</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec --host . demo -- &#x27;touch /data/home/x&#x27;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">jobs -pr | grep -Fxq &quot;$docker_pid&quot; &amp;&amp; .venv/bin/python -c &#x27;from pathlib import Path; from hostbox.lock import holder; import sys; sys.exit(holder(Path.home()/&quot;.hostbox/hostboxd.pid&quot;) != int(sys.argv[1]))&#x27; &quot;$docker_pid&quot; &amp;&amp; kill -KILL &quot;$docker_pid&quot; || exit 1</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">wait &quot;$docker_pid&quot; || test &quot;$?&quot; = 137 || exit 1</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">date +%T</span></span>
+<span class="line">15:59:51</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sudo docker ps --format &#x27;{{.Names}} {{.Status}}&#x27;</span></span>
+<span class="line">hostbox-m_01magyjbhzhgacpebj1v26bpt2 Up Less than a second</span>
+<span class="line">hostbox-m_01magyka2v29rwk34v6yqh8bqc Up 15 seconds</span>
+<span class="line">hostbox-keep-1199f838-d80a-4a04-92e6-1ddd98af543e-a8550971 Up 16 seconds</span>5e:["$","$L76","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$7a"}}]}]
+5f:["$","p","p-31",{"children":"Count them every 10 seconds, with nothing else running. It takes 5 minutes, and stops by itself at 0. The last two lines:"}]
+60:["$","$L76","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">while n=$(sudo docker ps -q --filter name=hostbox-m_ | wc -l); echo &quot;$(date +%T) $n machines up&quot;; [ $n != 0 ]; do sleep 10; done</span></span>\n<span class=\"line\">16:04:52 2 machines up</span>\n<span class=\"line\">16:05:02 0 machines up</span>"}}]}]
+61:["$","p","p-32",{"children":["Both guests ended themselves. Bring ",["$","code","code-0",{"children":"hostboxd"}]," back, and it finds two machines that say ",["$","code","code-1",{"children":"running"}]," and two dead instances. It repairs the rows, and the files are still there:"]}]
+62:["$","$L76","console-block-7",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab up --runtime docker --detach</span></span>\n<span class=\"line\">hostboxd running on http://127.0.0.1:8817</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab get --host . demo | tail -1</span></span>\n<span class=\"line\">last error:      2026-12-23 08:05:04 UTC: Every running machine on this host stopped at once, as when the host restarts. Its disk was kept; whatever was running in it was lost. (instance_lost)</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab start --host . demo</span></span>\n<span class=\"line\">demo running</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec --host . demo -- &#x27;ls /data/home&#x27;</span></span>\n<span class=\"line\">x</span>"}}]}]
+63:["$","$L31","h2-4",{"id":"failed-checks-and-stale-state-after-a-reboot","children":"Failed checks and stale state after a reboot","as":"h2"}]
+64:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"A guard that removed the innocent."}]," Machines with an allowlist need a small proxy container. While looking at the host, hostbox checked that each of them was cut off from Docker's own name server, and removed any guest that was not. That is a sound rule."]}]
+65:["$","p","p-34",{"children":["But the check first built the proxy's image if it was missing. With no network, the build failed, the check failed with it, and \"the check failed\" was treated like \"the guest is unsafe\". One failed build would have deleted ",["$","strong","strong-0",{"children":"every running allowlist machine"}],". A rehearsal of an upgrade found it."]}]
+66:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"A failed look counts as a bad answer"}],["$","td","td-1",{"children":"A look builds nothing, and a failed one proves nothing"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"All guests removed"}],["$","td","td-1",{"children":"Guests left alone, and the error shown"}]]}]]}]]}]}]
+67:["$","p","p-35",{"children":["In a loop that destroys things, ",["$","strong","strong-0",{"children":"\"I could not look\" and \"I looked, and it is wrong\" must be different values."}]," You can see the same care in ",["$","code","code-0",{"children":"tick"}],", which reads the database before and after it lists the host, and repairs only a machine that did not change in between."]}]
+68:["$","p","p-36",{"children":[["$","strong","strong-0",{"children":"Too early to answer."}]," After a reboot, the database said ",["$","code","code-0",{"children":"running"}]," for machines that had died with the host. A start answered \"already running\", and the next command failed. Now requests wait for the first full look."]}]
+69:["$","$L31","h2-5",{"id":"what-a-restart-policy-can-recover","children":"What a restart policy can recover","as":"h2"}]
+6a:["$","p","p-37",{"children":[["$","strong","strong-0",{"children":["Why not ",["$","code","code-0",{"children":"docker run --restart=always"}],"?"]}]," Docker would restart a container after a crash, and knows nothing of slots, idle stops, or that you asked for a stop while it was down. Two systems would then hold a desired state, and they would fight."]}]
+6b:["$","p","p-38",{"children":[["$","strong","strong-0",{"children":"Why not Kubernetes?"}]," It is this idea, built for many hosts. hostbox has one host and one owner. The whole of its store is a SQLite file, and you can read the whole loop in an afternoon."]}]
+6c:["$","p","p-39",{"children":[["$","strong","strong-0",{"children":"Why trust it?"}]," Not because it looks right. The order of the steps is also written as a small model, and a checker visited every reachable state, crashes included. Turn off \"write the name down first\" in the model, and it finds a broken state in 4 steps. ",["$","$L30","a-0",{"href":"/spec/lifecycle/","children":"The lifecycle model"}]," has the results, and ",["$","$L30","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/tests/engine/test_crash_matrix.py","rel":"noreferrer","children":"the crash tests"}]," do the same to the real code."]}]
+6d:["$","p","p-40",{"children":[["$","strong","strong-0",{"children":"What it costs."}]," A surprise takes up to 15 seconds to notice, and every step has to look before it acts."]}]
+6e:["$","$L31","h2-6",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+6f:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"hostboxd dies just after it launches a container and before it writes \"running\". What does the next hostboxd do with that container?"}],"\n",["$","li","li-1",{"children":"The reconciler finds a container and a disk that the database does not know. What happens to each, and why not the same thing?"}],"\n",["$","li","li-2",{"children":["You stop ",["$","code","code-0",{"children":"hostboxd"}]," with ",["$","code","code-1",{"children":"kill -9"}]," and go to lunch. What is still running when you are back an hour later?"]}],"\n"]}]
+70:["$","$L7b","fold-0",{"children":["$","$L7c",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["It keeps it. The slot row already names that instance, so the converger finds it ready and commits ",["$","code","code-0",{"children":"running"}],"."]}],"\n",["$","li","li-1",{"children":"The container is destroyed, and the disk is only reported. A container can be made again. Data cannot."}],"\n",["$","li","li-2",{"children":"No machines. Their leases ran out after about 5 minutes. Their disks are all there."}],"\n"]}],"\n"]}]}]
+71:["$","p","p-41",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/04-what-a-microvm-is/","children":"4. What a microVM is"}],": the same machine, with a kernel of its own."]}]
+74:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

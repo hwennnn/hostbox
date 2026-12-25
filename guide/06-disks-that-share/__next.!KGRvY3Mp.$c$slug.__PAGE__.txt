@@ -1,0 +1,343 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T32b8,# 6. Disks that share
+
+In the lab, copying a 605 MB disk image took 553 milliseconds. A second copy took 2 milliseconds, and the filesystem reported no change in space used. What happens if you overwrite one block in the second copy?
+
+You can see the answer in the filesystem's list of blocks. You'll use it to check which parts of the two files still share storage, then see how hostbox takes a snapshot of a machine's disk.
+
+**Allow about 12 minutes.** You'll need [chapter 4](/hostbox/guide/04-what-a-microvm-is/) and the same Firecracker lab. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## The storage cost of ten machines
+
+Each machine needs an operating system and a disk of its own. Say an image is 650 MB and a disk is 5 GiB. Ten machines, done the simple way:
+
+| | The simple way |
+|---|---|
+| Ten copies of the image | 6.5 GB, and seconds of copying for each create |
+| Ten disks | 50 GiB reserved before anyone writes a file |
+| One snapshot of each | 50 GiB more |
+
+A create should take about a tenth of a second. So nearly all of that copying must not happen.
+
+## Sparse files, shared blocks and copy-on-write
+
+**1. Share what nobody may change.** The image is read-only, so one copy serves every machine. On Docker this is the overlay from chapter 2. For a microVM, one file is given to all of them as `/dev/vda`.
+
+**2. Leave holes.** A file has a size, and it has blocks. They are different numbers. Tell Linux that a file is 5 GiB long and write nothing: it is 5 GiB long and takes no space. The missing parts are **holes**, and they read as zeros. That is a [sparse file](https://man7.org/linux/man-pages/man2/lseek.2.html).
+
+**3. Share blocks until one side writes.** Some filesystems, XFS among them, can make a copy that points at the same blocks as the original. This is a [reflink](https://man7.org/linux/man-pages/man2/ioctl_ficlonerange.2.html). It is a full copy to anyone who reads it. When one side writes, only that block is copied first. That is **copy-on-write**.
+
+**4. Prepare a blank once.** An empty disk still needs a filesystem on it. Make one, keep it, and copy only the parts of it that are not zero.
+
+## Try it: copy 605 MB in 2 milliseconds
+
+In a fresh root Bash in the Firecracker lab, keep this shell for both exercises. Stop on any failure. `/var/lib/hostbox` is hostbox's own filesystem, XFS, so work in a folder there. First a hole:
+
+```console
+# unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1
+# hostbox-lab status --host . || exit 1
+# work=$(mktemp -d /var/lib/hostbox/try.XXXXXXXX) && cd "$work" || exit 1
+# truncate -s 5G empty.img; ls -lsh empty.img
+0 -rw-r--r-- 1 root root 5.0G Dec 23 16:27 empty.img
+```
+
+The first column is what the file **takes**. The one before the date is what it **claims**. Zero, and 5 GB.
+
+Now copy the image twice, the slow way and the shared way, and ask the filesystem how full it is each time:
+
+```console
+# used() { sync; df --output=used -m . | tail -1; }
+# img=$(ls /var/lib/hostbox/templates/base-*.ext4); used
+  973
+# time cp --reflink=never $img full.ext4; used
+real	0m0.553s
+ 1578
+# time cp --reflink=always $img copy.ext4; used
+real	0m0.002s
+ 1578
+```
+
+The second copy took 2 ms and no space. `filefrag` shows where the blocks are:
+
+```console
+# filefrag -v copy.ext4
+ ext:     logical_offset:        physical_offset: length:   expected: flags:
+   0:        0..  154879:       4317..    159196: 154880:             last,shared,eof
+```
+
+One long run of blocks, marked `shared`. Now change 4 KB in the middle, and look again:
+
+```console
+# dd if=/dev/urandom of=copy.ext4 bs=4K count=1 seek=1000 conv=notrunc status=none; sync
+# filefrag -v copy.ext4
+ ext:     logical_offset:        physical_offset: length:   expected: flags:
+   0:        0..     999:       4317..      5316:   1000:             shared
+   1:     1000..    1000:     875810..    875810:      1:       5317:
+   2:     1001..  154879:       5318..    159196: 153879:     875811: last,shared,eof
+# cd .. && rm -- "$work"/{empty.img,full.ext4,copy.ext4} && rmdir "$work"
+```
+
+That middle line is copy-on-write, caught in the act: one block has moved to a place of its own, and 154,879 are still shared.
+
+## From a base image to a snapshot
+
+```mermaid
+flowchart LR
+    T["templates/base-….ext4<br/>605 MB, read-only"] -->|"hard link: same file"| A["/dev/vda<br/>of every machine"]
+    B["blank/1.ext4<br/>an empty filesystem"] -->|"copy without the zeros"| D["disks/m_….ext4<br/>/dev/vdb, mounted at /data"]
+    D -->|"reflink, machine stopped"| S["snapshots/sn_….ext4"]
+    S -->|"reflink"| D2["disks/ of a new machine"]
+```
+
+All of it is in [`firecracker.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py):
+
+| The job | The function | The trick |
+|---|---|---|
+| The root disk | `_fill` | A hard link into the jail. Not even a new file, only a second name |
+| A new data disk | `_blank`, `_make_disk` | Runs `mkfs` once for each size, then copies the blank and skips its zeros. `mkfs` really wrote those: a 1 GiB blank takes 33 MB, and a disk made from it 724 KB |
+| A snapshot | `_keep_snapshot` | `cp --reflink=auto --sparse=auto`, with the machine stopped |
+| A machine from a snapshot | `_make_disk` | The same copy, the other way |
+
+**A copy is whole or it is absent.** Each one is written under a `.tmp` name, flushed to disk, and only then renamed. A crash halfway leaves a `.tmp` that nobody will take for a disk.
+
+**The host never opens a guest's filesystem.** If a new machine asks for a bigger disk than its snapshot had, the host only makes the *file* longer. The guest's own process 1 grows the filesystem inside ([`growData`](https://github.com/hwennnn/hostbox/blob/main/agent/guest_linux.go)). A filesystem is a complicated structure, and this one was written by somebody you don't trust. A bug in the code that reads it would be a bug in *your* kernel. Let a kernel you can afford to lose read it.
+
+**On Docker** the pieces differ: the image is the shared overlay layer, and a disk is a folder with [an XFS quota](https://man7.org/linux/man-pages/man8/xfs_quota.8.html) on it. The ideas are the same, and [the spec](/hostbox/spec/runtime/) has the rules.
+
+## Try it: snapshot a real machine
+
+Use only the disposable `demo` you created for this lab, with a 1 GiB disk. Continue to the deletion exercise only if this shell created `big` successfully. Write 100 MB, stop it, and take a snapshot. Keep the snapshot and machine IDs from the responses. Stop if either command fails. The original timings below exclude the added JSON processing. `D` is the install's folder, and `used` is from above:
+
+```console
+# unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1
+# cd /var/lib/hostbox || exit 1
+# installs=("$PWD"/installs/*/); D=${installs[0]}
+# [[ ${#installs[@]} == 1 && -d $D ]] || exit 1
+# demo_id=$(hostbox-lab get --host . demo --json | jq -er '.id | select(startswith("m_"))') || exit 1
+# hostbox-lab exec --host . "${demo_id:?check demo first}" -- 'set -C; head -c 100M /dev/urandom > /data/home/big && sync' || exit 1
+# hostbox-lab stop --host . "${demo_id:?check demo first}" && used || exit 1
+demo stopped
+ 1075
+# time before_id=$(reply=$(hostbox-lab snapshot save "${demo_id:?check demo first}" --name before --host . --json) && printf '%s' "$reply" | jq -er '.id | select(startswith("sn_"))') && used
+real	0m0.052s
+ 1075
+# ls -lsh $D/disks $D/snapshots
+102M -rw------- 1 root root 1.0G Dec 23 16:27 m_01mah076f8h103g542fnmsfy3c.ext4
+101M -rw------- 1 root root 1.0G Dec 23 16:27 sn_01mah077qzmb13rwavhkykzhyn.ext4
+```
+
+(I cut a few lines.) `ls` counts about 101 MB for each file. The filesystem did not grow. **Shared blocks are counted once by `df` and every time by `ls`**, so don't add up the `ls` column.
+
+Then a second machine from that snapshot, running, in a quarter of a second:
+
+```console
+# time twin_id=$(reply=$(hostbox-lab create --name twin --snapshot "${before_id:?save first}" --disk-gib 1 --host . --json) && printf '%s' "$reply" | jq -er '.id | select(startswith("m_"))') && used
+real	0m0.244s
+ 1076
+# hostbox-lab exec --host . "${twin_id:?create twin first}" -- 'set -C; echo mine > /data/home/twin-note && sync && ls -1 /data/home'
+big
+note
+twin-note
+# hostbox-lab start --host . "${demo_id:?check demo first}" && hostbox-lab exec --host . "${demo_id:?check demo first}" -- 'ls -1 /data/home'
+demo running
+big
+note
+```
+
+Both machines have `big`. If you pushed `note` in chapter 5, both have it too, as shown above. If you skipped that step, you won't see `note` in either listing. Only `twin` has `twin-note`. (`hostbox fork` is these steps in one, and needs a stopped machine too.) Clean up, since the next chapter looks at `demo` alone:
+
+```console
+# test -n "${before_id:-}" && hostbox-lab snapshot rm --host . "$before_id" --yes
+sn_… deleted
+# test -n "${twin_id:-}" && hostbox-lab rm --host . "$twin_id" --yes
+twin deleted
+```
+
+## Where did the extra disk space go?
+
+**3.3 MB written for every machine, by nobody.** One machine that lived 50 seconds wrote 4,283 KiB to the disk, and the same one deleted at once wrote about 490. The jailer copies the `firecracker` program into each jail, so that no two microVMs share its pages. The copy crossed from one filesystem to another, so it had to be a real one.
+
+| Before | Now |
+|---|---|
+| The program lived in `/opt`, on another filesystem | hostboxd keeps a copy beside the jails, on the XFS pool |
+| Each launch wrote 3.3 MB | The jailer's copy is a reflink ([`_beside_jails`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py)) |
+
+Nothing about the copying changed. Only *where from* did: **a reflink works only inside one filesystem.**
+
+**Deleting a file in a guest gives the host nothing back.** This one is still so. Watch both sides:
+
+```console
+# f=$D/disks/${demo_id:?check demo first}.ext4
+# hostbox-lab exec --host . "${demo_id:?check demo first}" -- 'df -m --output=used /data | tail -1'; du -m $f | cut -f1
+  101
+102
+# hostbox-lab exec --host . "${demo_id:?check demo first}" -- 'rm /data/home/big; sync'
+# hostbox-lab exec --host . "${demo_id:?check demo first}" -- 'df -m --output=used /data | tail -1'; du -m $f | cut -f1
+    1
+102
+```
+
+The guest's filesystem marked the blocks free, in its own notes. A real disk can be told ("discard" or TRIM), and this virtual one doesn't offer that: `/sys/block/vdb/queue/discard_max_bytes` is 0 in the guest. The guest will use the blocks again, and the host won't get them until the machine is deleted. A disk file only grows, up to its size. Chapter 7 has the same problem with memory, and there it is solved.
+
+**The budget counts promises.** I first made `demo` with the default 5 GiB. It had written 104 MB, and it could not be forked in this lab:
+
+```text
+hostbox: the disk budget is spent: disks and snapshots hold 5 GiB of 8 GiB, and this needs 5 GiB more
+```
+
+It looks silly, and it is on purpose. Every machine may fill the disk it was promised, so hostbox never promises more than it has. That is why this guide uses `--disk-gib 1`.
+
+## Choosing a disk format and a snapshot policy
+
+**Why not overlay, as for containers?** Overlay shares *files* between folders. A microVM doesn't want a folder. It wants a disk, so the sharing has to happen under it, in blocks.
+
+**Why not a disk format made for this, such as [qcow2](https://www.qemu.org/docs/master/system/images.html)?** It keeps its own map of blocks, inside the file, and the VMM must read that map. Firecracker reads plain files only, and lets the host's filesystem do the clever part.
+
+**Why must the machine be stopped?** A running guest has writes in its memory that the disk hasn't seen. A copy taken then is a disk after a power cut. Usually it can be repaired. "Usually" is not what you want from a backup.
+
+**What it costs.** It depends on XFS. On a filesystem without reflinks the same `cp` still works, and copies every byte.
+
+## Check yourself
+
+1. `ls -l` says a disk is 5 GB, and `ls -s` says 3 MB. Which one fills your host?
+2. A snapshot shares all its blocks with a disk. You delete the disk. Is the snapshot damaged?
+3. Ten machines run from the same `base`. One of them becomes root and writes to `/dev/vda`. What do the other nine see?
+
+<details>
+<summary>Answers</summary>
+
+1. The 3 MB. The 5 GB is how large it may become, and what the budget counts.
+2. No. The filesystem counts how many files use each block, and frees it when the last one goes.
+3. Nothing. Firecracker opened that file read-only, so the write fails. The file also belongs to the host's root, not to the machine's uid.
+
+</details>
+
+**Next:** [7. Memory, sleep, and waking up](/hostbox/guide/07-memory-sleep-and-waking-up/): the same idea, for the thing that runs out first.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/06-disks-that-share/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#the-storage-cost-of-ten-machines","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The storage cost of ten machines"}}]},{"url":"#sparse-files-shared-blocks-and-copy-on-write","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Sparse files, shared blocks and copy-on-write"}}]},{"url":"#try-it-copy-605-mb-in-2-milliseconds","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: copy 605 MB in 2 milliseconds"}}]},{"url":"#from-a-base-image-to-a-snapshot","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"From a base image to a snapshot"}}]},{"url":"#try-it-snapshot-a-real-machine","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: snapshot a real machine"}}]},{"url":"#where-did-the-extra-disk-space-go","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Where did the extra disk space go?"}}]},{"url":"#choosing-a-disk-format-and-a-snapshot-policy","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Choosing a disk format and a snapshot policy"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"6. Disks that share"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/06-disks-that-share.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/06-disks-that-share","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"6. Disks that share · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+5f:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+60:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 6 of 20 · about 12 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/06-disks-that-share/","title":"6. Disks that share"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":"In the lab, copying a 605 MB disk image took 553 milliseconds. A second copy took 2 milliseconds, and the filesystem reported no change in space used. What happens if you overwrite one block in the second copy?"}],"\n",["$","p","p-1",{"children":"You can see the answer in the filesystem's list of blocks. You'll use it to check which parts of the two files still share storage, then see how hostbox takes a snapshot of a machine's disk."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 12 minutes."}]," You'll need ",["$","$L30","a-0",{"href":"/guide/04-what-a-microvm-is/","children":"chapter 4"}]," and the same Firecracker lab. Use ",["$","$L30","a-1",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"the-storage-cost-of-ten-machines","children":"The storage cost of ten machines","as":"h2"}],"\n",["$","p","p-3",{"children":"Each machine needs an operating system and a disk of its own. Say an image is 650 MB and a disk is 5 GiB. Ten machines, done the simple way:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"The simple way"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Ten copies of the image"}],["$","td","td-1",{"children":"6.5 GB, and seconds of copying for each create"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Ten disks"}],["$","td","td-1",{"children":"50 GiB reserved before anyone writes a file"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"One snapshot of each"}],["$","td","td-1",{"children":"50 GiB more"}]]}]]}]]}]}],"\n",["$","p","p-4",{"children":"A create should take about a tenth of a second. So nearly all of that copying must not happen."}],"\n",["$","$L31","h2-1",{"id":"sparse-files-shared-blocks-and-copy-on-write","children":"Sparse files, shared blocks and copy-on-write","as":"h2"}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"1. Share what nobody may change."}]," The image is read-only, so one copy serves every machine. On Docker this is the overlay from chapter 2. For a microVM, one file is given to all of them as ",["$","code","code-0",{"children":"/dev/vda"}],"."]}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"2. Leave holes."}]," A file has a size, and it has blocks. They are different numbers. Tell Linux that a file is 5 GiB long and write nothing: it is 5 GiB long and takes no space. The missing parts are ",["$","strong","strong-1",{"children":"holes"}],", and they read as zeros. That is a ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man2/lseek.2.html","rel":"noreferrer","children":"sparse file"}],"."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"3. Share blocks until one side writes."}]," Some filesystems, XFS among them, can make a copy that points at the same blocks as the original. This is a ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man2/ioctl_ficlonerange.2.html","rel":"noreferrer","children":"reflink"}],". It is a full copy to anyone who reads it. When one side writes, only that block is copied first. That is ",["$","strong","strong-1",{"children":"copy-on-write"}],"."]}],"\n",["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"4. Prepare a blank once."}]," An empty disk still needs a filesystem on it. Make one, keep it, and copy only the parts of it that are not zero."]}],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e"]}]
+1f:["$","$L5f",null,{"url":"/guide/06-disks-that-share/","title":"6. Disks that share"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L60",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@61"}]}]
+2d:true
+62:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+63:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+66:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+67:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+68:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","$L31","h2-2",{"id":"try-it-copy-605-mb-in-2-milliseconds","children":"Try it: copy 605 MB in 2 milliseconds","as":"h2"}]
+33:["$","p","p-9",{"children":["In a fresh root Bash in the Firecracker lab, keep this shell for both exercises. Stop on any failure. ",["$","code","code-0",{"children":"/var/lib/hostbox"}]," is hostbox's own filesystem, XFS, so work in a folder there. First a hole:"]}]
+34:["$","$L62","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab status --host . || exit 1</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">work=$(mktemp -d /var/lib/hostbox/try.XXXXXXXX) &amp;&amp; cd &quot;$work&quot; || exit 1</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">truncate -s 5G empty.img; ls -lsh empty.img</span></span>\n<span class=\"line\">0 -rw-r--r-- 1 root root 5.0G Dec 23 16:27 empty.img</span>"}}]}]
+35:["$","p","p-10",{"children":["The first column is what the file ",["$","strong","strong-0",{"children":"takes"}],". The one before the date is what it ",["$","strong","strong-1",{"children":"claims"}],". Zero, and 5 GB."]}]
+36:["$","p","p-11",{"children":"Now copy the image twice, the slow way and the shared way, and ask the filesystem how full it is each time:"}]
+37:["$","$L62","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">used() { sync; df --output=used -m . | tail -1; }</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">img=$(ls /var/lib/hostbox/templates/base-*.ext4); used</span></span>\n<span class=\"line\">  973</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">time cp --reflink=never $img full.ext4; used</span></span>\n<span class=\"line\">real\t0m0.553s</span>\n<span class=\"line\"> 1578</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">time cp --reflink=always $img copy.ext4; used</span></span>\n<span class=\"line\">real\t0m0.002s</span>\n<span class=\"line\"> 1578</span>"}}]}]
+38:["$","p","p-12",{"children":["The second copy took 2 ms and no space. ",["$","code","code-0",{"children":"filefrag"}]," shows where the blocks are:"]}]
+39:["$","$L62","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">filefrag -v copy.ext4</span></span>\n<span class=\"line\"> ext:     logical_offset:        physical_offset: length:   expected: flags:</span>\n<span class=\"line\">   0:        0..  154879:       4317..    159196: 154880:             last,shared,eof</span>"}}]}]
+3a:["$","p","p-13",{"children":["One long run of blocks, marked ",["$","code","code-0",{"children":"shared"}],". Now change 4 KB in the middle, and look again:"]}]
+3b:["$","$L62","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">dd if=/dev/urandom of=copy.ext4 bs=4K count=1 seek=1000 conv=notrunc status=none; sync</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">filefrag -v copy.ext4</span></span>\n<span class=\"line\"> ext:     logical_offset:        physical_offset: length:   expected: flags:</span>\n<span class=\"line\">   0:        0..     999:       4317..      5316:   1000:             shared</span>\n<span class=\"line\">   1:     1000..    1000:     875810..    875810:      1:       5317:</span>\n<span class=\"line\">   2:     1001..  154879:       5318..    159196: 153879:     875811: last,shared,eof</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">cd .. &amp;&amp; rm -- &quot;$work&quot;/{empty.img,full.ext4,copy.ext4} &amp;&amp; rmdir &quot;$work&quot;</span></span>"}}]}]
+3c:["$","p","p-14",{"children":"That middle line is copy-on-write, caught in the act: one block has moved to a place of its own, and 154,879 are still shared."}]
+3d:["$","$L31","h2-3",{"id":"from-a-base-image-to-a-snapshot","children":"From a base image to a snapshot","as":"h2"}]
+3e:["$","$L63","diagram-0",{"chart":"flowchart LR\n    T[\"templates/base-….ext4<br/>605 MB, read-only\"] -->|\"hard link: same file\"| A[\"/dev/vda<br/>of every machine\"]\n    B[\"blank/1.ext4<br/>an empty filesystem\"] -->|\"copy without the zeros\"| D[\"disks/m_….ext4<br/>/dev/vdb, mounted at /data\"]\n    D -->|\"reflink, machine stopped\"| S[\"snapshots/sn_….ext4\"]\n    S -->|\"reflink\"| D2[\"disks/ of a new machine\"]"}]
+3f:["$","p","p-15",{"children":["All of it is in ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"firecracker.py"}]}],":"]}]
+40:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The job"}],["$","th","th-1",{"children":"The function"}],["$","th","th-2",{"children":"The trick"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The root disk"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"_fill"}]}],["$","td","td-2",{"children":"A hard link into the jail. Not even a new file, only a second name"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"A new data disk"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"_blank"}],", ",["$","code","code-1",{"children":"_make_disk"}]]}],["$","td","td-2",{"children":["Runs ",["$","code","code-0",{"children":"mkfs"}]," once for each size, then copies the blank and skips its zeros. ",["$","code","code-1",{"children":"mkfs"}]," really wrote those: a 1 GiB blank takes 33 MB, and a disk made from it 724 KB"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"A snapshot"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"_keep_snapshot"}]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"cp --reflink=auto --sparse=auto"}],", with the machine stopped"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"A machine from a snapshot"}],["$","td","td-1",{"children":["$","code","code-0",{"children":"_make_disk"}]}],["$","td","td-2",{"children":"The same copy, the other way"}]]}]]}]]}]}]
+41:["$","p","p-16",{"children":[["$","strong","strong-0",{"children":"A copy is whole or it is absent."}]," Each one is written under a ",["$","code","code-0",{"children":".tmp"}]," name, flushed to disk, and only then renamed. A crash halfway leaves a ",["$","code","code-1",{"children":".tmp"}]," that nobody will take for a disk."]}]
+42:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"The host never opens a guest's filesystem."}]," If a new machine asks for a bigger disk than its snapshot had, the host only makes the ",["$","em","em-0",{"children":"file"}]," longer. The guest's own process 1 grows the filesystem inside (",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/agent/guest_linux.go","rel":"noreferrer","children":["$","code","code-0",{"children":"growData"}]}],"). A filesystem is a complicated structure, and this one was written by somebody you don't trust. A bug in the code that reads it would be a bug in ",["$","em","em-1",{"children":"your"}]," kernel. Let a kernel you can afford to lose read it."]}]
+43:["$","p","p-18",{"children":[["$","strong","strong-0",{"children":"On Docker"}]," the pieces differ: the image is the shared overlay layer, and a disk is a folder with ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man8/xfs_quota.8.html","rel":"noreferrer","children":"an XFS quota"}]," on it. The ideas are the same, and ",["$","$L30","a-1",{"href":"/spec/runtime/","children":"the spec"}]," has the rules."]}]
+44:["$","$L31","h2-4",{"id":"try-it-snapshot-a-real-machine","children":"Try it: snapshot a real machine","as":"h2"}]
+45:["$","p","p-19",{"children":["Use only the disposable ",["$","code","code-0",{"children":"demo"}]," you created for this lab, with a 1 GiB disk. Continue to the deletion exercise only if this shell created ",["$","code","code-1",{"children":"big"}]," successfully. Write 100 MB, stop it, and take a snapshot. Keep the snapshot and machine IDs from the responses. Stop if either command fails. The original timings below exclude the added JSON processing. ",["$","code","code-2",{"children":"D"}]," is the install's folder, and ",["$","code","code-3",{"children":"used"}]," is from above:"]}]
+64:T7e8,<span class="line"><span class="prompt"># </span><span class="typed">unset HOSTBOX_HOST HOSTBOX_URL HOSTBOX_TOKEN HOSTBOX_CONFIG_DIR HOSTBOX_DATA_DIR HOSTBOX_RUN_DIR HOSTBOX_PORT || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">cd /var/lib/hostbox || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">installs=(&quot;$PWD&quot;/installs/*/); D=${installs[0]}</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">[[ ${#installs[@]} == 1 &amp;&amp; -d $D ]] || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">demo_id=$(hostbox-lab get --host . demo --json | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;) || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${demo_id:?check demo first}&quot; -- &#x27;set -C; head -c 100M /dev/urandom &gt; /data/home/big &amp;&amp; sync&#x27; || exit 1</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab stop --host . &quot;${demo_id:?check demo first}&quot; &amp;&amp; used || exit 1</span></span>
+<span class="line">demo stopped</span>
+<span class="line"> 1075</span>
+<span class="line"><span class="prompt"># </span><span class="typed">time before_id=$(reply=$(hostbox-lab snapshot save &quot;${demo_id:?check demo first}&quot; --name before --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.id | select(startswith(&quot;sn_&quot;))&#x27;) &amp;&amp; used</span></span>
+<span class="line">real	0m0.052s</span>
+<span class="line"> 1075</span>
+<span class="line"><span class="prompt"># </span><span class="typed">ls -lsh $D/disks $D/snapshots</span></span>
+<span class="line">102M -rw------- 1 root root 1.0G Dec 23 16:27 m_01mah076f8h103g542fnmsfy3c.ext4</span>
+<span class="line">101M -rw------- 1 root root 1.0G Dec 23 16:27 sn_01mah077qzmb13rwavhkykzhyn.ext4</span>46:["$","$L62","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$64"}}]}]
+47:["$","p","p-20",{"children":["(I cut a few lines.) ",["$","code","code-0",{"children":"ls"}]," counts about 101 MB for each file. The filesystem did not grow. ",["$","strong","strong-0",{"children":["Shared blocks are counted once by ",["$","code","code-0",{"children":"df"}]," and every time by ",["$","code","code-1",{"children":"ls"}]]}],", so don't add up the ",["$","code","code-1",{"children":"ls"}]," column."]}]
+48:["$","p","p-21",{"children":"Then a second machine from that snapshot, running, in a quarter of a second:"}]
+65:T469,<span class="line"><span class="prompt"># </span><span class="typed">time twin_id=$(reply=$(hostbox-lab create --name twin --snapshot &quot;${before_id:?save first}&quot; --disk-gib 1 --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;) &amp;&amp; used</span></span>
+<span class="line">real	0m0.244s</span>
+<span class="line"> 1076</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab exec --host . &quot;${twin_id:?create twin first}&quot; -- &#x27;set -C; echo mine &gt; /data/home/twin-note &amp;&amp; sync &amp;&amp; ls -1 /data/home&#x27;</span></span>
+<span class="line">big</span>
+<span class="line">note</span>
+<span class="line">twin-note</span>
+<span class="line"><span class="prompt"># </span><span class="typed">hostbox-lab start --host . &quot;${demo_id:?check demo first}&quot; &amp;&amp; hostbox-lab exec --host . &quot;${demo_id:?check demo first}&quot; -- &#x27;ls -1 /data/home&#x27;</span></span>
+<span class="line">demo running</span>
+<span class="line">big</span>
+<span class="line">note</span>49:["$","$L62","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$65"}}]}]
+4a:["$","p","p-22",{"children":["Both machines have ",["$","code","code-0",{"children":"big"}],". If you pushed ",["$","code","code-1",{"children":"note"}]," in chapter 5, both have it too, as shown above. If you skipped that step, you won't see ",["$","code","code-2",{"children":"note"}]," in either listing. Only ",["$","code","code-3",{"children":"twin"}]," has ",["$","code","code-4",{"children":"twin-note"}],". (",["$","code","code-5",{"children":"hostbox fork"}]," is these steps in one, and needs a stopped machine too.) Clean up, since the next chapter looks at ",["$","code","code-6",{"children":"demo"}]," alone:"]}]
+4b:["$","$L62","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">test -n &quot;${before_id:-}&quot; &amp;&amp; hostbox-lab snapshot rm --host . &quot;$before_id&quot; --yes</span></span>\n<span class=\"line\">sn_… deleted</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">test -n &quot;${twin_id:-}&quot; &amp;&amp; hostbox-lab rm --host . &quot;$twin_id&quot; --yes</span></span>\n<span class=\"line\">twin deleted</span>"}}]}]
+4c:["$","$L31","h2-5",{"id":"where-did-the-extra-disk-space-go","children":"Where did the extra disk space go?","as":"h2"}]
+4d:["$","p","p-23",{"children":[["$","strong","strong-0",{"children":"3.3 MB written for every machine, by nobody."}]," One machine that lived 50 seconds wrote 4,283 KiB to the disk, and the same one deleted at once wrote about 490. The jailer copies the ",["$","code","code-0",{"children":"firecracker"}]," program into each jail, so that no two microVMs share its pages. The copy crossed from one filesystem to another, so it had to be a real one."]}]
+4e:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["The program lived in ",["$","code","code-0",{"children":"/opt"}],", on another filesystem"]}],["$","td","td-1",{"children":"hostboxd keeps a copy beside the jails, on the XFS pool"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Each launch wrote 3.3 MB"}],["$","td","td-1",{"children":["The jailer's copy is a reflink (",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/firecracker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"_beside_jails"}]}],")"]}]]}]]}]]}]}]
+4f:["$","p","p-24",{"children":["Nothing about the copying changed. Only ",["$","em","em-0",{"children":"where from"}]," did: ",["$","strong","strong-0",{"children":"a reflink works only inside one filesystem."}]]}]
+50:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"Deleting a file in a guest gives the host nothing back."}]," This one is still so. Watch both sides:"]}]
+51:["$","$L62","console-block-7",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">f=$D/disks/${demo_id:?check demo first}.ext4</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec --host . &quot;${demo_id:?check demo first}&quot; -- &#x27;df -m --output=used /data | tail -1&#x27;; du -m $f | cut -f1</span></span>\n<span class=\"line\">  101</span>\n<span class=\"line\">102</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec --host . &quot;${demo_id:?check demo first}&quot; -- &#x27;rm /data/home/big; sync&#x27;</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec --host . &quot;${demo_id:?check demo first}&quot; -- &#x27;df -m --output=used /data | tail -1&#x27;; du -m $f | cut -f1</span></span>\n<span class=\"line\">    1</span>\n<span class=\"line\">102</span>"}}]}]
+52:["$","p","p-26",{"children":["The guest's filesystem marked the blocks free, in its own notes. A real disk can be told (\"discard\" or TRIM), and this virtual one doesn't offer that: ",["$","code","code-0",{"children":"/sys/block/vdb/queue/discard_max_bytes"}]," is 0 in the guest. The guest will use the blocks again, and the host won't get them until the machine is deleted. A disk file only grows, up to its size. Chapter 7 has the same problem with memory, and there it is solved."]}]
+53:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"The budget counts promises."}]," I first made ",["$","code","code-0",{"children":"demo"}]," with the default 5 GiB. It had written 104 MB, and it could not be forked in this lab:"]}]
+54:[["$","$L66","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span>hostbox: the disk budget is spent: disks and snapshots hold 5 GiB of 8 GiB, and this needs 5 GiB more</span></span>"}}]}]]
+55:["$","p","p-28",{"children":["It looks silly, and it is on purpose. Every machine may fill the disk it was promised, so hostbox never promises more than it has. That is why this guide uses ",["$","code","code-0",{"children":"--disk-gib 1"}],"."]}]
+56:["$","$L31","h2-6",{"id":"choosing-a-disk-format-and-a-snapshot-policy","children":"Choosing a disk format and a snapshot policy","as":"h2"}]
+57:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"Why not overlay, as for containers?"}]," Overlay shares ",["$","em","em-0",{"children":"files"}]," between folders. A microVM doesn't want a folder. It wants a disk, so the sharing has to happen under it, in blocks."]}]
+58:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":["Why not a disk format made for this, such as ",["$","$L30","a-0",{"href":"https://www.qemu.org/docs/master/system/images.html","rel":"noreferrer","children":"qcow2"}],"?"]}]," It keeps its own map of blocks, inside the file, and the VMM must read that map. Firecracker reads plain files only, and lets the host's filesystem do the clever part."]}]
+59:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"Why must the machine be stopped?"}]," A running guest has writes in its memory that the disk hasn't seen. A copy taken then is a disk after a power cut. Usually it can be repaired. \"Usually\" is not what you want from a backup."]}]
+5a:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"What it costs."}]," It depends on XFS. On a filesystem without reflinks the same ",["$","code","code-0",{"children":"cp"}]," still works, and copies every byte."]}]
+5b:["$","$L31","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+5c:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":[["$","code","code-0",{"children":"ls -l"}]," says a disk is 5 GB, and ",["$","code","code-1",{"children":"ls -s"}]," says 3 MB. Which one fills your host?"]}],"\n",["$","li","li-1",{"children":"A snapshot shares all its blocks with a disk. You delete the disk. Is the snapshot damaged?"}],"\n",["$","li","li-2",{"children":["Ten machines run from the same ",["$","code","code-0",{"children":"base"}],". One of them becomes root and writes to ",["$","code","code-1",{"children":"/dev/vda"}],". What do the other nine see?"]}],"\n"]}]
+5d:["$","$L67","fold-0",{"children":["$","$L68",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"The 3 MB. The 5 GB is how large it may become, and what the budget counts."}],"\n",["$","li","li-1",{"children":"No. The filesystem counts how many files use each block, and frees it when the last one goes."}],"\n",["$","li","li-2",{"children":"Nothing. Firecracker opened that file read-only, so the write fails. The file also belongs to the host's root, not to the machine's uid."}],"\n"]}],"\n"]}]}]
+5e:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/07-memory-sleep-and-waking-up/","children":"7. Memory, sleep, and waking up"}],": the same idea, for the thing that runs out first."]}]
+61:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

@@ -1,0 +1,391 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T35d7,# 2. What a container really is
+
+Inside the container, the shell has process ID 1. From the host, you can see that same shell under a different number. How can one process have two IDs?
+
+Linux lets each process see a different set of resources. You'll build a container by hand, then inspect one that Docker started for hostbox to see which settings limit what it can see, use and do.
+
+**Allow about 15 minutes.** You'll need [chapter 1](/hostbox/guide/01-one-machines-life/) and a [disposable Linux lab](/hostbox/how-to/make-a-lab/). Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## What a process inherits from your account
+
+If you run unfamiliar code under your own account, it can inherit access to much of your environment.
+
+| It can | Because |
+|---|---|
+| See and signal other processes you own | They share a process namespace and user ID |
+| Read files your account can access | It uses your permissions |
+| Use all the memory | Nobody set a limit |
+| Attempt sensitive system calls | Without a filter, the kernel receives the calls and checks permissions |
+
+A container uses the host kernel to limit that access. Which settings would you need to change?
+
+## Namespaces, cgroups and system calls
+
+| The question | The kernel feature | In one line |
+|---|---|---|
+| What can it **see**? | Namespaces, and a file tree of its own | A private view of processes and files |
+| How much can it **use**? | Cgroups | Resource limits |
+| What may it **ask for**? | Capabilities, seccomp, and `no_new_privs` | Privilege and system call restrictions |
+
+**Namespaces: what it sees.** A [namespace](https://man7.org/linux/man-pages/man7/namespaces.7.html) gives a process its own copy of something that is normally global. In a new PID namespace, your process is number 1. In a new network namespace, there is one network card, `lo`, and it is off. There are namespaces for mounts, host names, users, and more, and each can be used alone.
+
+**Overlay filesystems: a cheap file tree.** Copying 650 MB for each machine would be slow. An [overlay](https://docs.kernel.org/filesystems/overlayfs.html) stacks two folders: a lower one that is only read, and an upper one that takes every change. Read a file, and you see the lower one. Change it, and the kernel copies it up first. Delete it, and a marker in the upper folder hides it.
+
+**Cgroups: how much it uses.** A [cgroup](https://docs.kernel.org/admin-guide/cgroup-v2.html) is a group of processes with shared limits. You set them by writing to files, such as `memory.max`. Go over the memory limit, and the kernel kills something **in that group**, not elsewhere.
+
+**Capabilities: root, cut into pieces.** Being root is about 40 separate powers, such as mounting disks or changing the clock. [Each is a bit](https://man7.org/linux/man-pages/man7/capabilities.7.html), and a process can have none of them.
+
+**Seccomp: which system calls.** Even with no powers, a process can call into hundreds of kernel functions, and any may have a bug. [Seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) filters the calls themselves. Docker's [default filter](https://docs.docker.com/engine/security/seccomp/) blocks around 44 of the 300 or more.
+
+**`no_new_privs`: no way back up.** Some programs, such as `sudo`, give power to whoever runs them. [One flag](https://docs.kernel.org/userspace-api/no_new_privs.html) switches that off, for a process and all its children.
+
+## Try it: build one by hand
+
+In the Docker lab, note your ordinary login with `id -un`. Run `sudo -i` for this section only. After cleaning up, type `exit` once to return to that login. First, a file tree: unpack an image as the lower folder, and stack an empty one on top:
+
+```console
+# mkdir -p box/lower box/upper box/work box/merged
+# docker create --name src debian:trixie-slim true
+# docker export src | tar -x -C box/lower && docker rm src
+# mount -t overlay overlay -o lowerdir=box/lower,upperdir=box/upper,workdir=box/work box/merged
+```
+
+Put this in `enter.sh`. It is what the "container" will do:
+
+```sh
+hostname box
+mount -t proc proc /root/box/merged/proc
+exec chroot /root/box/merged bash -c '
+hostname; echo "I am process $$"; id -u
+ls -d /proc/[0-9]* | wc -l
+tail -n +3 /proc/net/dev
+echo hello > /etc/made-here; rm /etc/debian_version
+grep -E "CapEff|NoNewPrivs|Seccomp:" /proc/self/status'
+```
+
+Now run it with five new namespaces. No Docker is involved from here on:
+
+```console
+# unshare --pid --fork --mount --uts --ipc --net bash enter.sh
+box
+I am process 1
+0
+3
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+CapEff:	000001ffffffffff
+NoNewPrivs:	0
+Seccomp:	0
+```
+
+It has its own name. It is process 1, and it sees 3 processes and one dead network card. That is a container. (Docker swaps the root with `pivot_root` where this uses `chroot`, which is easier to escape. The idea is the same.)
+
+**And now the trap.** Read the last three lines again. `CapEff` is all ones: this process has every power of root. `Seccomp: 0` means no filter. It *looks* shut in, and nothing stops it from mounting your real disk. **Namespaces are a view, not a wall.** Remember these three lines.
+
+**See the overlay's work.** The new file is on top, the deleted one is a marker with device number `0, 0`, and the image below never changed:
+
+```console
+# ls -l box/upper/etc
+total 4
+c--------- 2 root root 0, 0 Dec 23 16:02 debian_version
+-rw-r--r-- 1 root root    6 Dec 23 16:02 made-here
+# ls box/lower/etc/debian_version box/lower/etc/made-here
+ls: cannot access 'box/lower/etc/made-here': No such file or directory
+box/lower/etc/debian_version
+```
+
+**Try a memory limit.** Each cgroup has a directory of settings. Set the limit to 50 MB and ask for 200 MB.
+
+```console
+# mkdir /sys/fs/cgroup/box
+# echo 50M > /sys/fs/cgroup/box/memory.max; echo 0 > /sys/fs/cgroup/box/memory.swap.max
+# bash -c 'echo $$ > /sys/fs/cgroup/box/cgroup.procs; exec python3 -c "x = bytearray(200 * 1024 * 1024)"'
+Killed
+# grep oom_kill /sys/fs/cgroup/box/memory.events
+oom_kill 1
+# umount box/merged && rmdir /sys/fs/cgroup/box && rm -r box
+# exit
+```
+
+## How hostbox configures Docker containers
+
+On Docker, all of it is one function: [`create_body`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py) builds the request that makes each container.
+
+```mermaid
+flowchart TB
+    subgraph host[The host's one kernel]
+        subgraph slice["cgroups: 512 MiB, no swap, 1 CPU, 512 processes"]
+            subgraph ns["namespaces: own pid, mnt, net, ipc, uts, cgroup"]
+                I["hostbox-init, process 1"]
+                A["the agent's commands"]
+            end
+        end
+        F["seccomp filter, no capabilities, no_new_privs"]
+    end
+    A -->|every system call| F
+    R["/ : the image, read-only"] --> ns
+    D["/data : the machine's disk"] --> ns
+    T["/tmp, /run : memory, gone at the stop"] --> ns
+```
+
+| Setting | What it stops |
+|---|---|
+| `CapDrop: ALL` | Every power of root, even for a process that becomes root |
+| `no-new-privileges` | `sudo` and its relatives |
+| The engine's default seccomp filter | Rare and risky system calls |
+| `ReadonlyRootfs` | Any write outside `/data` and a few small folders in memory |
+| `Memory`, equal to `MemorySwap` | Using more memory, or hiding it in swap |
+| `PidsLimit: 512` | A fork bomb |
+| `Tmpfs` with sizes | Filling memory through `/tmp` |
+| `NetworkMode: none` | All network, unless you asked for an allowlist |
+
+**What is missing: the user namespace.** It can make "root in the container" mean "nobody on the host". Docker offers it as [one mapping for all containers](https://docs.docker.com/engine/security/userns-remap/), so two machines would still share one identity. hostbox gives each machine its own range of real host uids instead, and never runs a guest as root ([`uid_claims.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/uid_claims.py)).
+
+**Three users, not one.** `agent` runs your commands, `init` runs process 1, and `desktop` runs the screen. A command an agent runs cannot kill the process that keeps its machine alive.
+
+## Try it: look at a real one
+
+At the `$` prompt inside the Docker lab, confirm `id -un` shows the original non-root login. If still in the `sudo -i` shell, type `exit` once and check again. Stop if you left the lab. Use the `demo` you created there. A container is a process, so find it from the host:
+
+```console
+$ id=$(hostbox-lab get demo | awk '/^id:/{print $2}')
+$ pid=$(sudo docker inspect -f '{{.State.Pid}}' hostbox-$id)
+$ for n in pid mnt net user; do echo "$n  host $(sudo readlink /proc/1/ns/$n)  guest $(sudo readlink /proc/$pid/ns/$n)"; done
+pid  host pid:[4026531836]  guest pid:[4026532339]
+mnt  host mnt:[4026531841]  guest mnt:[4026532336]
+net  host net:[4026531840]  guest net:[4026532341]
+user  host user:[4026531837]  guest user:[4026531837]
+$ sudo grep -E "^Uid|CapEff|NoNewPrivs|Seccomp:" /proc/$pid/status
+Uid:	201001	201001	201001	201001
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+```
+
+Different numbers mean different namespaces. The `user` line has the same number twice: there is the missing user namespace.
+
+Now try the things from the table, from inside:
+
+```console
+$ hostbox-lab exec demo -- 'whoami; id -u'
+agent
+201000
+$ hostbox-lab exec demo -- 'touch /etc/x'
+touch: cannot touch '/etc/x': Read-only file system
+$ hostbox-lab exec demo -- 'mount -t tmpfs none /mnt'
+mount: /mnt: must be superuser to use mount.
+       dmesg(1) may have more information after failed mount system call.
+$ hostbox-lab exec demo -- 'unshare --user true'
+unshare: unshare failed: Operation not permitted
+$ hostbox-lab exec demo -- 'python3 -c "x = bytearray(700 * 1024 * 1024)"'; echo "exit $?"
+exit 137
+$ hostbox-lab exec demo -- echo still here
+still here
+```
+
+`137` is 128 plus 9, the kill signal. The kernel ended that one command, and the machine never noticed.
+
+**And see what leaks.** The limit is real, and the view of memory is not. This host has 4 GB, and the guest can tell:
+
+```console
+$ hostbox-lab exec demo -- 'grep MemTotal /proc/meminfo; cat /sys/fs/cgroup/memory.max; uname -r'
+MemTotal:        3997920 kB
+536870912
+6.8.0-142-generic
+$ uname -r
+6.8.0-142-generic
+$ hostbox-lab exec demo -- 'df -h /data'
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          19G  3.6G   15G  20% /data
+```
+
+This machine asked for a 5 GiB disk, and `df` offers it the whole host. In the lab, disk size is a wish. On an install, the disk pool makes it a limit.
+
+Now compare the three lines with your hand-made one:
+
+| | By hand | hostbox |
+|---|---|---|
+| `CapEff` | `000001ffffffffff`, every power | `0000000000000000`, none |
+| `NoNewPrivs` | 0 | 1 |
+| `Seccomp` | 0, no filter | 2, a filter |
+
+## Disk quotas and shared user IDs
+
+**An image could bypass the disk quota.** An image can declare `VOLUME /spill`. Docker then makes a writable folder there **on the host's own disk**, with no size limit, for every container.
+
+hostbox had set a limit on everything it knew about, and had never looked at what the image asked for. A template with one such line gave its machines an endless disk, and left a new nameless volume behind at every start.
+
+| Before | Now |
+|---|---|
+| The image's volumes are honoured | Each is covered with a 64 MB folder in memory, by [`cover`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py) |
+| The image's health check runs in the guest | Switched off |
+
+**Two strangers shared one ration.** Some kernel limits count per *user*, not per container. In a test, one container opened 8,192 inotify handles as uid 1000. A second container, fully separate and also uid 1000, could then open none. A third, as uid 2000, was fine ([measured](/hostbox/spec/isolation/#what-was-measured-and-what-was-not)). That is why each machine has uids of its own.
+
+Both have one lesson: a container is as closed as the list of things somebody remembered.
+
+## When is a container enough?
+
+**Why not run as root inside, as most images do?** Because without a user namespace, root in the container *is* root on the host, minus whatever was taken away. If one thing was forgotten, uid 0 is the worst user to be.
+
+**Why hand Docker the job, when `unshare` is one line?** The hand-made one is a few lines and wide open. Docker's defaults are years of other people's forgotten cases.
+
+**Why is this still not enough for hostile code?** Look at `uname -r` above. Both sides print the same kernel. All three kinds of refusal are enforced by one program of tens of millions of lines, which the guest talks to directly. One bug in the part it may still call, and the walls are gone together. So hostbox says it plainly: on Docker, run only code you would run on that host as an unprivileged user.
+
+## Check yourself
+
+1. A process has its own PID, mount, and network namespaces, and `CapEff` is all ones. Is it contained?
+2. A guest allocates 700 MB in a 512 MiB machine. What dies, and what survives?
+3. Two machines have separate namespaces and separate cgroups. How could one still starve the other, and what does hostbox do about it?
+
+<details>
+<summary>Answers</summary>
+
+1. No. It has a private view and all of root's powers. It can mount the host's disk.
+2. The process that asked, or another in the same cgroup. The machine keeps running, as `still here` shows, and so do its neighbours.
+3. Through a kernel counter kept per user, if they ran as the same uid. Each machine gets its own uids.
+
+</details>
+
+**Next:** [3. Desired and actual](/hostbox/guide/03-desired-and-actual/): who starts all these containers, and what happens when that program dies.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/02-what-a-container-is/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#what-a-process-inherits-from-your-account","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What a process inherits from your account"}}]},{"url":"#namespaces-cgroups-and-system-calls","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Namespaces, cgroups and system calls"}}]},{"url":"#try-it-build-one-by-hand","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: build one by hand"}}]},{"url":"#how-hostbox-configures-docker-containers","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How hostbox configures Docker containers"}}]},{"url":"#try-it-look-at-a-real-one","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: look at a real one"}}]},{"url":"#disk-quotas-and-shared-user-ids","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Disk quotas and shared user IDs"}}]},{"url":"#when-is-a-container-enough","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"When is a container enough?"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"2. What a container really is"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/02-what-a-container-is.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/02-what-a-container-is","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"2. What a container really is · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+65:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+66:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 2 of 20 · about 15 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/02-what-a-container-is/","title":"2. What a container really is"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":"Inside the container, the shell has process ID 1. From the host, you can see that same shell under a different number. How can one process have two IDs?"}],"\n",["$","p","p-1",{"children":"Linux lets each process see a different set of resources. You'll build a container by hand, then inspect one that Docker started for hostbox to see which settings limit what it can see, use and do."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 15 minutes."}]," You'll need ",["$","$L30","a-0",{"href":"/guide/01-one-machines-life/","children":"chapter 1"}]," and a ",["$","$L30","a-1",{"href":"/how-to/make-a-lab/","children":"disposable Linux lab"}],". Use ",["$","$L30","a-2",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"what-a-process-inherits-from-your-account","children":"What a process inherits from your account","as":"h2"}],"\n",["$","p","p-3",{"children":"If you run unfamiliar code under your own account, it can inherit access to much of your environment."}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"It can"}],["$","th","th-1",{"children":"Because"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"See and signal other processes you own"}],["$","td","td-1",{"children":"They share a process namespace and user ID"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Read files your account can access"}],["$","td","td-1",{"children":"It uses your permissions"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Use all the memory"}],["$","td","td-1",{"children":"Nobody set a limit"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Attempt sensitive system calls"}],["$","td","td-1",{"children":"Without a filter, the kernel receives the calls and checks permissions"}]]}]]}]]}]}],"\n",["$","p","p-4",{"children":"A container uses the host kernel to limit that access. Which settings would you need to change?"}],"\n",["$","$L31","h2-1",{"id":"namespaces-cgroups-and-system-calls","children":"Namespaces, cgroups and system calls","as":"h2"}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The question"}],["$","th","th-1",{"children":"The kernel feature"}],["$","th","th-2",{"children":"In one line"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["What can it ",["$","strong","strong-0",{"children":"see"}],"?"]}],["$","td","td-1",{"children":"Namespaces, and a file tree of its own"}],["$","td","td-2",{"children":"A private view of processes and files"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["How much can it ",["$","strong","strong-0",{"children":"use"}],"?"]}],["$","td","td-1",{"children":"Cgroups"}],["$","td","td-2",{"children":"Resource limits"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["What may it ",["$","strong","strong-0",{"children":"ask for"}],"?"]}],["$","td","td-1",{"children":["Capabilities, seccomp, and ",["$","code","code-0",{"children":"no_new_privs"}]]}],["$","td","td-2",{"children":"Privilege and system call restrictions"}]]}]]}]]}]}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"Namespaces: what it sees."}]," A ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man7/namespaces.7.html","rel":"noreferrer","children":"namespace"}]," gives a process its own copy of something that is normally global. In a new PID namespace, your process is number 1. In a new network namespace, there is one network card, ","$L32",", and it is off. There are namespaces for mounts, host names, users, and more, and each can be used alone."]}],"\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64"]}]
+1f:["$","$L65",null,{"url":"/guide/02-what-a-container-is/","title":"2. What a container really is"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L66",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@67"}]}]
+2d:true
+68:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+69:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+6b:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+6e:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+6f:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","code","code-0",{"children":"lo"}]
+33:["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Overlay filesystems: a cheap file tree."}]," Copying 650 MB for each machine would be slow. An ",["$","$L30","a-0",{"href":"https://docs.kernel.org/filesystems/overlayfs.html","rel":"noreferrer","children":"overlay"}]," stacks two folders: a lower one that is only read, and an upper one that takes every change. Read a file, and you see the lower one. Change it, and the kernel copies it up first. Delete it, and a marker in the upper folder hides it."]}]
+34:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Cgroups: how much it uses."}]," A ",["$","$L30","a-0",{"href":"https://docs.kernel.org/admin-guide/cgroup-v2.html","rel":"noreferrer","children":"cgroup"}]," is a group of processes with shared limits. You set them by writing to files, such as ",["$","code","code-0",{"children":"memory.max"}],". Go over the memory limit, and the kernel kills something ",["$","strong","strong-1",{"children":"in that group"}],", not elsewhere."]}]
+35:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"Capabilities: root, cut into pieces."}]," Being root is about 40 separate powers, such as mounting disks or changing the clock. ",["$","$L30","a-0",{"href":"https://man7.org/linux/man-pages/man7/capabilities.7.html","rel":"noreferrer","children":"Each is a bit"}],", and a process can have none of them."]}]
+36:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"Seccomp: which system calls."}]," Even with no powers, a process can call into hundreds of kernel functions, and any may have a bug. ",["$","$L30","a-0",{"href":"https://docs.kernel.org/userspace-api/seccomp_filter.html","rel":"noreferrer","children":"Seccomp"}]," filters the calls themselves. Docker's ",["$","$L30","a-1",{"href":"https://docs.docker.com/engine/security/seccomp/","rel":"noreferrer","children":"default filter"}]," blocks around 44 of the 300 or more."]}]
+37:["$","p","p-10",{"children":[["$","strong","strong-0",{"children":[["$","code","code-0",{"children":"no_new_privs"}],": no way back up."]}]," Some programs, such as ",["$","code","code-0",{"children":"sudo"}],", give power to whoever runs them. ",["$","$L30","a-0",{"href":"https://docs.kernel.org/userspace-api/no_new_privs.html","rel":"noreferrer","children":"One flag"}]," switches that off, for a process and all its children."]}]
+38:["$","$L31","h2-2",{"id":"try-it-build-one-by-hand","children":"Try it: build one by hand","as":"h2"}]
+39:["$","p","p-11",{"children":["In the Docker lab, note your ordinary login with ",["$","code","code-0",{"children":"id -un"}],". Run ",["$","code","code-1",{"children":"sudo -i"}]," for this section only. After cleaning up, type ",["$","code","code-2",{"children":"exit"}]," once to return to that login. First, a file tree: unpack an image as the lower folder, and stack an empty one on top:"]}]
+3a:["$","$L68","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">mkdir -p box/lower box/upper box/work box/merged</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">docker create --name src debian:trixie-slim true</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">docker export src | tar -x -C box/lower &amp;&amp; docker rm src</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">mount -t overlay overlay -o lowerdir=box/lower,upperdir=box/upper,workdir=box/work box/merged</span></span>"}}]}]
+3b:["$","p","p-12",{"children":["Put this in ",["$","code","code-0",{"children":"enter.sh"}],". It is what the \"container\" will do:"]}]
+6a:T695,<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">hostname</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> box</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">mount</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -t</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> proc</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> proc</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /root/box/merged/proc</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">exec</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> chroot</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> /root/box/merged</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> bash</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> -c</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &#x27;</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">hostname; echo &quot;I am process $$&quot;; id -u</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">ls -d /proc/[0-9]* | wc -l</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">tail -n +3 /proc/net/dev</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">echo hello &gt; /etc/made-here; rm /etc/debian_version</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">grep -E &quot;CapEff|NoNewPrivs|Seccomp:&quot; /proc/self/status&#x27;</span></span>3c:[["$","$L69","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"m 4,4 a 1,1 0 0 0 -0.7070312,0.2929687 1,1 0 0 0 0,1.4140625 L 8.5859375,11 3.2929688,16.292969 a 1,1 0 0 0 0,1.414062 1,1 0 0 0 1.4140624,0 l 5.9999998,-6 a 1.0001,1.0001 0 0 0 0,-1.414062 L 4.7070312,4.2929687 A 1,1 0 0 0 4,4 Z m 8,14 a 1,1 0 0 0 -1,1 1,1 0 0 0 1,1 h 8 a 1,1 0 0 0 1,-1 1,1 0 0 0 -1,-1 z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6a"}}]}]]
+3d:["$","p","p-13",{"children":"Now run it with five new namespaces. No Docker is involved from here on:"}]
+3e:["$","$L68","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">unshare --pid --fork --mount --uts --ipc --net bash enter.sh</span></span>\n<span class=\"line\">box</span>\n<span class=\"line\">I am process 1</span>\n<span class=\"line\">0</span>\n<span class=\"line\">3</span>\n<span class=\"line\">    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0</span>\n<span class=\"line\">CapEff:\t000001ffffffffff</span>\n<span class=\"line\">NoNewPrivs:\t0</span>\n<span class=\"line\">Seccomp:\t0</span>"}}]}]
+3f:["$","p","p-14",{"children":["It has its own name. It is process 1, and it sees 3 processes and one dead network card. That is a container. (Docker swaps the root with ",["$","code","code-0",{"children":"pivot_root"}]," where this uses ",["$","code","code-1",{"children":"chroot"}],", which is easier to escape. The idea is the same.)"]}]
+40:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"And now the trap."}]," Read the last three lines again. ",["$","code","code-0",{"children":"CapEff"}]," is all ones: this process has every power of root. ",["$","code","code-1",{"children":"Seccomp: 0"}]," means no filter. It ",["$","em","em-0",{"children":"looks"}]," shut in, and nothing stops it from mounting your real disk. ",["$","strong","strong-1",{"children":"Namespaces are a view, not a wall."}]," Remember these three lines."]}]
+41:["$","p","p-16",{"children":[["$","strong","strong-0",{"children":"See the overlay's work."}]," The new file is on top, the deleted one is a marker with device number ",["$","code","code-0",{"children":"0, 0"}],", and the image below never changed:"]}]
+42:["$","$L68","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">ls -l box/upper/etc</span></span>\n<span class=\"line\">total 4</span>\n<span class=\"line\">c--------- 2 root root 0, 0 Dec 23 16:02 debian_version</span>\n<span class=\"line\">-rw-r--r-- 1 root root    6 Dec 23 16:02 made-here</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">ls box/lower/etc/debian_version box/lower/etc/made-here</span></span>\n<span class=\"line\">ls: cannot access &#x27;box/lower/etc/made-here&#x27;: No such file or directory</span>\n<span class=\"line\">box/lower/etc/debian_version</span>"}}]}]
+43:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"Try a memory limit."}]," Each cgroup has a directory of settings. Set the limit to 50 MB and ask for 200 MB."]}]
+44:["$","$L68","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">mkdir /sys/fs/cgroup/box</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">echo 50M &gt; /sys/fs/cgroup/box/memory.max; echo 0 &gt; /sys/fs/cgroup/box/memory.swap.max</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">bash -c &#x27;echo $$ &gt; /sys/fs/cgroup/box/cgroup.procs; exec python3 -c &quot;x = bytearray(200 * 1024 * 1024)&quot;&#x27;</span></span>\n<span class=\"line\">Killed</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">grep oom_kill /sys/fs/cgroup/box/memory.events</span></span>\n<span class=\"line\">oom_kill 1</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">umount box/merged &amp;&amp; rmdir /sys/fs/cgroup/box &amp;&amp; rm -r box</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">exit</span></span>"}}]}]
+45:["$","$L31","h2-3",{"id":"how-hostbox-configures-docker-containers","children":"How hostbox configures Docker containers","as":"h2"}]
+46:["$","p","p-18",{"children":["On Docker, all of it is one function: ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"create_body"}]}]," builds the request that makes each container."]}]
+47:["$","$L6b","diagram-0",{"chart":"flowchart TB\n    subgraph host[The host's one kernel]\n        subgraph slice[\"cgroups: 512 MiB, no swap, 1 CPU, 512 processes\"]\n            subgraph ns[\"namespaces: own pid, mnt, net, ipc, uts, cgroup\"]\n                I[\"hostbox-init, process 1\"]\n                A[\"the agent's commands\"]\n            end\n        end\n        F[\"seccomp filter, no capabilities, no_new_privs\"]\n    end\n    A -->|every system call| F\n    R[\"/ : the image, read-only\"] --> ns\n    D[\"/data : the machine's disk\"] --> ns\n    T[\"/tmp, /run : memory, gone at the stop\"] --> ns"}]
+48:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Setting"}],["$","th","th-1",{"children":"What it stops"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"CapDrop: ALL"}]}],["$","td","td-1",{"children":"Every power of root, even for a process that becomes root"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"no-new-privileges"}]}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"sudo"}]," and its relatives"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The engine's default seccomp filter"}],["$","td","td-1",{"children":"Rare and risky system calls"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"ReadonlyRootfs"}]}],["$","td","td-1",{"children":["Any write outside ",["$","code","code-0",{"children":"/data"}]," and a few small folders in memory"]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"Memory"}],", equal to ",["$","code","code-1",{"children":"MemorySwap"}]]}],["$","td","td-1",{"children":"Using more memory, or hiding it in swap"}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"PidsLimit: 512"}]}],["$","td","td-1",{"children":"A fork bomb"}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"Tmpfs"}]," with sizes"]}],["$","td","td-1",{"children":["Filling memory through ",["$","code","code-0",{"children":"/tmp"}]]}]]}],["$","tr","tr-7",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"NetworkMode: none"}]}],["$","td","td-1",{"children":"All network, unless you asked for an allowlist"}]]}]]}]]}]}]
+49:["$","p","p-19",{"children":[["$","strong","strong-0",{"children":"What is missing: the user namespace."}]," It can make \"root in the container\" mean \"nobody on the host\". Docker offers it as ",["$","$L30","a-0",{"href":"https://docs.docker.com/engine/security/userns-remap/","rel":"noreferrer","children":"one mapping for all containers"}],", so two machines would still share one identity. hostbox gives each machine its own range of real host uids instead, and never runs a guest as root (",["$","$L30","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/uid_claims.py","rel":"noreferrer","children":["$","code","code-0",{"children":"uid_claims.py"}]}],")."]}]
+4a:["$","p","p-20",{"children":[["$","strong","strong-0",{"children":"Three users, not one."}]," ",["$","code","code-0",{"children":"agent"}]," runs your commands, ",["$","code","code-1",{"children":"init"}]," runs process 1, and ",["$","code","code-2",{"children":"desktop"}]," runs the screen. A command an agent runs cannot kill the process that keeps its machine alive."]}]
+4b:["$","$L31","h2-4",{"id":"try-it-look-at-a-real-one","children":"Try it: look at a real one","as":"h2"}]
+4c:["$","p","p-21",{"children":["At the ",["$","code","code-0",{"children":"$$"}]," prompt inside the Docker lab, confirm ",["$","code","code-1",{"children":"id -un"}]," shows the original non-root login. If still in the ",["$","code","code-2",{"children":"sudo -i"}]," shell, type ",["$","code","code-3",{"children":"exit"}]," once and check again. Stop if you left the lab. Use the ",["$","code","code-4",{"children":"demo"}]," you created there. A container is a process, so find it from the host:"]}]
+6c:T491,<span class="line"><span class="prompt">$ </span><span class="typed">id=$(hostbox-lab get demo | awk &#x27;/^id:/{print $2}&#x27;)</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">pid=$(sudo docker inspect -f &#x27;{{.State.Pid}}&#x27; hostbox-$id)</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">for n in pid mnt net user; do echo &quot;$n  host $(sudo readlink /proc/1/ns/$n)  guest $(sudo readlink /proc/$pid/ns/$n)&quot;; done</span></span>
+<span class="line">pid  host pid:[4026531836]  guest pid:[4026532339]</span>
+<span class="line">mnt  host mnt:[4026531841]  guest mnt:[4026532336]</span>
+<span class="line">net  host net:[4026531840]  guest net:[4026532341]</span>
+<span class="line">user  host user:[4026531837]  guest user:[4026531837]</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sudo grep -E &quot;^Uid|CapEff|NoNewPrivs|Seccomp:&quot; /proc/$pid/status</span></span>
+<span class="line">Uid:	201001	201001	201001	201001</span>
+<span class="line">CapEff:	0000000000000000</span>
+<span class="line">NoNewPrivs:	1</span>
+<span class="line">Seccomp:	2</span>4d:["$","$L68","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6c"}}]}]
+4e:["$","p","p-22",{"children":["Different numbers mean different namespaces. The ",["$","code","code-0",{"children":"user"}]," line has the same number twice: there is the missing user namespace."]}]
+4f:["$","p","p-23",{"children":"Now try the things from the table, from inside:"}]
+6d:T544,<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;whoami; id -u&#x27;</span></span>
+<span class="line">agent</span>
+<span class="line">201000</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;touch /etc/x&#x27;</span></span>
+<span class="line">touch: cannot touch &#x27;/etc/x&#x27;: Read-only file system</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;mount -t tmpfs none /mnt&#x27;</span></span>
+<span class="line">mount: /mnt: must be superuser to use mount.</span>
+<span class="line">       dmesg(1) may have more information after failed mount system call.</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;unshare --user true&#x27;</span></span>
+<span class="line">unshare: unshare failed: Operation not permitted</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- &#x27;python3 -c &quot;x = bytearray(700 * 1024 * 1024)&quot;&#x27;; echo &quot;exit $?&quot;</span></span>
+<span class="line">exit 137</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab exec demo -- echo still here</span></span>
+<span class="line">still here</span>50:["$","$L68","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6d"}}]}]
+51:["$","p","p-24",{"children":[["$","code","code-0",{"children":"137"}]," is 128 plus 9, the kill signal. The kernel ended that one command, and the machine never noticed."]}]
+52:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"And see what leaks."}]," The limit is real, and the view of memory is not. This host has 4 GB, and the guest can tell:"]}]
+53:["$","$L68","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec demo -- &#x27;grep MemTotal /proc/meminfo; cat /sys/fs/cgroup/memory.max; uname -r&#x27;</span></span>\n<span class=\"line\">MemTotal:        3997920 kB</span>\n<span class=\"line\">536870912</span>\n<span class=\"line\">6.8.0-142-generic</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uname -r</span></span>\n<span class=\"line\">6.8.0-142-generic</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab exec demo -- &#x27;df -h /data&#x27;</span></span>\n<span class=\"line\">Filesystem      Size  Used Avail Use% Mounted on</span>\n<span class=\"line\">overlay          19G  3.6G   15G  20% /data</span>"}}]}]
+54:["$","p","p-26",{"children":["This machine asked for a 5 GiB disk, and ",["$","code","code-0",{"children":"df"}]," offers it the whole host. In the lab, disk size is a wish. On an install, the disk pool makes it a limit."]}]
+55:["$","p","p-27",{"children":"Now compare the three lines with your hand-made one:"}]
+56:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"By hand"}],["$","th","th-2",{"children":"hostbox"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"CapEff"}]}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"000001ffffffffff"}],", every power"]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"0000000000000000"}],", none"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"NoNewPrivs"}]}],["$","td","td-1",{"children":"0"}],["$","td","td-2",{"children":"1"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"Seccomp"}]}],["$","td","td-1",{"children":"0, no filter"}],["$","td","td-2",{"children":"2, a filter"}]]}]]}]]}]}]
+57:["$","$L31","h2-5",{"id":"disk-quotas-and-shared-user-ids","children":"Disk quotas and shared user IDs","as":"h2"}]
+58:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"An image could bypass the disk quota."}]," An image can declare ",["$","code","code-0",{"children":"VOLUME /spill"}],". Docker then makes a writable folder there ",["$","strong","strong-1",{"children":"on the host's own disk"}],", with no size limit, for every container."]}]
+59:["$","p","p-29",{"children":"hostbox had set a limit on everything it knew about, and had never looked at what the image asked for. A template with one such line gave its machines an endless disk, and left a new nameless volume behind at every start."}]
+5a:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The image's volumes are honoured"}],["$","td","td-1",{"children":["Each is covered with a 64 MB folder in memory, by ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"cover"}]}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The image's health check runs in the guest"}],["$","td","td-1",{"children":"Switched off"}]]}]]}]]}]}]
+5b:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"Two strangers shared one ration."}]," Some kernel limits count per ",["$","em","em-0",{"children":"user"}],", not per container. In a test, one container opened 8,192 inotify handles as uid 1000. A second container, fully separate and also uid 1000, could then open none. A third, as uid 2000, was fine (",["$","$L30","a-0",{"href":"/spec/isolation/#what-was-measured-and-what-was-not","children":"measured"}],"). That is why each machine has uids of its own."]}]
+5c:["$","p","p-31",{"children":"Both have one lesson: a container is as closed as the list of things somebody remembered."}]
+5d:["$","$L31","h2-6",{"id":"when-is-a-container-enough","children":"When is a container enough?","as":"h2"}]
+5e:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Why not run as root inside, as most images do?"}]," Because without a user namespace, root in the container ",["$","em","em-0",{"children":"is"}]," root on the host, minus whatever was taken away. If one thing was forgotten, uid 0 is the worst user to be."]}]
+5f:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":["Why hand Docker the job, when ",["$","code","code-0",{"children":"unshare"}]," is one line?"]}]," The hand-made one is a few lines and wide open. Docker's defaults are years of other people's forgotten cases."]}]
+60:["$","p","p-34",{"children":[["$","strong","strong-0",{"children":"Why is this still not enough for hostile code?"}]," Look at ",["$","code","code-0",{"children":"uname -r"}]," above. Both sides print the same kernel. All three kinds of refusal are enforced by one program of tens of millions of lines, which the guest talks to directly. One bug in the part it may still call, and the walls are gone together. So hostbox says it plainly: on Docker, run only code you would run on that host as an unprivileged user."]}]
+61:["$","$L31","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+62:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["A process has its own PID, mount, and network namespaces, and ",["$","code","code-0",{"children":"CapEff"}]," is all ones. Is it contained?"]}],"\n",["$","li","li-1",{"children":"A guest allocates 700 MB in a 512 MiB machine. What dies, and what survives?"}],"\n",["$","li","li-2",{"children":"Two machines have separate namespaces and separate cgroups. How could one still starve the other, and what does hostbox do about it?"}],"\n"]}]
+63:["$","$L6e","fold-0",{"children":["$","$L6f",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"No. It has a private view and all of root's powers. It can mount the host's disk."}],"\n",["$","li","li-1",{"children":["The process that asked, or another in the same cgroup. The machine keeps running, as ",["$","code","code-0",{"children":"still here"}]," shows, and so do its neighbours."]}],"\n",["$","li","li-2",{"children":"Through a kernel counter kept per user, if they ran as the same uid. Each machine gets its own uids."}],"\n"]}],"\n"]}]}]
+64:["$","p","p-35",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/03-desired-and-actual/","children":"3. Desired and actual"}],": who starts all these containers, and what happens when that program dies."]}]
+67:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

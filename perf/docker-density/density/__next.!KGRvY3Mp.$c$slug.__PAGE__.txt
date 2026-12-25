@@ -1,0 +1,115 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsDescription"]
+1b:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+25:"ViewportBoundary"
+26:I[97367,["$4","$5","$6","$7","$8"],"$25"]
+27:"MetadataBoundary"
+28:I[97367,["$4","$5","$6","$7","$8"],"$27"]
+29:"$Sreact.suspense"
+2a:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1c:T172c,# What an idle Docker machine costs the host
+
+Idle `base` machines of 256 MiB and a 1 GiB disk, made one at a time through the API on a Docker install, with the host's memory read after each. The raw samples are in [`density.json`](https://github.com/hwennnn/hostbox/blob/main/docs/perf/docker-density/density.json), one line per pass, and the driver that took them is [`density.py`](https://github.com/hwennnn/hostbox/blob/main/docs/perf/docker-density/density.py). The value they give `overhead_mib` is in [runtime](/hostbox/spec/runtime/#what-each-runtime-can-do).
+
+**The host.** A Lima virtual machine under Apple's hypervisor: Ubuntu 24.04 arm64, kernel 6.8, 4 vCPUs, 5,910 MiB of `MemTotal` and no swap, ext4 on a virtio disk, and Ubuntu's `docker.io`, Docker 29.1.3. hostbox is a release built from the 2026-12-09 source installed with `--runtime docker`, whose pool is 7 slots, 3,840 MiB, 24 vCPUs on 3 CPUs, and 13 GiB of disks. The virtual machine shares the Mac's CPUs with other work, at a load average of 6 to 10 through the runs, and a guest under Apple's hypervisor sees no steal time, so the exec times below are not those of a quiet host. Memory is not shared that way, and the memory numbers do not depend on it.
+
+**The runs.** `sudo python3 density.py OUT MODE MAX [--busy]`, on a kept-alive connection to `hostboxd` with the owner token. Each machine is created with `failFast`, waited for, and left 3 seconds, and then the driver records `/proc/meminfo`, each machine's cgroup `memory.current` and `memory.stat`, the proxy's, the `memory.current` of `docker.service`, `containerd.service`, `hostboxd.service`, and `hostbox.slice`, the `Rss` and `Pss` of `dockerd`, `containerd`, and `hostboxd`, and of each container's `containerd-shim-runc-v2`. It records it twice: as it is, and after `sync` and `drop_caches`, which no setting keeps. Every step drops the caches, so each "as it is" sample comes 3 seconds and one create after the drop of the step before: it is not a pass with the caches left alone, and no such pass was run. The installed pass fills the pool as installed. The raised pass ran with `max_instances` 64, `mem_budget_mib` 16384, `vcpu_budget` 64, and `disk_budget_gib` 80 written into `config.toml` and `hostboxd` restarted, so that 64 machines give a slope rather than 7 points of noise; the installed values were put back after it. `none` ran once and `allowlist` twice in the raised pass; the first `none` and `allowlist` passes ran before the driver found the proxy's cgroup under `system.slice`, so the proxy has no row in them.
+
+**The installed pool refuses the eighth machine**, in both modes, with `503 no_capacity`, at 1,792 of 3,840 MiB: `max_instances`, sized for 512 MiB machines, binds, not memory. A 256 MiB machine takes a whole slot.
+
+## Per machine
+
+The least-squares slope over 0 to 64 machines in the raised pass, in MiB per machine, as it is, a step after the last drop / after `drop_caches`:
+
+| | `none` | `allowlist`, first | `allowlist`, second |
+|---|---|---|---|
+| What the host lost, `MemTotal` less `MemAvailable` | 7.37 / 7.25 | 7.65 / 8.17 | 7.13 / 7.05 |
+| The machine's own cgroup, `memory.current` | 1.32 / 1.27 | 1.29 / 1.46 | 1.29 / 1.27 |
+| **Beyond the machine's cgroup** | **6.05 / 5.98** | **6.37 / 6.71** | **5.83 / 5.79** |
+| `containerd.service`, which holds each container's shim | 5.05 / 4.97 | 4.91 / 5.14 | 4.99 / 4.93 |
+| of which the shim's `Pss` (its `Rss` is 10.9) | 4.30 / 4.28 | 4.27 / 4.28 | 4.29 / 4.29 |
+| `docker.service`, the engine's record of the container | 0.66 / 0.63 | 0.62 / 0.65 | 0.59 / 0.61 |
+| `hostboxd.service` | 0.07 / 0.07 | 0.01 / 0.02 | -0.01 / 0.01 |
+
+What none of those cgroups is charged with, the kernel's memory for each container's namespaces and cgroups, is the rest, about 0.3 MiB. An idle machine's own 1.3 MiB is its process 1 and a `sleep`, 0.9 MiB of anon, and 0.4 MiB of the kernel's. The proxy is 14 to 17 MiB with no machine and with 64: joining 64 machine networks added 24 KiB to it, so it is a cost per host, not per machine. The largest figure, 6.71, is from a sample after `drop_caches` in which 43 machines were caught re-reading `sleep` from disk, so it is the high end.
+
+**`overhead_mib` on Docker is 7**, the most measured beyond the machine's cgroup, 6.71 MiB, rounded up. A slot of a default machine reserves 519 MiB.
+
+**Idle machines per GiB.** At 7.05 to 8.17 MiB each, with the machine's own, this host holds 125 to 145 idle machines per GiB of memory: 64 of them took 0.45 to 0.80 GiB, and `MemAvailable` never came near 600 MiB. The pool admits by each machine's limit, not by what it uses, so the installed pool holds 7.
+
+## Exec with the pool full
+
+`echo <nonce>`, checked, 20 times in each of the 7 machines of the installed pool, round robin, with none, 1, 4, and all 7 of them running `sha256sum /dev/zero` as a job. An exec in a spinning machine waits on that machine's own 1 vCPU, so the idle ones and the spinning ones are told apart. p95 in ms:
+
+| | `none` | `allowlist` |
+|---|---|---|
+| One machine alone | 17.8 | 20.9 |
+| 7 idle | 19.4 | 16.4 |
+| 1 spinning: the 6 idle / the spinning one | 19.9 / 23.6 | 17.8 / 17.3 |
+| 4 spinning: the 3 idle / the spinning ones | 46.6 / 58.6 | 43.1 / 59.2 |
+| All 7 spinning | 107.9 | 101.3 |
+
+With 4 of 7 machines spinning, an idle machine's exec p95 is 2.6 and 2.1 times the one machine's alone, a miss of the bar of 2 here. Four spinning machines fill the 3 CPUs of the slice, and the exec's own process runs in its machine's cgroup on those CPUs; the p50 rose with it, from 16 to 32 ms. In the raised pass, 64 idle `allowlist` machines gave 18.7 ms, and 64 spinning 784 ms, on a pool of 64 vCPUs that an install would cap at 24.
+
+**Not settled here:** the sized host of the scale rows, which has more CPUs than a busy Mac lends this virtual machine; whether the exec misses on a quiet host; and what a machine costs that uses its memory.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/perf/docker-density/density/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#per-machine","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Per machine"}}]},{"url":"#exec-with-the-pool-full","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Exec with the pool full"}}]}],"children":[["$","$L19",null,{"children":"What an idle Docker machine costs the host"}],["$","$L1a",null,{"className":"mb-0","children":"What does an idle machine cost?"}],["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1b",null,{"href":"/hostbox/md/perf/docker-density/density.md","text":"$1c"}],false]}],"$L1d",false,"$L1e",false,"$L1f"]}]],["$L20","$L21","$L22"],"$L23"]}],"p":"$@24","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"perf/docker-density/density","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L26",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L28",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$29",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"What an idle Docker machine costs the host · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2a","6",{}]]}]}],null]}],null]}],"p":"$@2b","v":null,"s":"$d"}},"u":"$@2c","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2d:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2e:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+2f:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+41:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1d:["$","$L2d",null,{"url":"/perf/docker-density/density/","title":"What an idle Docker machine costs the host"}]
+1e:["$","$L2e",null,{"children":["\n",["$","p","p-0",{"children":["Idle ",["$","code","code-0",{"children":"base"}]," machines of 256 MiB and a 1 GiB disk, made one at a time through the API on a Docker install, with the host's memory read after each. The raw samples are in ",["$","$L2f","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/docs/perf/docker-density/density.json","rel":"noreferrer","children":["$","code","code-0",{"children":"density.json"}]}],", one line per pass, and the driver that took them is ",["$","$L2f","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/docs/perf/docker-density/density.py","rel":"noreferrer","children":["$","code","code-0",{"children":"density.py"}]}],". The value they give ",["$","code","code-1",{"children":"overhead_mib"}]," is in ",["$","$L2f","a-2",{"href":"/spec/runtime/#what-each-runtime-can-do","children":"runtime"}],"."]}],"\n",["$","p","p-1",{"children":[["$","strong","strong-0",{"children":"The host."}]," A Lima virtual machine under Apple's hypervisor: Ubuntu 24.04 arm64, kernel 6.8, 4 vCPUs, 5,910 MiB of ",["$","code","code-0",{"children":"MemTotal"}]," and no swap, ext4 on a virtio disk, and Ubuntu's ",["$","code","code-1",{"children":"docker.io"}],", Docker 29.1.3. hostbox is a release built from the 2026-12-09 source installed with ",["$","code","code-2",{"children":"--runtime docker"}],", whose pool is 7 slots, 3,840 MiB, 24 vCPUs on 3 CPUs, and 13 GiB of disks. The virtual machine shares the Mac's CPUs with other work, at a load average of 6 to 10 through the runs, and a guest under Apple's hypervisor sees no steal time, so the exec times below are not those of a quiet host. Memory is not shared that way, and the memory numbers do not depend on it."]}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"The runs."}]," ",["$","code","code-0",{"children":"sudo python3 density.py OUT MODE MAX [--busy]"}],", on a kept-alive connection to ",["$","code","code-1",{"children":"hostboxd"}]," with the owner token. Each machine is created with ",["$","code","code-2",{"children":"failFast"}],", waited for, and left 3 seconds, and then the driver records ",["$","code","code-3",{"children":"/proc/meminfo"}],", each machine's cgroup ",["$","code","code-4",{"children":"memory.current"}]," and ",["$","code","code-5",{"children":"memory.stat"}],", the proxy's, the ",["$","code","code-6",{"children":"memory.current"}]," of ",["$","code","code-7",{"children":"docker.service"}],", ",["$","code","code-8",{"children":"containerd.service"}],", ",["$","code","code-9",{"children":"hostboxd.service"}],", and ",["$","code","code-10",{"children":"hostbox.slice"}],", the ",["$","code","code-11",{"children":"Rss"}]," and ",["$","code","code-12",{"children":"Pss"}]," of ",["$","code","code-13",{"children":"dockerd"}],", ",["$","code","code-14",{"children":"containerd"}],", and ",["$","code","code-15",{"children":"hostboxd"}],", and of each container's ",["$","code","code-16",{"children":"containerd-shim-runc-v2"}],". It records it twice: as it is, and after ",["$","code","code-17",{"children":"sync"}]," and ",["$","code","code-18",{"children":"drop_caches"}],", which no setting keeps. Every step drops the caches, so each \"as it is\" sample comes 3 seconds and one create after the drop of the step before: it is not a pass with the caches left alone, and no such pass was run. The installed pass fills the pool as installed. The raised pass ran with ",["$","code","code-19",{"children":"max_instances"}]," 64, ",["$","code","code-20",{"children":"mem_budget_mib"}]," 16384, ",["$","code","code-21",{"children":"vcpu_budget"}]," 64, and ",["$","code","code-22",{"children":"disk_budget_gib"}]," 80 written into ",["$","code","code-23",{"children":"config.toml"}]," and ",["$","code","code-24",{"children":"hostboxd"}]," restarted, so that 64 machines give a slope rather than 7 points of noise; the installed values were put back after it. ","$L30"," ran once and ","$L31"," twice in the raised pass; the first ","$L32"," and ","$L33"," passes ran before the driver found the proxy's cgroup under ","$L34",", so the proxy has no row in them."]}],"\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40"]}]
+1f:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+20:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+21:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+22:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+23:["$","$L41",null,{"children":["$","$29",null,{"name":"Next.MetadataOutlet","children":"$@42"}]}]
+2c:true
+43:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+d:300
+30:["$","code","code-25",{"children":"none"}]
+31:["$","code","code-26",{"children":"allowlist"}]
+32:["$","code","code-27",{"children":"none"}]
+33:["$","code","code-28",{"children":"allowlist"}]
+34:["$","code","code-29",{"children":"system.slice"}]
+35:["$","p","p-3",{"children":[["$","strong","strong-0",{"children":"The installed pool refuses the eighth machine"}],", in both modes, with ",["$","code","code-0",{"children":"503 no_capacity"}],", at 1,792 of 3,840 MiB: ",["$","code","code-1",{"children":"max_instances"}],", sized for 512 MiB machines, binds, not memory. A 256 MiB machine takes a whole slot."]}]
+36:["$","$L43","h2-0",{"id":"per-machine","children":"Per machine","as":"h2"}]
+37:["$","p","p-4",{"children":["The least-squares slope over 0 to 64 machines in the raised pass, in MiB per machine, as it is, a step after the last drop / after ",["$","code","code-0",{"children":"drop_caches"}],":"]}]
+38:["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":["$","code","code-0",{"children":"none"}]}],["$","th","th-2",{"children":[["$","code","code-0",{"children":"allowlist"}],", first"]}],["$","th","th-3",{"children":[["$","code","code-0",{"children":"allowlist"}],", second"]}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["What the host lost, ",["$","code","code-0",{"children":"MemTotal"}]," less ",["$","code","code-1",{"children":"MemAvailable"}]]}],["$","td","td-1",{"children":"7.37 / 7.25"}],["$","td","td-2",{"children":"7.65 / 8.17"}],["$","td","td-3",{"children":"7.13 / 7.05"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["The machine's own cgroup, ",["$","code","code-0",{"children":"memory.current"}]]}],["$","td","td-1",{"children":"1.32 / 1.27"}],["$","td","td-2",{"children":"1.29 / 1.46"}],["$","td","td-3",{"children":"1.29 / 1.27"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","strong","strong-0",{"children":"Beyond the machine's cgroup"}]}],["$","td","td-1",{"children":["$","strong","strong-0",{"children":"6.05 / 5.98"}]}],["$","td","td-2",{"children":["$","strong","strong-0",{"children":"6.37 / 6.71"}]}],["$","td","td-3",{"children":["$","strong","strong-0",{"children":"5.83 / 5.79"}]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"containerd.service"}],", which holds each container's shim"]}],["$","td","td-1",{"children":"5.05 / 4.97"}],["$","td","td-2",{"children":"4.91 / 5.14"}],["$","td","td-3",{"children":"4.99 / 4.93"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["of which the shim's ",["$","code","code-0",{"children":"Pss"}]," (its ",["$","code","code-1",{"children":"Rss"}]," is 10.9)"]}],["$","td","td-1",{"children":"4.30 / 4.28"}],["$","td","td-2",{"children":"4.27 / 4.28"}],["$","td","td-3",{"children":"4.29 / 4.29"}]]}],["$","tr","tr-5",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"docker.service"}],", the engine's record of the container"]}],["$","td","td-1",{"children":"0.66 / 0.63"}],["$","td","td-2",{"children":"0.62 / 0.65"}],["$","td","td-3",{"children":"0.59 / 0.61"}]]}],["$","tr","tr-6",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"hostboxd.service"}]}],["$","td","td-1",{"children":"0.07 / 0.07"}],["$","td","td-2",{"children":"0.01 / 0.02"}],["$","td","td-3",{"children":"-0.01 / 0.01"}]]}]]}]]}]}]
+39:["$","p","p-5",{"children":["What none of those cgroups is charged with, the kernel's memory for each container's namespaces and cgroups, is the rest, about 0.3 MiB. An idle machine's own 1.3 MiB is its process 1 and a ",["$","code","code-0",{"children":"sleep"}],", 0.9 MiB of anon, and 0.4 MiB of the kernel's. The proxy is 14 to 17 MiB with no machine and with 64: joining 64 machine networks added 24 KiB to it, so it is a cost per host, not per machine. The largest figure, 6.71, is from a sample after ",["$","code","code-1",{"children":"drop_caches"}]," in which 43 machines were caught re-reading ",["$","code","code-2",{"children":"sleep"}]," from disk, so it is the high end."]}]
+3a:["$","p","p-6",{"children":[["$","strong","strong-0",{"children":[["$","code","code-0",{"children":"overhead_mib"}]," on Docker is 7"]}],", the most measured beyond the machine's cgroup, 6.71 MiB, rounded up. A slot of a default machine reserves 519 MiB."]}]
+3b:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Idle machines per GiB."}]," At 7.05 to 8.17 MiB each, with the machine's own, this host holds 125 to 145 idle machines per GiB of memory: 64 of them took 0.45 to 0.80 GiB, and ",["$","code","code-0",{"children":"MemAvailable"}]," never came near 600 MiB. The pool admits by each machine's limit, not by what it uses, so the installed pool holds 7."]}]
+3c:["$","$L43","h2-1",{"id":"exec-with-the-pool-full","children":"Exec with the pool full","as":"h2"}]
+3d:["$","p","p-8",{"children":[["$","code","code-0",{"children":"echo <nonce>"}],", checked, 20 times in each of the 7 machines of the installed pool, round robin, with none, 1, 4, and all 7 of them running ",["$","code","code-1",{"children":"sha256sum /dev/zero"}]," as a job. An exec in a spinning machine waits on that machine's own 1 vCPU, so the idle ones and the spinning ones are told apart. p95 in ms:"]}]
+3e:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":["$","code","code-0",{"children":"none"}]}],["$","th","th-2",{"children":["$","code","code-0",{"children":"allowlist"}]}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"One machine alone"}],["$","td","td-1",{"children":"17.8"}],["$","td","td-2",{"children":"20.9"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"7 idle"}],["$","td","td-1",{"children":"19.4"}],["$","td","td-2",{"children":"16.4"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"1 spinning: the 6 idle / the spinning one"}],["$","td","td-1",{"children":"19.9 / 23.6"}],["$","td","td-2",{"children":"17.8 / 17.3"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"4 spinning: the 3 idle / the spinning ones"}],["$","td","td-1",{"children":"46.6 / 58.6"}],["$","td","td-2",{"children":"43.1 / 59.2"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"All 7 spinning"}],["$","td","td-1",{"children":"107.9"}],["$","td","td-2",{"children":"101.3"}]]}]]}]]}]}]
+3f:["$","p","p-9",{"children":["With 4 of 7 machines spinning, an idle machine's exec p95 is 2.6 and 2.1 times the one machine's alone, a miss of the bar of 2 here. Four spinning machines fill the 3 CPUs of the slice, and the exec's own process runs in its machine's cgroup on those CPUs; the p50 rose with it, from 16 to 32 ms. In the raised pass, 64 idle ",["$","code","code-0",{"children":"allowlist"}]," machines gave 18.7 ms, and 64 spinning 784 ms, on a pool of 64 vCPUs that an install would cap at 24."]}]
+40:["$","p","p-10",{"children":[["$","strong","strong-0",{"children":"Not settled here:"}]," the sized host of the scale rows, which has more CPUs than a busy Mac lends this virtual machine; whether the exec misses on a quiet host; and what a machine costs that uses its memory."]}]
+42:null
+d:C
+b:"$undefined"
+2b:"$undefined"
+24:"$undefined"

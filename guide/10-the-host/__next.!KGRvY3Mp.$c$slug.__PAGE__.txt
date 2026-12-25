@@ -1,0 +1,380 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T3a99,# 10. The host
+
+After a power cut, `hostboxd` failed to start 47 times under systemd. Each time, the daemon read the same empty file and crashed. How could an atomic rename leave an empty file on disk?
+
+Restarting a service and recovering its data are separate jobs. You'll see what a Linux host needs to keep on disk, why a copy of a live SQLite file can miss recent writes, and what you lose if you roll back an upgrade.
+
+**Allow about 15 minutes.** You'll need chapter [3](/hostbox/guide/03-desired-and-actual/) and a fresh Bash with the setup from [chapter 1](/hostbox/guide/01-one-machines-life/#try-it), on any computer. No Linux lab required. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## What has to survive a power cut?
+
+`hostbox up` in a terminal is fine for an afternoon. A host has to survive things nobody is watching:
+
+| It happens | Without a plan |
+|---|---|
+| You close the terminal | The program ends |
+| It crashes at 3 am | It stays down until somebody notices |
+| The power goes | A file it was writing is empty, and it can't start again |
+| You install version 2, and version 2 is bad | The database is already changed for version 2 |
+| The installer is killed half way | Is it installed? Nobody can tell |
+
+The last three are the same question: **what is on the disk if we stop right here?**
+
+## Service supervision and repeatable upgrades
+
+**A supervisor** is a program whose job is to keep other programs running. On most Linux systems it is [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html), process 1. You describe a service in a text file, a **unit**: what to start, when, what it may touch, and what to do when it ends.
+
+**Not every ending deserves a restart.** A crash may go away if you try again. A missing config file won't. A good service tells the supervisor which one it was, with its exit code.
+
+**A step is safe to repeat** when doing it twice gives the same result as doing it once. The word is *idempotent*. An installer made of such steps needs no "resume" logic: after any accident, run it again.
+
+**Replace, don't edit.** To change a file safely, write a new one beside it, force it to the disk, and rename it over the old name. A rename is all or nothing, so a reader finds the old file or the new one, never half of one.
+
+**An upgrade is a program change and a data change.** The program is easy to undo: keep the old folder, and point a link back at it. The data is hard. Once a database has its new shape, the old program can't read it. So you need a copy from before.
+
+## Try it: kill the daemon
+
+Use a fresh Bash with the [chapter 1 setup](/hostbox/guide/01-one-machines-life/#try-it). Keep it open through the backup exercise.
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ hostbox-lab create --name first
+first running
+$ lab-crash
+$ test -z "$LAB" && echo stopped
+stopped
+```
+
+`kill -9` gives a program no chance to tidy up. If the CLI cannot reach a selected lab address, it prints this hint on stderr.
+
+```text
+next: check the selected host and its address with hostbox hosts ls
+```
+
+Now be the supervisor:
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ hostbox-lab ls
+NAME   STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID
+first  running  base@fake  1      512      5         m_01mah1s3bh60bgnx8v341yd736
+```
+
+The new `hostboxd` read its database, asked the runtime what exists, and found that both agree. On a real host the guest is a separate process, so it doesn't notice. (The fake runtime keeps its pretend guests in a file.)
+
+## Try it: a backup that loses a row
+
+Leave it running. Make a second machine and keep its ID. Stop if creation fails. Then back the database up in two ways: a plain file copy, and SQLite's own backup.
+
+```console
+$ second_id=$(reply=$(hostbox-lab create --name second --host . --json) && printf '%s' "$reply" | jq -er '.id | select(startswith("m_"))')
+$ cp "$LAB_DIR/hostbox.sqlite3" "$LAB_DIR/copied.sqlite3"
+$ (cd "$LAB_DIR" && sqlite3 hostbox.sqlite3 ".backup backup.sqlite3")
+$ sqlite3 "$LAB_DIR/copied.sqlite3" "select name from machines"
+first
+$ sqlite3 "$LAB_DIR/backup.sqlite3" "select name from machines"
+first
+second
+```
+
+The copy is a valid database, with no error, and it is **missing a machine**. Look beside the file:
+
+```console
+$ ls -l "$LAB_DIR" | grep hostbox.sqlite3 | awk '{print $5, $NF}'
+200704 hostbox.sqlite3
+32768 hostbox.sqlite3-shm
+193672 hostbox.sqlite3-wal
+0 hostbox.sqlite3.open-lock
+```
+
+New rows go to the `-wal` file first (a [write-ahead log](https://sqlite.org/wal.html)) and are folded into the main file later. `cp` took only the main file. That is why an upgrade uses the backup API, and then checks the result.
+
+**Now see what going back would cost.** Pretend `backup.sqlite3` was taken by an upgrade. Since then, somebody deleted one machine and made another:
+
+```console
+$ test -n "${second_id:-}" && hostbox-lab rm --host . "$second_id" --yes
+second deleted
+$ hostbox-lab create --name third
+third running
+```
+
+Save this as `undo.py` in the directory printed by the setup. It calls the function a rollback uses to warn you:
+
+```python
+from pathlib import Path
+from hostbox.host import undo
+
+folder = Path(__file__).parent
+now, backup = folder / "hostbox.sqlite3", folder / "backup.sqlite3"
+print(*undo.notice("0.1.0", undo.read(now, backup)), sep="\n")
+```
+
+```console
+$ uv run python "$LAB_DIR/undo.py"
+The rollback to 0.1.0 restores the database as it was before the upgrade, and undoes these changes made since:
+  Machines made since, which leave the list and leave their disks as orphans (1): third (m_01mah1s98d3fc97q0bsag3gjq8)
+  Machines deleted since, which come back with no disk (1): second (m_01mah1s910f7dac5jt3jd0mnxe)
+```
+
+A rollback is time travel for the database and not for the disks. That is honest, and it is why you roll back soon or not at all.
+
+**Last, an ending that deserves no restart.** Make the database look as if a newer hostbox wrote it. Run the whole block in the setup shell. Only a successful shutdown allows the edit. Only the expected refusal from the foreground process triggers cleanup. Then exit Bash.
+
+```console
+$ lab-stop && sqlite3 "$LAB_DIR/hostbox.sqlite3" "update meta set schema_version = 99" && {
+    "${lab_env[@]}" .venv/bin/hostbox up --runtime fake
+    result=$?
+    echo "exit $result"
+    test "$result" = 78 && rm -rf -- "${LAB_DIR:?}"
+  }
+hostboxd stopped.
+hostbox: /tmp/hostbox.EXAMPLE1/hostbox.sqlite3 has schema 99, newer than this release's 10: install the newer release again, then sudo hostbox host upgrade --rollback if this one is wanted, which puts back the database from before the upgrade
+exit 78
+```
+
+It refuses, says why, and exits 78, which by an old Unix convention means "the configuration is wrong". Remember it for the next section.
+
+## Installation, restart and rollback on a host
+
+**The install** is a short shell script that checks the release and hands over to [Python](https://github.com/hwennnn/hostbox/blob/main/hostbox/host/install.py). In the lab, on Firecracker, it took 27 seconds and ended like this (some lines cut):
+
+```text
+hostbox: running the self-test took 1 s
+Self-test passed: a new machine ran uname -a, and is deleted.
+Pool: up to 11 machines at once, 6144 MiB of memory, a cap of 24 vCPUs on 3 CPUs, 8 GiB for all disks and snapshots.
+Isolation: virtual machine.
+```
+
+"Installed" means a real machine was made, ran a command, and was deleted. It also tells you which wall you got. One CPU and part of the memory stay out of the pool, so the host itself can always breathe.
+
+<details>
+<summary>Try it: how big would the pool be on another host?</summary>
+
+The size comes from [a pure function](https://github.com/hwennnn/hostbox/blob/main/hostbox/host/plan.py), so you can ask it about a host you don't have. This one has 16 GiB, 8 CPUs, and 240 GiB free:
+
+```console
+$ uv run python -c "
+from hostbox.host.plan import pool_line, size_pool
+print(pool_line(size_pool(16384, 15300, 8, 240, overhead_mib=7)))"
+up to 22 machines at once, 11776 MiB of memory, a cap of 56 vCPUs on 7 CPUs shared with the host, 114 GiB for all disks and snapshots
+```
+
+</details>
+
+**The unit file** is made by [`render_units`](https://github.com/hwennnn/hostbox/blob/main/hostbox/host/units.py). Five of its lines carry most of the ideas:
+
+| Line | What it means |
+|---|---|
+| `Restart=on-failure` and `RestartSec=2` | After a crash, start again in 2 seconds |
+| `RestartPreventExitStatus=78` | After a refusal, don't. Only the owner can fix it |
+| `KillMode=process` | Stopping the service ends `hostboxd` alone, not the processes it started |
+| `RequiresMountsFor=/var/lib/hostbox` | Never start on the empty folder under a disk that isn't mounted yet |
+| `ProtectSystem=strict`, `CapabilityBoundingSet=…` | It is root, with what it doesn't need taken away, as in [chapter 2](/hostbox/guide/02-what-a-container-is/). It is still very powerful: it can make a machine of any kind |
+
+**An upgrade** changes no data until a copy of it is safe:
+
+```mermaid
+flowchart TD
+    A[unpack 0.2.0 beside 0.1.0] --> B[stop hostboxd<br/>guests keep running]
+    B --> C[back up the database<br/>and the generated files]
+    C --> D[change the schema<br/>in one transaction]
+    D --> E[move the link to 0.2.0]
+    E --> F[start hostboxd, run the self-test]
+    A -. fails .-> O[0.1.0 runs on]
+    C -. fails .-> O
+    D -. fails .-> O
+    F -. fails .-> R[run it again to finish,<br/>or --rollback]
+```
+
+Before the stop, it writes a small file, `upgrading.json`, with both versions. If the upgrade dies, that note is how `hostbox host status` knows to say "this did not finish". [`upgrade` and `rollback`](https://github.com/hwennnn/hostbox/blob/main/hostbox/host/install.py) are worth reading in full: the order of the lines is the design.
+
+Is that order right? A test kills the upgrade at eight points, and after each one tries both ways out. It uses a pretend host, so it runs anywhere:
+
+```console
+$ uv run pytest -q tests/host/test_upgrade_killed.py | tail -1
+25 passed in 5.64s
+```
+
+**After a reboot**, every guest is gone and every disk is still there. Until `hostboxd` has compared the two once, it holds back requests, so you normally never hear "running" about a guest that died with the host. Then:
+
+| The machine was | After the reboot |
+|---|---|
+| `running` | `stopped`, disk kept, `lastError` says why |
+| `running`, made with `--start-on-boot` | Started again, if there is a free slot |
+| `suspended` | Still suspended. Its memory is a file |
+| `stopped` | `stopped` |
+
+And if `hostboxd` never comes back? Process 1 in each guest watches a file that `hostboxd` touches. After five minutes with no touch, the guest shuts itself down. Nothing runs on with nobody in charge.
+
+**On a Mac** there are no namespaces and no KVM. So hostbox makes one Linux virtual machine and installs itself inside it, as on any server. None of the Mac's folders are visible in it. Two things differ:
+
+- **Docker is the default there**, even on a Mac that can nest virtual machines. Apple's hypervisor ends the whole Linux machine at its 60th microVM after a boot ([the measurement](/hostbox/spec/hosts/#a-mac-as-a-host)).
+- **Staying up is opt-in.** `hostbox up --at-login` adds a login item that restarts the virtual machine and stops the Mac from sleeping when idle. A laptop with a closed lid still sleeps.
+
+## An empty file and an incompatible snapshot
+
+**One empty file kept a host down for good.** The power went while a small record of one machine was being written. The code did write a new file and rename it, but it never forced the content to the disk. After the power cut the name was there and the content was not: zero bytes. Every start of `hostboxd` read that file and crashed. systemd did its job and started it again. The count was 47 failed starts when a person looked, and one bad record had taken down every machine.
+
+| Before | Now |
+|---|---|
+| Write, rename | Write, **sync the file**, rename, **sync the folder**. It costs 1.7 ms instead of 0.03 |
+| A record that can't be read stops everything | That one machine counts as gone, its disk is kept, and the journal (the log systemd keeps) names the file |
+| Every exit is restarted every 2 seconds | Exit 78 is left alone. The reason is in the journal once, not hundreds of times |
+
+**The first real upgrade broke old snapshots.** Unit tests for the upgrade were green. Then a script upgraded a real install with machines on it, and a snapshot made before could not be restored: `template base@55e25641a9b2 is not on this host`. The file was there. The code listed only the *newest* version of each template. A pretend host only has the surprises you thought of.
+
+In the last of those rehearsals, on Firecracker, the API was silent for 1.2 to 1.5 seconds, and a process started in a guest before the upgrade was still running after it.
+
+## Trade-offs in deployment and database migration
+
+**Why not run `hostboxd` in a container, like everything else?** It has to mount disks, make network namespaces, and start virtual machines. A container that may do all that is root on the host with a longer name, and it would also depend on the engine it is there to manage. A unit file can take rights away too, without that knot.
+
+**Why not write "down" migrations, and undo the schema?** A down migration is code that runs only on your worst day, so it is the least tested code you own. A backup from one minute before is dull and complete. The price is what you saw: changes made since are lost, so the tool lists them and asks.
+
+**Why not upgrade by itself?** An owner's machines are running. hostbox lets the owner pick the minute. (Ubuntu doesn't: its automatic updates can restart `hostboxd` on their own. Guests survive it, open connections don't. [`doctor` tells you](/hostbox/spec/hosts/#updates-that-restart-hostboxd).)
+
+## Check yourself
+
+1. Why does `hostboxd` exit with 78 for a broken config and with 1 when Docker is not answering?
+2. An upgrade dies just after the schema changed. Why can't the old version simply be started again, and what are the two ways out?
+3. A file was replaced with "write a new file, rename". Power fails. How can the file still be empty?
+
+<details>
+<summary>Answers</summary>
+
+1. Docker may answer in a moment, so systemd should try again. A broken config stays broken until a person changes it, and restarting only fills the journal.
+2. The database now has a schema the old version refuses to open. Run the upgrade again to finish it, or `--rollback`, which puts back the copy from before.
+3. The rename reached the disk before the content did. The content must be synced before the rename, and the folder after it.
+
+</details>
+
+**Next:** [11. The desktop](/hostbox/guide/11-the-desktop/): what happens when a machine has a screen, and a person and an agent both want the mouse.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/10-the-host/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#what-has-to-survive-a-power-cut","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What has to survive a power cut?"}}]},{"url":"#service-supervision-and-repeatable-upgrades","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Service supervision and repeatable upgrades"}}]},{"url":"#try-it-kill-the-daemon","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: kill the daemon"}}]},{"url":"#try-it-a-backup-that-loses-a-row","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: a backup that loses a row"}}]},{"url":"#installation-restart-and-rollback-on-a-host","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Installation, restart and rollback on a host"}}]},{"url":"#an-empty-file-and-an-incompatible-snapshot","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"An empty file and an incompatible snapshot"}}]},{"url":"#trade-offs-in-deployment-and-database-migration","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Trade-offs in deployment and database migration"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"10. The host"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/10-the-host.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/10-the-host","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"10. The host · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+69:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+6a:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 10 of 20 · about 15 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/10-the-host/","title":"10. The host"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":["After a power cut, ",["$","code","code-0",{"children":"hostboxd"}]," failed to start 47 times under systemd. Each time, the daemon read the same empty file and crashed. How could an atomic rename leave an empty file on disk?"]}],"\n",["$","p","p-1",{"children":"Restarting a service and recovering its data are separate jobs. You'll see what a Linux host needs to keep on disk, why a copy of a live SQLite file can miss recent writes, and what you lose if you roll back an upgrade."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 15 minutes."}]," You'll need chapter ",["$","$L30","a-0",{"href":"/guide/03-desired-and-actual/","children":"3"}]," and a fresh Bash with the setup from ",["$","$L30","a-1",{"href":"/guide/01-one-machines-life/#try-it","children":"chapter 1"}],", on any computer. No Linux lab required. Use ",["$","$L30","a-2",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-3",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"what-has-to-survive-a-power-cut","children":"What has to survive a power cut?","as":"h2"}],"\n",["$","p","p-3",{"children":[["$","code","code-0",{"children":"hostbox up"}]," in a terminal is fine for an afternoon. A host has to survive things nobody is watching:"]}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"It happens"}],["$","th","th-1",{"children":"Without a plan"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"You close the terminal"}],["$","td","td-1",{"children":"The program ends"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"It crashes at 3 am"}],["$","td","td-1",{"children":"It stays down until somebody notices"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The power goes"}],["$","td","td-1",{"children":"A file it was writing is empty, and it can't start again"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"You install version 2, and version 2 is bad"}],["$","td","td-1",{"children":"The database is already changed for version 2"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"The installer is killed half way"}],["$","td","td-1",{"children":"Is it installed? Nobody can tell"}]]}]]}]]}]}],"\n",["$","p","p-4",{"children":["The last three are the same question: ",["$","strong","strong-0",{"children":"what is on the disk if we stop right here?"}]]}],"\n",["$","$L31","h2-1",{"id":"service-supervision-and-repeatable-upgrades","children":"Service supervision and repeatable upgrades","as":"h2"}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"A supervisor"}]," is a program whose job is to keep other programs running. On most Linux systems it is ",["$","$L30","a-0",{"href":"https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html","rel":"noreferrer","children":"systemd"}],", process 1. You describe a service in a text file, a ",["$","strong","strong-1",{"children":"unit"}],": what to start, when, what it may touch, and what to do when it ends."]}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Not every ending deserves a restart."}]," A crash may go away if you try again. A missing config file won't. A good service tells the supervisor which one it was, with its exit code."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"A step is safe to repeat"}]," when doing it twice gives the same result as doing it once. The word is ",["$","em","em-0",{"children":"idempotent"}],". An installer made of such steps needs no \"resume\" logic: after any accident, run it again."]}],"\n","$L32","\n","$L33","\n","$L34","\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68"]}]
+1f:["$","$L69",null,{"url":"/guide/10-the-host/","title":"10. The host"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L6a",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@6b"}]}]
+2d:true
+6c:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+6d:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+71:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+72:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+73:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+d:300
+32:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"Replace, don't edit."}]," To change a file safely, write a new one beside it, force it to the disk, and rename it over the old name. A rename is all or nothing, so a reader finds the old file or the new one, never half of one."]}]
+33:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"An upgrade is a program change and a data change."}]," The program is easy to undo: keep the old folder, and point a link back at it. The data is hard. Once a database has its new shape, the old program can't read it. So you need a copy from before."]}]
+34:["$","$L31","h2-2",{"id":"try-it-kill-the-daemon","children":"Try it: kill the daemon","as":"h2"}]
+35:["$","p","p-10",{"children":["Use a fresh Bash with the ",["$","$L30","a-0",{"href":"/guide/01-one-machines-life/#try-it","children":"chapter 1 setup"}],". Keep it open through the backup exercise."]}]
+36:["$","$L6c","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-start</span></span>\n<span class=\"line\">hostboxd running on http://127.0.0.1:8931</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab create --name first</span></span>\n<span class=\"line\">first running</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-crash</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">test -z &quot;$LAB&quot; &amp;&amp; echo stopped</span></span>\n<span class=\"line\">stopped</span>"}}]}]
+37:["$","p","p-11",{"children":[["$","code","code-0",{"children":"kill -9"}]," gives a program no chance to tidy up. If the CLI cannot reach a selected lab address, it prints this hint on stderr."]}]
+38:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span>next: check the selected host and its address with hostbox hosts ls</span></span>"}}]}]]
+39:["$","p","p-12",{"children":"Now be the supervisor:"}]
+3a:["$","$L6c","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-start</span></span>\n<span class=\"line\">hostboxd running on http://127.0.0.1:8931</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab ls</span></span>\n<span class=\"line\">NAME   STATE    TEMPLATE   VCPUS  MEM MIB  DISK GIB  ID</span>\n<span class=\"line\">first  running  base@fake  1      512      5         m_01mah1s3bh60bgnx8v341yd736</span>"}}]}]
+3b:["$","p","p-13",{"children":["The new ",["$","code","code-0",{"children":"hostboxd"}]," read its database, asked the runtime what exists, and found that both agree. On a real host the guest is a separate process, so it doesn't notice. (The fake runtime keeps its pretend guests in a file.)"]}]
+3c:["$","$L31","h2-3",{"id":"try-it-a-backup-that-loses-a-row","children":"Try it: a backup that loses a row","as":"h2"}]
+3d:["$","p","p-14",{"children":"Leave it running. Make a second machine and keep its ID. Stop if creation fails. Then back the database up in two ways: a plain file copy, and SQLite's own backup."}]
+6e:T408,<span class="line"><span class="prompt">$ </span><span class="typed">second_id=$(reply=$(hostbox-lab create --name second --host . --json) &amp;&amp; printf &#x27;%s&#x27; &quot;$reply&quot; | jq -er &#x27;.id | select(startswith(&quot;m_&quot;))&#x27;)</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">cp &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;$LAB_DIR/copied.sqlite3&quot;</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">(cd &quot;$LAB_DIR&quot; &amp;&amp; sqlite3 hostbox.sqlite3 &quot;.backup backup.sqlite3&quot;)</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sqlite3 &quot;$LAB_DIR/copied.sqlite3&quot; &quot;select name from machines&quot;</span></span>
+<span class="line">first</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">sqlite3 &quot;$LAB_DIR/backup.sqlite3&quot; &quot;select name from machines&quot;</span></span>
+<span class="line">first</span>
+<span class="line">second</span>3e:["$","$L6c","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6e"}}]}]
+3f:["$","p","p-15",{"children":["The copy is a valid database, with no error, and it is ",["$","strong","strong-0",{"children":"missing a machine"}],". Look beside the file:"]}]
+40:["$","$L6c","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">ls -l &quot;$LAB_DIR&quot; | grep hostbox.sqlite3 | awk &#x27;{print $5, $NF}&#x27;</span></span>\n<span class=\"line\">200704 hostbox.sqlite3</span>\n<span class=\"line\">32768 hostbox.sqlite3-shm</span>\n<span class=\"line\">193672 hostbox.sqlite3-wal</span>\n<span class=\"line\">0 hostbox.sqlite3.open-lock</span>"}}]}]
+41:["$","p","p-16",{"children":["New rows go to the ",["$","code","code-0",{"children":"-wal"}]," file first (a ",["$","$L30","a-0",{"href":"https://sqlite.org/wal.html","rel":"noreferrer","children":"write-ahead log"}],") and are folded into the main file later. ",["$","code","code-1",{"children":"cp"}]," took only the main file. That is why an upgrade uses the backup API, and then checks the result."]}]
+42:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"Now see what going back would cost."}]," Pretend ",["$","code","code-0",{"children":"backup.sqlite3"}]," was taken by an upgrade. Since then, somebody deleted one machine and made another:"]}]
+43:["$","$L6c","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">test -n &quot;${second_id:-}&quot; &amp;&amp; hostbox-lab rm --host . &quot;$second_id&quot; --yes</span></span>\n<span class=\"line\">second deleted</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab create --name third</span></span>\n<span class=\"line\">third running</span>"}}]}]
+44:["$","p","p-18",{"children":["Save this as ",["$","code","code-0",{"children":"undo.py"}]," in the directory printed by the setup. It calls the function a rollback uses to warn you:"]}]
+6f:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>70:T9dd,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">from</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> pathlib </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> Path</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">from</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> hostbox.host </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> undo</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">folder </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> Path(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">__file__</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">).parent</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">now, backup </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> folder </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">/</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;hostbox.sqlite3&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, folder </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">/</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;backup.sqlite3&quot;</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">undo.notice(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;0.1.0&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, undo.read(now, backup)), </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">sep</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>45:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$38:0:props:style","tabIndex":"0","icon":"$6f","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$70"}}]}]]
+46:["$","$L6c","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run python &quot;$LAB_DIR/undo.py&quot;</span></span>\n<span class=\"line\">The rollback to 0.1.0 restores the database as it was before the upgrade, and undoes these changes made since:</span>\n<span class=\"line\">  Machines made since, which leave the list and leave their disks as orphans (1): third (m_01mah1s98d3fc97q0bsag3gjq8)</span>\n<span class=\"line\">  Machines deleted since, which come back with no disk (1): second (m_01mah1s910f7dac5jt3jd0mnxe)</span>"}}]}]
+47:["$","p","p-19",{"children":"A rollback is time travel for the database and not for the disks. That is honest, and it is why you roll back soon or not at all."}]
+48:["$","p","p-20",{"children":[["$","strong","strong-0",{"children":"Last, an ending that deserves no restart."}]," Make the database look as if a newer hostbox wrote it. Run the whole block in the setup shell. Only a successful shutdown allows the edit. Only the expected refusal from the foreground process triggers cleanup. Then exit Bash."]}]
+49:["$","$L6c","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">lab-stop &amp;&amp; sqlite3 &quot;$LAB_DIR/hostbox.sqlite3&quot; &quot;update meta set schema_version = 99&quot; &amp;&amp; {</span></span>\n<span class=\"line\">    &quot;${lab_env[@]}&quot; .venv/bin/hostbox up --runtime fake</span>\n<span class=\"line\">    result=$?</span>\n<span class=\"line\">    echo &quot;exit $result&quot;</span>\n<span class=\"line\">    test &quot;$result&quot; = 78 &amp;&amp; rm -rf -- &quot;${LAB_DIR:?}&quot;</span>\n<span class=\"line\">  }</span>\n<span class=\"line\">hostboxd stopped.</span>\n<span class=\"line\">hostbox: /tmp/hostbox.EXAMPLE1/hostbox.sqlite3 has schema 99, newer than this release&#x27;s 10: install the newer release again, then sudo hostbox host upgrade --rollback if this one is wanted, which puts back the database from before the upgrade</span>\n<span class=\"line\">exit 78</span>"}}]}]
+4a:["$","p","p-21",{"children":"It refuses, says why, and exits 78, which by an old Unix convention means \"the configuration is wrong\". Remember it for the next section."}]
+4b:["$","$L31","h2-4",{"id":"installation-restart-and-rollback-on-a-host","children":"Installation, restart and rollback on a host","as":"h2"}]
+4c:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"The install"}]," is a short shell script that checks the release and hands over to ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/host/install.py","rel":"noreferrer","children":"Python"}],". In the lab, on Firecracker, it took 27 seconds and ended like this (some lines cut):"]}]
+4d:[["$","$L6d","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$38:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span>hostbox: running the self-test took 1 s</span></span>\n<span class=\"line\"><span>Self-test passed: a new machine ran uname -a, and is deleted.</span></span>\n<span class=\"line\"><span>Pool: up to 11 machines at once, 6144 MiB of memory, a cap of 24 vCPUs on 3 CPUs, 8 GiB for all disks and snapshots.</span></span>\n<span class=\"line\"><span>Isolation: virtual machine.</span></span>"}}]}]]
+4e:["$","p","p-23",{"children":"\"Installed\" means a real machine was made, ran a command, and was deleted. It also tells you which wall you got. One CPU and part of the memory stay out of the pool, so the host itself can always breathe."}]
+4f:["$","$L71","fold-0",{"children":["$","$L72",null,{"title":"Try it: how big would the pool be on another host?","children":["\n","\n",["$","p","p-0",{"children":["The size comes from ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/host/plan.py","rel":"noreferrer","children":"a pure function"}],", so you can ask it about a host you don't have. This one has 16 GiB, 8 CPUs, and 240 GiB free:"]}],"\n",["$","$L6c","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run python -c &quot;</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">from hostbox.host.plan import pool_line, size_pool</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">print(pool_line(size_pool(16384, 15300, 8, 240, overhead_mib=7)))&quot;</span></span>\n<span class=\"line\">up to 22 machines at once, 11776 MiB of memory, a cap of 56 vCPUs on 7 CPUs shared with the host, 114 GiB for all disks and snapshots</span>"}}]}],"\n"]}]}]
+50:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"The unit file"}]," is made by ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/host/units.py","rel":"noreferrer","children":["$","code","code-0",{"children":"render_units"}]}],". Five of its lines carry most of the ideas:"]}]
+51:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Line"}],["$","th","th-1",{"children":"What it means"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"Restart=on-failure"}]," and ",["$","code","code-1",{"children":"RestartSec=2"}]]}],["$","td","td-1",{"children":"After a crash, start again in 2 seconds"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"RestartPreventExitStatus=78"}]}],["$","td","td-1",{"children":"After a refusal, don't. Only the owner can fix it"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"KillMode=process"}]}],["$","td","td-1",{"children":["Stopping the service ends ",["$","code","code-0",{"children":"hostboxd"}]," alone, not the processes it started"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"RequiresMountsFor=/var/lib/hostbox"}]}],["$","td","td-1",{"children":"Never start on the empty folder under a disk that isn't mounted yet"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"ProtectSystem=strict"}],", ",["$","code","code-1",{"children":"CapabilityBoundingSet=…"}]]}],["$","td","td-1",{"children":["It is root, with what it doesn't need taken away, as in ",["$","$L30","a-0",{"href":"/guide/02-what-a-container-is/","children":"chapter 2"}],". It is still very powerful: it can make a machine of any kind"]}]]}]]}]]}]}]
+52:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"An upgrade"}]," changes no data until a copy of it is safe:"]}]
+53:["$","$L73","diagram-0",{"chart":"flowchart TD\n    A[unpack 0.2.0 beside 0.1.0] --> B[stop hostboxd<br/>guests keep running]\n    B --> C[back up the database<br/>and the generated files]\n    C --> D[change the schema<br/>in one transaction]\n    D --> E[move the link to 0.2.0]\n    E --> F[start hostboxd, run the self-test]\n    A -. fails .-> O[0.1.0 runs on]\n    C -. fails .-> O\n    D -. fails .-> O\n    F -. fails .-> R[run it again to finish,<br/>or --rollback]"}]
+54:["$","p","p-26",{"children":["Before the stop, it writes a small file, ",["$","code","code-0",{"children":"upgrading.json"}],", with both versions. If the upgrade dies, that note is how ",["$","code","code-1",{"children":"hostbox host status"}]," knows to say \"this did not finish\". ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/host/install.py","rel":"noreferrer","children":[["$","code","code-0",{"children":"upgrade"}]," and ",["$","code","code-1",{"children":"rollback"}]]}]," are worth reading in full: the order of the lines is the design."]}]
+55:["$","p","p-27",{"children":"Is that order right? A test kills the upgrade at eight points, and after each one tries both ways out. It uses a pretend host, so it runs anywhere:"}]
+56:["$","$L6c","console-block-7",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run pytest -q tests/host/test_upgrade_killed.py | tail -1</span></span>\n<span class=\"line\">25 passed in 5.64s</span>"}}]}]
+57:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"After a reboot"}],", every guest is gone and every disk is still there. Until ",["$","code","code-0",{"children":"hostboxd"}]," has compared the two once, it holds back requests, so you normally never hear \"running\" about a guest that died with the host. Then:"]}]
+58:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The machine was"}],["$","th","th-1",{"children":"After the reboot"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"running"}]}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"stopped"}],", disk kept, ",["$","code","code-1",{"children":"lastError"}]," says why"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":[["$","code","code-0",{"children":"running"}],", made with ",["$","code","code-1",{"children":"--start-on-boot"}]]}],["$","td","td-1",{"children":"Started again, if there is a free slot"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"suspended"}]}],["$","td","td-1",{"children":"Still suspended. Its memory is a file"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":["$","code","code-0",{"children":"stopped"}]}],["$","td","td-1",{"children":["$","code","code-0",{"children":"stopped"}]}]]}]]}]]}]}]
+59:["$","p","p-29",{"children":["And if ",["$","code","code-0",{"children":"hostboxd"}]," never comes back? Process 1 in each guest watches a file that ",["$","code","code-1",{"children":"hostboxd"}]," touches. After five minutes with no touch, the guest shuts itself down. Nothing runs on with nobody in charge."]}]
+5a:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"On a Mac"}]," there are no namespaces and no KVM. So hostbox makes one Linux virtual machine and installs itself inside it, as on any server. None of the Mac's folders are visible in it. Two things differ:"]}]
+5b:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"Docker is the default there"}],", even on a Mac that can nest virtual machines. Apple's hypervisor ends the whole Linux machine at its 60th microVM after a boot (",["$","$L30","a-0",{"href":"/spec/hosts/#a-mac-as-a-host","children":"the measurement"}],")."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"Staying up is opt-in."}]," ",["$","code","code-0",{"children":"hostbox up --at-login"}]," adds a login item that restarts the virtual machine and stops the Mac from sleeping when idle. A laptop with a closed lid still sleeps."]}],"\n"]}]
+5c:["$","$L31","h2-5",{"id":"an-empty-file-and-an-incompatible-snapshot","children":"An empty file and an incompatible snapshot","as":"h2"}]
+5d:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"One empty file kept a host down for good."}]," The power went while a small record of one machine was being written. The code did write a new file and rename it, but it never forced the content to the disk. After the power cut the name was there and the content was not: zero bytes. Every start of ",["$","code","code-0",{"children":"hostboxd"}]," read that file and crashed. systemd did its job and started it again. The count was 47 failed starts when a person looked, and one bad record had taken down every machine."]}]
+5e:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Write, rename"}],["$","td","td-1",{"children":["Write, ",["$","strong","strong-0",{"children":"sync the file"}],", rename, ",["$","strong","strong-1",{"children":"sync the folder"}],". It costs 1.7 ms instead of 0.03"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"A record that can't be read stops everything"}],["$","td","td-1",{"children":"That one machine counts as gone, its disk is kept, and the journal (the log systemd keeps) names the file"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Every exit is restarted every 2 seconds"}],["$","td","td-1",{"children":"Exit 78 is left alone. The reason is in the journal once, not hundreds of times"}]]}]]}]]}]}]
+5f:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"The first real upgrade broke old snapshots."}]," Unit tests for the upgrade were green. Then a script upgraded a real install with machines on it, and a snapshot made before could not be restored: ",["$","code","code-0",{"children":"template base@55e25641a9b2 is not on this host"}],". The file was there. The code listed only the ",["$","em","em-0",{"children":"newest"}]," version of each template. A pretend host only has the surprises you thought of."]}]
+60:["$","p","p-33",{"children":"In the last of those rehearsals, on Firecracker, the API was silent for 1.2 to 1.5 seconds, and a process started in a guest before the upgrade was still running after it."}]
+61:["$","$L31","h2-6",{"id":"trade-offs-in-deployment-and-database-migration","children":"Trade-offs in deployment and database migration","as":"h2"}]
+62:["$","p","p-34",{"children":[["$","strong","strong-0",{"children":["Why not run ",["$","code","code-0",{"children":"hostboxd"}]," in a container, like everything else?"]}]," It has to mount disks, make network namespaces, and start virtual machines. A container that may do all that is root on the host with a longer name, and it would also depend on the engine it is there to manage. A unit file can take rights away too, without that knot."]}]
+63:["$","p","p-35",{"children":[["$","strong","strong-0",{"children":"Why not write \"down\" migrations, and undo the schema?"}]," A down migration is code that runs only on your worst day, so it is the least tested code you own. A backup from one minute before is dull and complete. The price is what you saw: changes made since are lost, so the tool lists them and asks."]}]
+64:["$","p","p-36",{"children":[["$","strong","strong-0",{"children":"Why not upgrade by itself?"}]," An owner's machines are running. hostbox lets the owner pick the minute. (Ubuntu doesn't: its automatic updates can restart ",["$","code","code-0",{"children":"hostboxd"}]," on their own. Guests survive it, open connections don't. ",["$","$L30","a-0",{"href":"/spec/hosts/#updates-that-restart-hostboxd","children":[["$","code","code-0",{"children":"doctor"}]," tells you"]}],".)"]}]
+65:["$","$L31","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+66:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["Why does ",["$","code","code-0",{"children":"hostboxd"}]," exit with 78 for a broken config and with 1 when Docker is not answering?"]}],"\n",["$","li","li-1",{"children":"An upgrade dies just after the schema changed. Why can't the old version simply be started again, and what are the two ways out?"}],"\n",["$","li","li-2",{"children":"A file was replaced with \"write a new file, rename\". Power fails. How can the file still be empty?"}],"\n"]}]
+67:["$","$L71","fold-1",{"children":["$","$L72",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"Docker may answer in a moment, so systemd should try again. A broken config stays broken until a person changes it, and restarting only fills the journal."}],"\n",["$","li","li-1",{"children":["The database now has a schema the old version refuses to open. Run the upgrade again to finish it, or ",["$","code","code-0",{"children":"--rollback"}],", which puts back the copy from before."]}],"\n",["$","li","li-2",{"children":"The rename reached the disk before the content did. The content must be synced before the rename, and the folder after it."}],"\n"]}],"\n"]}]}]
+68:["$","p","p-37",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/11-the-desktop/","children":"11. The desktop"}],": what happens when a machine has a screen, and a person and an agent both want the mouse."]}]
+6b:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

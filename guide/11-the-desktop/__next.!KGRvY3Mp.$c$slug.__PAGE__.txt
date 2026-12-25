@@ -1,0 +1,362 @@
+3:"$Sreact.fragment"
+4:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+5:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+6:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+7:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+8:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+9:I[39756,["$4","$5","$6","$7","$8"],"default"]
+a:I[37457,["$4","$5","$6","$7","$8"],"default"]
+f:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+10:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+11:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+12:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+13:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+14:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+15:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsPage"]
+16:I[99033,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Contents"]
+17:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOC"]
+18:I[90946,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"TOCPopover"]
+19:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsTitle"]
+1a:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"MarkdownActions"]
+26:"ViewportBoundary"
+27:I[97367,["$4","$5","$6","$7","$8"],"$26"]
+28:"MetadataBoundary"
+29:I[97367,["$4","$5","$6","$7","$8"],"$28"]
+2a:"$Sreact.suspense"
+2b:I[27201,["$4","$5","$6","$7","$8"],"IconMark"]
+c:X
+c:C
+d:X
+1b:T33c1,# 11. The desktop
+
+A keystroke arrives in two pieces. The agent has control when the first piece arrives. You take over before the second. Should the desktop receive the keystroke?
+
+You'll feed those two pieces to the same filter hostbox uses. Then you'll take control of a simulated desktop and check that the agent can neither send input nor see the screen while you have control.
+
+**Allow about 14 minutes.** You'll need chapters [2](/hostbox/guide/02-what-a-container-is/) and [5](/hostbox/guide/05-talking-to-a-guest/), a fresh Bash with the setup from [chapter 1](/hostbox/guide/01-one-machines-life/#try-it), `jq`, `uuidgen`, `xxd` and `curl` 7.82 or newer. No Linux lab required. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## What can go wrong during a handoff?
+
+An agent is filling in a form in a browser. The site asks for a passkey, so a person has to step in. Now two parties share one mouse, one keyboard, and one screen:
+
+| Moment | What can go wrong |
+|---|---|
+| The person clicks "Password" | The agent is still typing, into the same field |
+| The person types a password | The agent takes a screenshot and has it |
+| The person closes the laptop and walks off | Nobody has the controls, and the agent waits for ever |
+| The agent asks "may I act?", hears yes, then acts | The person took over in between |
+
+You could ask both sides to be polite. A program that sends keys straight to the screen has never heard of your rule.
+
+## Filtering screen updates and keyboard input
+
+**There is no monitor.** On Linux, programs draw by talking to a *display server*. One kind, `Xvnc`, keeps the picture in memory and offers it over a protocol called RFB, the one VNC uses ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143)). A viewer connects, and the talk is short:
+
+| The viewer says | First byte | Is it input? |
+|---|---|---|
+| Send me the parts that are new | 3 | No |
+| This key went down (or up) | 4 | Yes |
+| The mouse is here, with this button | 5 | Yes |
+| Here is my clipboard | 6 | Yes |
+
+So "watching" and "controlling" are the same connection. The difference is which messages you let through.
+
+**A relay that reads can enforce.** If every viewer goes through one program, and that program understands the messages, it can drop types 4, 5, and 6 (and two rarer ones) from anyone who doesn't hold control. This is stronger than a view-only button in the page. A page can be changed by whoever runs it.
+
+**The relay must be the only door.** If a command in the machine can reach the display directly, the rule is a suggestion. File permissions close that door: the display runs as a user named `desktop`, and commands run as another, `agent`.
+
+## Try it: filter the keys yourself
+
+hostbox's filter is [80 lines of plain Python](https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/rfb.py), with no network in it. Save this as `rfb_try.py` in the directory printed by the chapter 1 setup:
+
+```python
+from hostbox.desktop.rfb import Inbound
+
+hello = b"RFB 003.008\n" + b"\x01" + b"\x01"          # version, no password, shared
+frame = bytes([3, 0, 0, 0, 0, 0, 5, 0, 3, 32])          # 3: send me the picture
+key = bytes([4, 1, 0, 0, 0, 0, 0, ord("a")])            # 4: the key "a", down
+
+viewer = Inbound()
+viewer.feed(hello, may_act=False)
+print("watching:", viewer.feed(frame + key, may_act=False).hex(" "))
+print("holding: ", viewer.feed(frame + key, may_act=True).hex(" "))
+print("half a key:", viewer.feed(key[:3], may_act=True).hex(" ") or "(nothing yet)")
+print("the rest, after losing control:", viewer.feed(key[3:], may_act=False).hex(" ") or "(nothing)")
+```
+
+```console
+$ uv run python "$LAB_DIR/rfb_try.py"
+watching: 03 00 00 00 00 00 05 00 03 20
+holding:  03 00 00 00 00 00 05 00 03 20 04 01 00 00 00 00 00 61
+half a key: (nothing yet)
+the rest, after losing control: (nothing)
+```
+
+A watcher's request for a picture passes, and their key vanishes. The last two lines are the subtle part. A message can arrive in two pieces, and control can change between them. So the filter holds the pieces, and decides **once, when the message is whole**. If it can't read a message at all, it ends the connection, because it can no longer tell where the next one starts.
+
+## Try it: take the controls
+
+The fake runtime has a stand-in desktop, so the rules are real and the picture is not. Start clean, and make two short helpers:
+
+```console
+$ lab-start
+hostboxd running on http://127.0.0.1:8931
+$ KEY="Authorization: Bearer $(cat "$LAB_DIR/token")"; AT=$LAB/v1/machines/screen
+$ get() { curl -q --noproxy "*" -s -H "$KEY" "$AT/$1"; }
+$ post() { curl -q --noproxy "*" -s -H "$KEY" -H "Idempotency-Key: $(uuidgen)" --json "$2" "$AT/$1"; }
+$ hostbox-lab create --name screen --template desktop
+screen running
+$ hostbox-lab desktop start screen
+screen: the desktop runs at 1280x800; agent holds the controls
+```
+
+**Be the agent.** It has two ways to use a screen: by picture and x/y, or by reading the browser's page as text, where each thing it can click has a name:
+
+```console
+$ get browser/snapshot | jq -r .snapshot
+- heading "Sign in"
+- textbox "Email" [e1]
+- textbox [e2] (password)
+- button "Next" [e3]
+
+$ post desktop/actions '{"type": "click", "x": 640, "y": 400}'; echo
+{"ok":true}
+```
+
+Text is cheaper than pictures, and `e3` stays the same button if the page scrolls. The password field shows that it is one, and never its content.
+
+**Ask for a person, then be that person:**
+
+```console
+$ post desktop '{"action": "request_human", "reason": "a passkey"}' | jq -c '{controller, humanRequested}'
+{"controller":"agent","humanRequested":{"reason":"a passkey","at":"2026-12-23T08:58:57Z"}}
+$ post desktop '{"action": "takeover"}' | jq -c '{controller, humanRequested}'
+{"controller":"human","humanRequested":{"reason":"a passkey","at":"2026-12-23T08:58:57Z"}}
+```
+
+**Be the agent again.** Try to act, and try to look:
+
+```console
+$ post desktop/actions '{"type": "click", "x": 640, "y": 400}' | jq .error.code,.error.message
+"control_held"
+"a person took the controls after your request_human (a passkey) at 2026-12-23T08:58:57Z; the screen is theirs until they hand back or close their viewer for 30 seconds"
+$ get desktop/screenshot | jq .error.code
+"control_held"
+```
+
+Refused twice, with a sentence that tells the agent what happened and what ends it. Hand back, and the picture returns (`PNG` is in its first bytes):
+
+```console
+$ post desktop '{"action": "handback"}' | jq -c '{controller, humanRequested}'
+{"controller":"agent","humanRequested":null}
+$ get desktop/screenshot | head -c 8 | xxd
+00000000: 8950 4e47 0d0a 1a0a                      .PNG....
+```
+
+**Now walk away.** Take control and do nothing more:
+
+```console
+$ post desktop '{"action": "takeover"}' | jq .controller
+"human"
+$ hostbox-lab desktop status screen
+screen: the desktop runs at 1280x800; human holds the controls
+$ sleep 30
+$ hostbox-lab desktop status screen
+screen: the desktop runs at 1280x800; agent holds the controls
+```
+
+Nobody had a viewer open for 30 seconds, so control went back by itself.
+
+(You sent everything with the owner's token, so you could play both parts. An agent's token may not take over: it gets `permission_denied`.)
+
+## How hostbox does it
+
+```mermaid
+flowchart LR
+    P[a person's browser] -- viewer --> F{holder?}
+    A[an agent] -- actions, screenshots --> C{agent holds<br/>control?}
+    subgraph hostboxd
+        F
+        C
+    end
+    subgraph machine
+        X[Xvnc and Chromium<br/>as user desktop]
+        G[the agent's commands<br/>as user agent]
+    end
+    F -- keys, mouse --> X
+    C -- xdotool, scrot,<br/>browser broker --> X
+    G -. no permission .-x X
+```
+
+| Piece | What it does |
+|---|---|
+| [`control.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/control.py) | Who holds control, in memory. Nothing else may change it |
+| [`rfb.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/rfb.py) | The filter you just ran |
+| [`api/desktop.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/api/desktop.py) | The agent's path: actions, screenshots, taking over |
+| [`web/screen.js`](https://github.com/hwennnn/hostbox/blob/main/hostbox/web/screen.js), [`web/rfb.js`](https://github.com/hwennnn/hostbox/blob/main/hostbox/web/rfb.js) | The viewer page: state, and the decoder that draws |
+| [`templates/desktop`](https://github.com/hwennnn/hostbox/tree/main/templates/desktop) | What runs in the guest: `xdotool` types and clicks, `scrot` takes the picture, and the *browser broker* is a small program that passes requests to Chromium |
+
+**A takeover is four steps, in this order:**
+
+1. Set the controller to `human`. From here, the agent's new calls are refused.
+2. Kill the agent's call that is running now, if there is one.
+3. Ask the guest to end any leftover typing, and wait until it confirms.
+4. Only then let the person's keys through.
+
+If step 3 can't be confirmed, the takeover fails and says so. Then **neither** side can type. Two blocked parties are annoying. Two parties typing into a password field are worse.
+
+**The screen connection never carries a long-lived secret.** The page asks for a *ticket*: good for 60 seconds, for one machine, once. An agent can hand its owner a link to watch. That link is good for one use within five minutes, and its code sits after the `#`, the part of an address a browser never sends to a server. Opening it leaves a cookie for that one machine, good for 12 hours.
+
+**No port is open**, in the machine or on it. `Xvnc` listens on a file at `/run/hostbox-desktop/vnc.sock`, and `hostboxd` reaches it through the runtime, like the exec in [chapter 5](/hostbox/guide/05-talking-to-a-guest/).
+
+**It isn't small.** A desktop gets 2 vCPUs and 2,048 MiB by default. Chromium also runs there without its own sandbox, since the locked-down guest can't provide what that sandbox needs. So a page that breaks Chromium has the `desktop` user: its cookies, its screen. The machine's wall still stands ([the exact words](/hostbox/spec/desktop/#what-runs-in-the-guest)).
+
+## What went wrong
+
+**The agent was gone, and its key was still down.** To type text, hostbox runs `xdotool type` in the guest. Each letter is a press and a release. A takeover killed that program, sometimes between the two. The display server had seen a press and no release, so it did what a keyboard does when you hold a key: it repeated the letter, under the person's typing. On a real engine this spoiled 3 of 4 takeovers.
+
+| Before | Now |
+|---|---|
+| Kill the typing program | Kill it, check that none is left, then **release every key and button** |
+| 3 of 4 takeovers disturbed | 0 of 7 |
+
+Killing a process ends the process. It doesn't undo what it told somebody else.
+
+**Watching sent 22 MB a second.** The first viewer asked for plain pixels, the simplest thing to draw. On one computer nobody noticed. Over a real network, an animation would lag badly. Now the page asks for a compressed form first:
+
+| Watching a full-screen animation | Plain pixels | Compressed (ZRLE) |
+|---|---|---|
+| Bytes a second | 22.4 million | 1.44 million |
+| CPU seconds a minute, in `hostboxd` | 10.0 | 6.0 |
+| CPU seconds a minute, in the machine | 15.0 | 23.3 |
+
+Nothing was free. The compressing now happens in the guest, and the guest pays for it.
+
+## Why the agent loses sight of the screen
+
+**Why not a lock that both sides respect?** It works until one side doesn't look. The agent's code may be anything, and tools that send keys don't check for a lock. A permission needs nobody's good will.
+
+**Why not let the agent keep watching?** It would be handy: the agent could see when you finish. But the usual reason to take over is to type a secret. So the agent waits for a signal instead: one call that answers when control changes.
+
+**Why not video, as in a call?** A video stream is smooth for films, but it needs an encoder and more moving parts. A desktop mostly stands still, and RFB sends only the parts that are new: a still screen costs almost nothing.
+
+**Why not send a password through the agent?** You can, and typing it is allowed. But then the agent has it. Taking over is for the secrets it should never hold.
+
+## Check yourself
+
+1. The viewer page has a "view only" mode. Why does `hostboxd` still filter keys?
+2. Control is kept in memory only. `hostboxd` crashes while a person is typing a password. Who holds control after the restart, and why is that safe?
+3. Why does a takeover wait for the guest to confirm, when it has already killed the agent's call?
+
+<details>
+<summary>Answers</summary>
+
+1. The page runs on the viewer's computer, and they can change it. The filter runs on the host.
+2. The agent. The person's viewer went through the old process, so their keys stopped with it. But the agent can now take a screenshot of what is on the screen, so the person should take control again before going on.
+3. Killing the call on the host doesn't prove that the program in the guest ended, or that it let go of its keys.
+
+</details>
+
+**Next:** [12. The API](/hostbox/guide/12-the-api/): the door that every one of these requests came through. Run `lab-finish` when you are done.
+e:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$3","c",{"children":[[["$","$L15","/guide/11-the-desktop/",{"slots":{"toc":{"provider":"$16","main":"$17","popover":"$18"}},"toc":[{"url":"#what-can-go-wrong-during-a-handoff","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What can go wrong during a handoff?"}}]},{"url":"#filtering-screen-updates-and-keyboard-input","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Filtering screen updates and keyboard input"}}]},{"url":"#try-it-filter-the-keys-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: filter the keys yourself"}}]},{"url":"#try-it-take-the-controls","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: take the controls"}}]},{"url":"#how-hostbox-does-it","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"How hostbox does it"}}]},{"url":"#what-went-wrong","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"What went wrong"}}]},{"url":"#why-the-agent-loses-sight-of-the-screen","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why the agent loses sight of the screen"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L19",null,{"children":"11. The desktop"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L1a",null,{"href":"/hostbox/md/guide/11-the-desktop.md","text":"$1b"}],"$L1c"]}],"$L1d",false,"$L1e","$L1f","$L20"]}]],["$L21","$L22","$L23"],"$L24"]}],"p":"$@25","v":null,"s":"$d"}}]]
+2:[["children",{"s":{"n":"slug","t":"c","k":"guide/11-the-desktop","s":["md","notices.txt","search.json"]},"h":131136,"d":{"r":["$","$3","c",{"children":[null,["$","$L9",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@b","v":"$c","s":"$d"},"c":"$Qe"}]]
+1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":262224,"c":"$Q1"},"h":{"r":["$","$3","h",{"children":[null,["$","$L27",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L29",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$2a",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"11. The desktop · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L2b","6",{}]]}]}],null]}],null]}],"p":"$@2c","v":null,"s":"$d"}},"u":"$@2d","b":"qpgHvh6vFrxVxpNMuV0qE"}
+2e:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"PageProgress"]
+2f:I[98330,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"DocsBody"]
+30:I[47873,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"default"]
+31:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Heading"]
+66:I[27314,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ReadToggle"]
+67:I[97367,["$4","$5","$6","$7","$8"],"OutletBoundary"]
+1c:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 11 of 20 · about 14 minutes"}]
+1d:["$","$L2e",null,{"url":"/guide/11-the-desktop/","title":"11. The desktop"}]
+1e:["$","$L2f",null,{"children":["\n",["$","p","p-0",{"children":"A keystroke arrives in two pieces. The agent has control when the first piece arrives. You take over before the second. Should the desktop receive the keystroke?"}],"\n",["$","p","p-1",{"children":"You'll feed those two pieces to the same filter hostbox uses. Then you'll take control of a simulated desktop and check that the agent can neither send input nor see the screen while you have control."}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 14 minutes."}]," You'll need chapters ",["$","$L30","a-0",{"href":"/guide/02-what-a-container-is/","children":"2"}]," and ",["$","$L30","a-1",{"href":"/guide/05-talking-to-a-guest/","children":"5"}],", a fresh Bash with the setup from ",["$","$L30","a-2",{"href":"/guide/01-one-machines-life/#try-it","children":"chapter 1"}],", ",["$","code","code-0",{"children":"jq"}],", ",["$","code","code-1",{"children":"uuidgen"}],", ",["$","code","code-2",{"children":"xxd"}]," and ",["$","code","code-3",{"children":"curl"}]," 7.82 or newer. No Linux lab required. Use ",["$","$L30","a-3",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-4",{"children":"hostbox"}]," can reach a real host. ",["$","$L30","a-4",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L31","h2-0",{"id":"what-can-go-wrong-during-a-handoff","children":"What can go wrong during a handoff?","as":"h2"}],"\n",["$","p","p-3",{"children":"An agent is filling in a form in a browser. The site asks for a passkey, so a person has to step in. Now two parties share one mouse, one keyboard, and one screen:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Moment"}],["$","th","th-1",{"children":"What can go wrong"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The person clicks \"Password\""}],["$","td","td-1",{"children":"The agent is still typing, into the same field"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The person types a password"}],["$","td","td-1",{"children":"The agent takes a screenshot and has it"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The person closes the laptop and walks off"}],["$","td","td-1",{"children":"Nobody has the controls, and the agent waits for ever"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"The agent asks \"may I act?\", hears yes, then acts"}],["$","td","td-1",{"children":"The person took over in between"}]]}]]}]]}]}],"\n",["$","p","p-4",{"children":"You could ask both sides to be polite. A program that sends keys straight to the screen has never heard of your rule."}],"\n",["$","$L31","h2-1",{"id":"filtering-screen-updates-and-keyboard-input","children":"Filtering screen updates and keyboard input","as":"h2"}],"\n",["$","p","p-5",{"children":[["$","strong","strong-0",{"children":"There is no monitor."}]," On Linux, programs draw by talking to a ",["$","em","em-0",{"children":"display server"}],". One kind, ",["$","code","code-0",{"children":"Xvnc"}],", keeps the picture in memory and offers it over a protocol called RFB, the one VNC uses (",["$","$L30","a-0",{"href":"https://www.rfc-editor.org/rfc/rfc6143","rel":"noreferrer","children":"RFC 6143"}],"). A viewer connects, and the talk is short:"]}],"\n",["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The viewer says"}],["$","th","th-1",{"children":"First byte"}],["$","th","th-2",{"children":"Is it input?"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Send me the parts that are new"}],["$","td","td-1",{"children":"3"}],["$","td","td-2",{"children":"No"}]]}],"$L32","$L33","$L34"]}]]}]}],"\n","$L35","\n","$L36","\n","$L37","\n","$L38","\n","$L39","\n","$L3a","\n","$L3b","\n","$L3c","\n","$L3d","\n","$L3e","\n","$L3f","\n","$L40","\n","$L41","\n","$L42","\n","$L43","\n","$L44","\n","$L45","\n","$L46","\n","$L47","\n","$L48","\n","$L49","\n","$L4a","\n","$L4b","\n","$L4c","\n","$L4d","\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65"]}]
+1f:["$","$L66",null,{"url":"/guide/11-the-desktop/","title":"11. The desktop"}]
+20:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+21:["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true}]
+22:["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true}]
+23:["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true}]
+24:["$","$L67",null,{"children":["$","$2a",null,{"name":"Next.MetadataOutlet","children":"$@68"}]}]
+2d:true
+69:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Sample"]
+6c:I[5439,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"ConsoleBlock"]
+6e:I[63508,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Mermaid"]
+6f:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordions"]
+70:I[37010,["$4","$5","$6","$7","$8","$f","$10","$11","$12","$13","$14"],"Accordion"]
+d:300
+32:["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"This key went down (or up)"}],["$","td","td-1",{"children":"4"}],["$","td","td-2",{"children":"Yes"}]]}]
+33:["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The mouse is here, with this button"}],["$","td","td-1",{"children":"5"}],["$","td","td-2",{"children":"Yes"}]]}]
+34:["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Here is my clipboard"}],["$","td","td-1",{"children":"6"}],["$","td","td-2",{"children":"Yes"}]]}]
+35:["$","p","p-6",{"children":"So \"watching\" and \"controlling\" are the same connection. The difference is which messages you let through."}]
+36:["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"A relay that reads can enforce."}]," If every viewer goes through one program, and that program understands the messages, it can drop types 4, 5, and 6 (and two rarer ones) from anyone who doesn't hold control. This is stronger than a view-only button in the page. A page can be changed by whoever runs it."]}]
+37:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"The relay must be the only door."}]," If a command in the machine can reach the display directly, the rule is a suggestion. File permissions close that door: the display runs as a user named ",["$","code","code-0",{"children":"desktop"}],", and commands run as another, ",["$","code","code-1",{"children":"agent"}],"."]}]
+38:["$","$L31","h2-2",{"id":"try-it-filter-the-keys-yourself","children":"Try it: filter the keys yourself","as":"h2"}]
+39:["$","p","p-9",{"children":["hostbox's filter is ",["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/rfb.py","rel":"noreferrer","children":"80 lines of plain Python"}],", with no network in it. Save this as ",["$","code","code-0",{"children":"rfb_try.py"}]," in the directory printed by the chapter 1 setup:"]}]
+6a:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>6b:T2525,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">from</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> hostbox.desktop.rfb </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> Inbound</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">hello </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> b</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;RFB 003.008</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> +</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> b</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\x01</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> +</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583"> b</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\x01</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#586069;--shiki-dark:#959da5">          # version, no password, shared</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">frame </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> bytes</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">([</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">5</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">32</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">])          </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># 3: send me the picture</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">key </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> bytes</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">([</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">4</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">ord</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;a&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)])            </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># 4: the key &quot;a&quot;, down</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">viewer </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> Inbound()</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">viewer.feed(hello, </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">may_act</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">False</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;watching:&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, viewer.feed(frame </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> key, </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">may_act</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">False</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">).hex(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot; &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;holding: &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, viewer.feed(frame </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> key, </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">may_act</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">True</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">).hex(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot; &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;half a key:&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, viewer.feed(key[:</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">], </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">may_act</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">True</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">).hex(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot; &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">or</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;(nothing yet)&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;the rest, after losing control:&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, viewer.feed(key[</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:], </span><span style="--shiki-light:#a04100;--shiki-dark:#FFAB70">may_act</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">False</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">).hex(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot; &quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">or</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> &quot;(nothing)&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>3a:[["$","$L69","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"$6a","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6b"}}]}]]
+3b:["$","$L6c","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">uv run python &quot;$LAB_DIR/rfb_try.py&quot;</span></span>\n<span class=\"line\">watching: 03 00 00 00 00 00 05 00 03 20</span>\n<span class=\"line\">holding:  03 00 00 00 00 00 05 00 03 20 04 01 00 00 00 00 00 61</span>\n<span class=\"line\">half a key: (nothing yet)</span>\n<span class=\"line\">the rest, after losing control: (nothing)</span>"}}]}]
+3c:["$","p","p-10",{"children":["A watcher's request for a picture passes, and their key vanishes. The last two lines are the subtle part. A message can arrive in two pieces, and control can change between them. So the filter holds the pieces, and decides ",["$","strong","strong-0",{"children":"once, when the message is whole"}],". If it can't read a message at all, it ends the connection, because it can no longer tell where the next one starts."]}]
+3d:["$","$L31","h2-3",{"id":"try-it-take-the-controls","children":"Try it: take the controls","as":"h2"}]
+3e:["$","p","p-11",{"children":"The fake runtime has a stand-in desktop, so the rules are real and the picture is not. Start clean, and make two short helpers:"}]
+6d:T466,<span class="line"><span class="prompt">$ </span><span class="typed">lab-start</span></span>
+<span class="line">hostboxd running on http://127.0.0.1:8931</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">KEY=&quot;Authorization: Bearer $(cat &quot;$LAB_DIR/token&quot;)&quot;; AT=$LAB/v1/machines/screen</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">get() { curl -q --noproxy &quot;*&quot; -s -H &quot;$KEY&quot; &quot;$AT/$1&quot;; }</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">post() { curl -q --noproxy &quot;*&quot; -s -H &quot;$KEY&quot; -H &quot;Idempotency-Key: $(uuidgen)&quot; --json &quot;$2&quot; &quot;$AT/$1&quot;; }</span></span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab create --name screen --template desktop</span></span>
+<span class="line">screen running</span>
+<span class="line"><span class="prompt">$ </span><span class="typed">hostbox-lab desktop start screen</span></span>
+<span class="line">screen: the desktop runs at 1280x800; agent holds the controls</span>3f:["$","$L6c","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$6d"}}]}]
+40:["$","p","p-12",{"children":[["$","strong","strong-0",{"children":"Be the agent."}]," It has two ways to use a screen: by picture and x/y, or by reading the browser's page as text, where each thing it can click has a name:"]}]
+41:["$","$L6c","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">get browser/snapshot | jq -r .snapshot</span></span>\n<span class=\"line\">- heading &quot;Sign in&quot;</span>\n<span class=\"line\">- textbox &quot;Email&quot; [e1]</span>\n<span class=\"line\">- textbox [e2] (password)</span>\n<span class=\"line\">- button &quot;Next&quot; [e3]</span>\n<span class=\"line\"></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop/actions &#x27;{&quot;type&quot;: &quot;click&quot;, &quot;x&quot;: 640, &quot;y&quot;: 400}&#x27;; echo</span></span>\n<span class=\"line\">{&quot;ok&quot;:true}</span>"}}]}]
+42:["$","p","p-13",{"children":["Text is cheaper than pictures, and ",["$","code","code-0",{"children":"e3"}]," stays the same button if the page scrolls. The password field shows that it is one, and never its content."]}]
+43:["$","p","p-14",{"children":["$","strong","strong-0",{"children":"Ask for a person, then be that person:"}]}]
+44:["$","$L6c","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop &#x27;{&quot;action&quot;: &quot;request_human&quot;, &quot;reason&quot;: &quot;a passkey&quot;}&#x27; | jq -c &#x27;{controller, humanRequested}&#x27;</span></span>\n<span class=\"line\">{&quot;controller&quot;:&quot;agent&quot;,&quot;humanRequested&quot;:{&quot;reason&quot;:&quot;a passkey&quot;,&quot;at&quot;:&quot;2026-12-23T08:58:57Z&quot;}}</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop &#x27;{&quot;action&quot;: &quot;takeover&quot;}&#x27; | jq -c &#x27;{controller, humanRequested}&#x27;</span></span>\n<span class=\"line\">{&quot;controller&quot;:&quot;human&quot;,&quot;humanRequested&quot;:{&quot;reason&quot;:&quot;a passkey&quot;,&quot;at&quot;:&quot;2026-12-23T08:58:57Z&quot;}}</span>"}}]}]
+45:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"Be the agent again."}]," Try to act, and try to look:"]}]
+46:["$","$L6c","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop/actions &#x27;{&quot;type&quot;: &quot;click&quot;, &quot;x&quot;: 640, &quot;y&quot;: 400}&#x27; | jq .error.code,.error.message</span></span>\n<span class=\"line\">&quot;control_held&quot;</span>\n<span class=\"line\">&quot;a person took the controls after your request_human (a passkey) at 2026-12-23T08:58:57Z; the screen is theirs until they hand back or close their viewer for 30 seconds&quot;</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">get desktop/screenshot | jq .error.code</span></span>\n<span class=\"line\">&quot;control_held&quot;</span>"}}]}]
+47:["$","p","p-16",{"children":["Refused twice, with a sentence that tells the agent what happened and what ends it. Hand back, and the picture returns (",["$","code","code-0",{"children":"PNG"}]," is in its first bytes):"]}]
+48:["$","$L6c","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop &#x27;{&quot;action&quot;: &quot;handback&quot;}&#x27; | jq -c &#x27;{controller, humanRequested}&#x27;</span></span>\n<span class=\"line\">{&quot;controller&quot;:&quot;agent&quot;,&quot;humanRequested&quot;:null}</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">get desktop/screenshot | head -c 8 | xxd</span></span>\n<span class=\"line\">00000000: 8950 4e47 0d0a 1a0a                      .PNG....</span>"}}]}]
+49:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"Now walk away."}]," Take control and do nothing more:"]}]
+4a:["$","$L6c","console-block-6",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">post desktop &#x27;{&quot;action&quot;: &quot;takeover&quot;}&#x27; | jq .controller</span></span>\n<span class=\"line\">&quot;human&quot;</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab desktop status screen</span></span>\n<span class=\"line\">screen: the desktop runs at 1280x800; human holds the controls</span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">sleep 30</span></span>\n<span class=\"line\"><span class=\"prompt\">$ </span><span class=\"typed\">hostbox-lab desktop status screen</span></span>\n<span class=\"line\">screen: the desktop runs at 1280x800; agent holds the controls</span>"}}]}]
+4b:["$","p","p-18",{"children":"Nobody had a viewer open for 30 seconds, so control went back by itself."}]
+4c:["$","p","p-19",{"children":["(You sent everything with the owner's token, so you could play both parts. An agent's token may not take over: it gets ",["$","code","code-0",{"children":"permission_denied"}],".)"]}]
+4d:["$","$L31","h2-4",{"id":"how-hostbox-does-it","children":"How hostbox does it","as":"h2"}]
+4e:["$","$L6e","diagram-0",{"chart":"flowchart LR\n    P[a person's browser] -- viewer --> F{holder?}\n    A[an agent] -- actions, screenshots --> C{agent holds<br/>control?}\n    subgraph hostboxd\n        F\n        C\n    end\n    subgraph machine\n        X[Xvnc and Chromium<br/>as user desktop]\n        G[the agent's commands<br/>as user agent]\n    end\n    F -- keys, mouse --> X\n    C -- xdotool, scrot,<br/>browser broker --> X\n    G -. no permission .-x X"}]
+4f:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Piece"}],["$","th","th-1",{"children":"What it does"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/control.py","rel":"noreferrer","children":["$","code","code-0",{"children":"control.py"}]}]}],["$","td","td-1",{"children":"Who holds control, in memory. Nothing else may change it"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/desktop/rfb.py","rel":"noreferrer","children":["$","code","code-0",{"children":"rfb.py"}]}]}],["$","td","td-1",{"children":"The filter you just ran"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/api/desktop.py","rel":"noreferrer","children":["$","code","code-0",{"children":"api/desktop.py"}]}]}],["$","td","td-1",{"children":"The agent's path: actions, screenshots, taking over"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":[["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/web/screen.js","rel":"noreferrer","children":["$","code","code-0",{"children":"web/screen.js"}]}],", ",["$","$L30","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/web/rfb.js","rel":"noreferrer","children":["$","code","code-0",{"children":"web/rfb.js"}]}]]}],["$","td","td-1",{"children":"The viewer page: state, and the decoder that draws"}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":["$","$L30","a-0",{"href":"https://github.com/hwennnn/hostbox/tree/main/templates/desktop","rel":"noreferrer","children":["$","code","code-0",{"children":"templates/desktop"}]}]}],["$","td","td-1",{"children":["What runs in the guest: ",["$","code","code-0",{"children":"xdotool"}]," types and clicks, ",["$","code","code-1",{"children":"scrot"}]," takes the picture, and the ",["$","em","em-0",{"children":"browser broker"}]," is a small program that passes requests to Chromium"]}]]}]]}]]}]}]
+50:["$","p","p-20",{"children":["$","strong","strong-0",{"children":"A takeover is four steps, in this order:"}]}]
+51:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["Set the controller to ",["$","code","code-0",{"children":"human"}],". From here, the agent's new calls are refused."]}],"\n",["$","li","li-1",{"children":"Kill the agent's call that is running now, if there is one."}],"\n",["$","li","li-2",{"children":"Ask the guest to end any leftover typing, and wait until it confirms."}],"\n",["$","li","li-3",{"children":"Only then let the person's keys through."}],"\n"]}]
+52:["$","p","p-21",{"children":["If step 3 can't be confirmed, the takeover fails and says so. Then ",["$","strong","strong-0",{"children":"neither"}]," side can type. Two blocked parties are annoying. Two parties typing into a password field are worse."]}]
+53:["$","p","p-22",{"children":[["$","strong","strong-0",{"children":"The screen connection never carries a long-lived secret."}]," The page asks for a ",["$","em","em-0",{"children":"ticket"}],": good for 60 seconds, for one machine, once. An agent can hand its owner a link to watch. That link is good for one use within five minutes, and its code sits after the ",["$","code","code-0",{"children":"#"}],", the part of an address a browser never sends to a server. Opening it leaves a cookie for that one machine, good for 12 hours."]}]
+54:["$","p","p-23",{"children":[["$","strong","strong-0",{"children":"No port is open"}],", in the machine or on it. ",["$","code","code-0",{"children":"Xvnc"}]," listens on a file at ",["$","code","code-1",{"children":"/run/hostbox-desktop/vnc.sock"}],", and ",["$","code","code-2",{"children":"hostboxd"}]," reaches it through the runtime, like the exec in ",["$","$L30","a-0",{"href":"/guide/05-talking-to-a-guest/","children":"chapter 5"}],"."]}]
+55:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"It isn't small."}]," A desktop gets 2 vCPUs and 2,048 MiB by default. Chromium also runs there without its own sandbox, since the locked-down guest can't provide what that sandbox needs. So a page that breaks Chromium has the ",["$","code","code-0",{"children":"desktop"}]," user: its cookies, its screen. The machine's wall still stands (",["$","$L30","a-0",{"href":"/spec/desktop/#what-runs-in-the-guest","children":"the exact words"}],")."]}]
+56:["$","$L31","h2-5",{"id":"what-went-wrong","children":"What went wrong","as":"h2"}]
+57:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"The agent was gone, and its key was still down."}]," To type text, hostbox runs ",["$","code","code-0",{"children":"xdotool type"}]," in the guest. Each letter is a press and a release. A takeover killed that program, sometimes between the two. The display server had seen a press and no release, so it did what a keyboard does when you hold a key: it repeated the letter, under the person's typing. On a real engine this spoiled 3 of 4 takeovers."]}]
+58:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Kill the typing program"}],["$","td","td-1",{"children":["Kill it, check that none is left, then ",["$","strong","strong-0",{"children":"release every key and button"}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"3 of 4 takeovers disturbed"}],["$","td","td-1",{"children":"0 of 7"}]]}]]}]]}]}]
+59:["$","p","p-26",{"children":"Killing a process ends the process. It doesn't undo what it told somebody else."}]
+5a:["$","p","p-27",{"children":[["$","strong","strong-0",{"children":"Watching sent 22 MB a second."}]," The first viewer asked for plain pixels, the simplest thing to draw. On one computer nobody noticed. Over a real network, an animation would lag badly. Now the page asks for a compressed form first:"]}]
+5b:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Watching a full-screen animation"}],["$","th","th-1",{"children":"Plain pixels"}],["$","th","th-2",{"children":"Compressed (ZRLE)"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Bytes a second"}],["$","td","td-1",{"children":"22.4 million"}],["$","td","td-2",{"children":"1.44 million"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":["CPU seconds a minute, in ",["$","code","code-0",{"children":"hostboxd"}]]}],["$","td","td-1",{"children":"10.0"}],["$","td","td-2",{"children":"6.0"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"CPU seconds a minute, in the machine"}],["$","td","td-1",{"children":"15.0"}],["$","td","td-2",{"children":"23.3"}]]}]]}]]}]}]
+5c:["$","p","p-28",{"children":"Nothing was free. The compressing now happens in the guest, and the guest pays for it."}]
+5d:["$","$L31","h2-6",{"id":"why-the-agent-loses-sight-of-the-screen","children":"Why the agent loses sight of the screen","as":"h2"}]
+5e:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"Why not a lock that both sides respect?"}]," It works until one side doesn't look. The agent's code may be anything, and tools that send keys don't check for a lock. A permission needs nobody's good will."]}]
+5f:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"Why not let the agent keep watching?"}]," It would be handy: the agent could see when you finish. But the usual reason to take over is to type a secret. So the agent waits for a signal instead: one call that answers when control changes."]}]
+60:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"Why not video, as in a call?"}]," A video stream is smooth for films, but it needs an encoder and more moving parts. A desktop mostly stands still, and RFB sends only the parts that are new: a still screen costs almost nothing."]}]
+61:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Why not send a password through the agent?"}]," You can, and typing it is allowed. But then the agent has it. Taking over is for the secrets it should never hold."]}]
+62:["$","$L31","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+63:["$","ol","ol-1",{"children":["\n",["$","li","li-0",{"children":["The viewer page has a \"view only\" mode. Why does ",["$","code","code-0",{"children":"hostboxd"}]," still filter keys?"]}],"\n",["$","li","li-1",{"children":["Control is kept in memory only. ",["$","code","code-0",{"children":"hostboxd"}]," crashes while a person is typing a password. Who holds control after the restart, and why is that safe?"]}],"\n",["$","li","li-2",{"children":"Why does a takeover wait for the guest to confirm, when it has already killed the agent's call?"}],"\n"]}]
+64:["$","$L6f","fold-0",{"children":["$","$L70",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"The page runs on the viewer's computer, and they can change it. The filter runs on the host."}],"\n",["$","li","li-1",{"children":"The agent. The person's viewer went through the old process, so their keys stopped with it. But the agent can now take a screenshot of what is on the screen, so the person should take control again before going on."}],"\n",["$","li","li-2",{"children":"Killing the call on the host doesn't prove that the program in the guest ended, or that it let go of its keys."}],"\n"]}],"\n"]}]}]
+65:["$","p","p-33",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L30","a-0",{"href":"/guide/12-the-api/","children":"12. The API"}],": the door that every one of these requests came through. Run ",["$","code","code-0",{"children":"lab-finish"}]," when you are done."]}]
+68:null
+d:C
+b:"$undefined"
+2c:"$undefined"
+25:"$undefined"

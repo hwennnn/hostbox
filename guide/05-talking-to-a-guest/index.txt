@@ -1,0 +1,408 @@
+1:"$Sreact.fragment"
+2:"/hostbox/_next/static/chunks/1518ssjpi5mq_.js"
+3:"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js"
+4:"/hostbox/_next/static/chunks/2itus45xjj9fr.js"
+5:"/hostbox/_next/static/chunks/3decvdrtn2yv1.js"
+6:"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js"
+7:I[98117,["$2","$3","$4","$5","$6"],"Provider"]
+8:I[39756,["$2","$3","$4","$5","$6"],"default"]
+9:I[37457,["$2","$3","$4","$5","$6"],"default"]
+a:"/hostbox/_next/static/chunks/2gihkgkfs948f.js"
+b:I[36768,["$2","$3","$4","$5","$6","$a"],"default"]
+d:"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js"
+e:"/hostbox/_next/static/chunks/1sydjo-bcv414.js"
+f:"/hostbox/_next/static/chunks/39ij5oprrfti2.js"
+10:I[63199,["$2","$3","$4","$5","$6","$d","$e","$f"],"LayoutBody"]
+2c:"ViewportBoundary"
+2d:I[97367,["$2","$3","$4","$5","$6"],"$2c"]
+2f:"MetadataBoundary"
+30:I[97367,["$2","$3","$4","$5","$6"],"$2f"]
+31:"$Sreact.suspense"
+33:I[68027,["$2","$3","$4","$5","$6"],"default",1]
+:HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
+:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HC["/",""]
+29:X
+2a:[["children",{"s":"__PAGE__","h":512,"d":{"r":"$L2b","p":false,"v":null}}]]
+27:[["children",{"s":{"n":"slug","t":"c","k":"guide/05-talking-to-a-guest","s":["md","notices.txt","search.json"]},"h":131584,"d":{"r":"$L28","p":false,"v":"$29"},"c":"$Q2a"}]]
+c:[["children",{"s":"(docs)","h":262656,"d":{"r":["$","$1","c",{"children":[[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/0l3_llvfjr0rn.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/1sydjo-bcv414.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/39ij5oprrfti2.js","async":true,"nonce":"$undefined"}]],["$","$L10",null,{"tree":{"name":"hostbox","children":[{"type":"folder","name":"Hostbox manual","defaultOpen":true,"children":[{"type":"page","name":"Quickstart","url":"/quickstart","icon":"$undefined"},{"type":"page","name":"Install and connect","url":"/setup","icon":"$undefined"},{"type":"page","name":"Run commands and keep files","url":"/machines","icon":"$undefined"},{"type":"page","name":"Python and TypeScript","url":"/clients","icon":"$undefined"},{"type":"page","name":"Project overview","url":"/readme","icon":"$undefined"}]},{"type":"folder","name":"Operations and development","defaultOpen":false,"children":[{"type":"page","name":"Local Docker trial","url":"/how-to/try-docker","icon":"$undefined"},{"type":"page","name":"Run a host","url":"/how-to/run-a-host","icon":"$undefined"},{"type":"page","name":"Troubleshooting","url":"/how-to/troubleshoot","icon":"$undefined"},{"type":"page","name":"Test a change","url":"/how-to/work-on-the-code","icon":"$undefined"},{"type":"page","name":"Make a lab","url":"/how-to/make-a-lab","icon":"$undefined"},{"type":"page","name":"Build a release","url":"/how-to/build-a-release","icon":"$undefined"},{"type":"page","name":"Measure performance","url":"/how-to/measure","icon":"$undefined"}]},{"type":"folder","name":"Reference","defaultOpen":false,"children":[{"type":"page","name":"Desktop","url":"/spec/desktop","icon":"$undefined"},{"type":"page","name":"CLI","url":"/reference/cli","icon":"$undefined"},{"type":"page","name":"Configuration","url":"/reference/configuration","icon":"$undefined"},{"type":"page","name":"Limits","url":"/reference/limits","icon":"$undefined"},{"type":"page","name":"Glossary","url":"/guide/glossary","icon":"$undefined"},{"type":"page","name":"Architecture","url":"/spec","icon":"$undefined"},{"type":"page","name":"Domain","url":"/spec/domain","icon":"$undefined"},{"type":"page","name":"Lifecycle model","url":"/spec/lifecycle","icon":"$undefined"},{"type":"page","name":"Runtime","url":"/spec/runtime","icon":"$undefined"},{"type":"page","name":"API","url":"/spec/api","icon":"$undefined"},{"type":"page","name":"Hosts","url":"/spec/hosts","icon":"$undefined"},{"type":"page","name":"Security","url":"/spec/security","icon":"$undefined"},{"type":"page","name":"Isolation","url":"/spec/isolation","icon":"$undefined"},{"type":"page","name":"Operations","url":"/spec/ops","icon":"$undefined"},{"type":"page","name":"Performance","url":"/spec/performance","icon":"$undefined"},{"type":"page","name":"Decisions","url":"/spec/decisions","icon":"$undefined"},{"type":"page","name":"Repo","url":"/spec/repo","icon":"$undefined"}]},{"type":"folder","name":"Measurements","defaultOpen":false,"children":[{"type":"page","name":"Performance runs","url":"/perf","icon":"$undefined"},{"type":"page","name":"Service levels","url":"/slo","icon":"$undefined"},{"type":"page","name":"First task","url":"/perf/first-task","icon":"$undefined"},{"type":"page","name":"Journeys","url":"/perf/journeys","icon":"$undefined"},{"type":"page","name":"Isolation runs","url":"/perf/isolation","icon":"$undefined"},{"type":"page","name":"Desktop cost","url":"/perf/desktop-cost","icon":"$undefined"},{"type":"page","name":"First frame","url":"/perf/first-frame","icon":"$undefined"},{"type":"page","name":"Docker density","url":"/perf/docker-density/density","icon":"$undefined"},{"type":"page","name":"Docker create, split","url":"/perf/lima-ubuntu-24.04-nested/docker-create-split","icon":"$undefined"}]},{"type":"folder","name":"Systems tutorial","defaultOpen":false,"children":[{"type":"page","name":"How Hostbox works","url":"/tutorial","icon":"$undefined"},{"type":"page","name":"1. One machine's life","url":"/guide/01-one-machines-life","icon":"$L11"},{"type":"page","name":"2. What a container really is","url":"/guide/02-what-a-container-is","icon":"$L12"},{"type":"page","name":"3. Desired and actual","url":"/guide/03-desired-and-actual","icon":"$L13"},{"type":"page","name":"4. What a microVM is","url":"/guide/04-what-a-microvm-is","icon":"$L14"},{"type":"page","name":"5. Talking to a guest","url":"/guide/05-talking-to-a-guest","icon":"$L15"},{"type":"page","name":"6. Disks that share","url":"/guide/06-disks-that-share","icon":"$L16"},{"type":"page","name":"7. Memory, sleep, and waking up","url":"/guide/07-memory-sleep-and-waking-up","icon":"$L17"},{"type":"page","name":"8. One way out","url":"/guide/08-one-way-out","icon":"$L18"},{"type":"page","name":"9. The wall, and how you know it holds","url":"/guide/09-the-wall","icon":"$L19"},{"type":"page","name":"10. The host","url":"/guide/10-the-host","icon":"$L1a"},{"type":"page","name":"11. The desktop","url":"/guide/11-the-desktop","icon":"$L1b"},{"type":"page","name":"12. The API: one door, many callers","url":"/guide/12-the-api","icon":"$L1c"},{"type":"page","name":"13. Measuring: is it fast, and how would you know?","url":"/guide/13-measuring","icon":"$L1d"}]},{"type":"folder","name":"Beyond one host","defaultOpen":false,"children":[{"type":"page","name":"14. From one host to Kubernetes","url":"/guide/14-many-hosts","icon":"$L1e"},{"type":"page","name":"15. Databases: the part that must not forget","url":"/guide/15-databases","icon":"$L1f"},{"type":"page","name":"16. Services that fail well","url":"/guide/16-services","icon":"$L20"},{"type":"page","name":"17. Streaming: from a screen to a video call","url":"/guide/17-streaming","icon":"$L21"},{"type":"page","name":"18. GPUs and serving models","url":"/guide/18-gpus","icon":"$L22"},{"type":"page","name":"19. Observability: asking a system you can't stop","url":"/guide/19-observability","icon":"$L23"},{"type":"page","name":"20. Cloud basics: rented, and gone in the morning","url":"/guide/20-cloud","icon":"$L24"}]}]},"tabs":[],"tabMode":"$undefined","sidebar":{"prefetch":false},"nav":{"title":"$L25"},"links":[{"text":"Manual","url":"/"},{"text":"Quickstart","url":"/quickstart"},{"text":"Systems tutorial","url":"/tutorial"}],"children":"$L26"}]]}],"p":false,"v":null},"c":"$Q27"}]]
+0:{"P":null,"c":["","guide","05-talking-to-a-guest",""],"q":"","i":false,"t":{"t":{"s":"","h":262672,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/hostbox/_next/static/chunks/1518ssjpi5mq_.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/3z5pfyczf7mcd.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/2itus45xjj9fr.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/hostbox/_next/static/chunks/3decvdrtn2yv1.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/hostbox/_next/static/chunks/0mwzffuh_xyg-.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"className":"flex flex-col min-h-screen","children":["$","$L7",null,{"children":["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L2d",null,{"children":"$L2e"}],["$","$L30",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$31",null,{"name":"Next.Metadata","children":"$L32"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$33",[["$","link","0",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/39fr1aaeme-gu.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/hostbox/_next/static/chunks/35p5zhbzohbo6.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"qpgHvh6vFrxVxpNMuV0qE"}
+34:"/hostbox/_next/static/chunks/18efvet7ig_t4.js"
+35:"/hostbox/_next/static/chunks/33_e23ry0l-4r.js"
+36:"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js"
+37:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadMark"]
+39:I[97367,["$2","$3","$4","$5","$6"],"OutletBoundary"]
+11:["$","$L37",null,{"url":"/guide/01-one-machines-life/"}]
+12:["$","$L37",null,{"url":"/guide/02-what-a-container-is/"}]
+13:["$","$L37",null,{"url":"/guide/03-desired-and-actual/"}]
+14:["$","$L37",null,{"url":"/guide/04-what-a-microvm-is/"}]
+15:["$","$L37",null,{"url":"/guide/05-talking-to-a-guest/"}]
+16:["$","$L37",null,{"url":"/guide/06-disks-that-share/"}]
+17:["$","$L37",null,{"url":"/guide/07-memory-sleep-and-waking-up/"}]
+18:["$","$L37",null,{"url":"/guide/08-one-way-out/"}]
+19:["$","$L37",null,{"url":"/guide/09-the-wall/"}]
+1a:["$","$L37",null,{"url":"/guide/10-the-host/"}]
+1b:["$","$L37",null,{"url":"/guide/11-the-desktop/"}]
+1c:["$","$L37",null,{"url":"/guide/12-the-api/"}]
+1d:["$","$L37",null,{"url":"/guide/13-measuring/"}]
+1e:["$","$L37",null,{"url":"/guide/14-many-hosts/"}]
+1f:["$","$L37",null,{"url":"/guide/15-databases/"}]
+20:["$","$L37",null,{"url":"/guide/16-services/"}]
+21:["$","$L37",null,{"url":"/guide/17-streaming/"}]
+22:["$","$L37",null,{"url":"/guide/18-gpus/"}]
+23:["$","$L37",null,{"url":"/guide/19-observability/"}]
+24:["$","$L37",null,{"url":"/guide/20-cloud/"}]
+25:["$","span",null,{"className":"inline-flex items-center gap-2 font-semibold tracking-tight","children":[["$","svg",null,{"width":"22","height":"22","viewBox":"0 0 32 32","aria-hidden":"true","children":[["$","rect",null,{"width":"32","height":"32","rx":"7","fill":"#0b7a71"}],["$","path",null,{"d":"M8 6h6v6h10v14h-6v-8h-4v8H8z","fill":"#fff"}]]}],"hostbox"]}]
+26:["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","$Lb",null,{}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}]
+28:["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}]
+2b:["$","$1","c",{"children":["$L38",[["$","script","script-0",{"src":"/hostbox/_next/static/chunks/18efvet7ig_t4.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/hostbox/_next/static/chunks/33_e23ry0l-4r.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/hostbox/_next/static/chunks/1d9gs8cdi_na2.js","async":true,"nonce":"$undefined"}]],["$","$L39",null,{"children":["$","$31",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]]}]
+3b:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsPage"]
+3c:I[99033,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Contents"]
+3d:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOC"]
+3e:I[90946,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"TOCPopover"]
+3f:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsTitle"]
+40:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"MarkdownActions"]
+29:C
+41:T37bf,# 5. Talking to a guest
+
+A command in a microVM prints `hello` to standard output, writes `oops` to standard error and exits with code 3. The microVM has no network card. How does `hostbox exec` get all three results back?
+
+The first process inside the guest starts the command and sends the results over a socket called a *vsock*. You'll read the messages on that socket yourself and see why Docker can start the same command without a program listening inside the container.
+
+**Allow about 12 minutes.** You'll need [chapter 4](/hostbox/guide/04-what-a-microvm-is/) and the same Firecracker lab. Use [`hostbox-lab`](/hostbox/guide/01-one-machines-life/#which-hostbox-will-a-command-reach) for lab commands. Plain `hostbox` can reach a real host. [Glossary](/hostbox/guide/glossary/)
+
+## Who starts the process inside the guest?
+
+On Docker, "run `ls` in that machine" is easy to say. The guest is a set of processes on your kernel, so your kernel can start one more and place it in the same namespaces.
+
+A microVM has nothing to join. From the host it is one process, `firecracker`, with a block of memory. The guest's processes are numbers in tables inside that memory, and only the guest's kernel knows how to add one.
+
+So somebody inside must do it for you. That gives four new questions:
+
+| Question | Why it is not obvious |
+|---|---|
+| How do you reach somebody inside? | Most machines have no network at all |
+| Who may ask? | A guest process must not be able to pose as the host |
+| How do two output streams and an exit code share one connection? | A connection is only bytes, in order |
+| When is a command over? | It may leave children behind that still write |
+
+## Vsock and the command protocol
+
+**Vsock: a socket with no network.** [Vsock](https://man7.org/linux/man-pages/man7/vsock.7.html) is a socket family made for this. An address is a number for the machine, its **CID**, and a port. The host is always CID 2. There are no IP addresses, no routes, and no network card, so a machine with no network can still be reached.
+
+**Firecracker's end is a file.** On the guest's side it is a real vsock. On the host's side Firecracker [shows it as a Unix socket](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/vsock.md), `v.sock`. You connect, write `CONNECT 52`, read `OK`, and from then on the bytes come out of port 52 in the guest. No host kernel module takes part.
+
+**Frames: many things on one connection.** Each message is one byte for its kind, four bytes for its length, and then the bytes. That is the whole trick behind keeping stdout, stderr, and the exit code apart:
+
+```text
+ kind   length        payload
++----+-------------+--------------------+
+| 16 | 0 0 0 6     | h e l l o \n       |     16 = stdout
++----+-------------+--------------------+
+| 18 | 0 0 0 3     | code signal flags  |     18 = the exit, always last
++----+-------------+--------------------+
+```
+
+**Process 1 has a second job.** The first process in any Linux system is special. The kernel starts this one, and it starts everything else. It must mount `/proc` and the rest, and it must collect every orphan that dies, or they pile up as zombies. If it exits, the kernel panics. In a normal system that is systemd. In a microVM that only ever runs commands for somebody else, one small program can be both.
+
+## Try it: be hostboxd for a minute
+
+You can speak this protocol yourself. In the lab, as root, with a machine named `demo` running, run `work=$(mktemp -d) && cd "$work"` first. Stop if that fails. Save this as `talk.py` there and use the same directory for `note`:
+
+```python
+import json, socket, struct, sys
+
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+wire = s.makefile("rwb")
+
+wire.write(b"CONNECT 52\n")
+wire.flush()
+print("firecracker says", wire.readline())
+
+ask = json.dumps({"argv": ["bash", "-c", "echo hello; echo oops >&2; exit 3"],
+                  "cwd": "/", "user": "agent", "timeout_seconds": 5}).encode()
+wire.write(struct.pack(">BI", 1, len(ask)) + ask)     # 1 = run this
+wire.write(struct.pack(">BI", 2, 0))                  # 2 = stdin, empty: no more
+wire.flush()
+
+kind = None
+while kind != 18:                                     # 18 = the exit
+    kind, length = struct.unpack(">BI", wire.read(5))
+    print("kind", kind, "length", length, wire.read(length))
+```
+
+```console
+# python3 talk.py /var/lib/hostbox/jail/firecracker/*/root/v.sock
+firecracker says b'OK 1073741871\n'
+kind 16 length 6 b'hello\n'
+kind 17 length 5 b'oops\n'
+kind 18 length 3 b'\x03\x00\x00'
+```
+
+No Docker, no network, no `hostbox` command: you ran a program inside another computer through one socket file. (The number after `OK` is only the host's port for this connection.) The last frame is three numbers: exit code 3, no signal, no flags. (With two machines running, name one jail in place of the `*`.)
+
+**Now try from the inside.** Could a guest process open port 52 and ask to run something as another user?
+
+```console
+# hostbox-lab exec demo -- 'python3 - <<P
+import socket
+for cid in (3, 1, 2):
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.settimeout(3)
+    try: s.connect((cid, 52)); print(cid, "connected")
+    except OSError as e: print(cid, e)
+P'
+```
+
+It answers one line for each:
+
+```text
+3 [Errno 19] No such device
+1 [Errno 110] Connection timed out
+2 [Errno 104] Connection reset by peer
+```
+
+| Asked for | Got | Because |
+|---|---|---|
+| 3, the guest itself | No such device | Its kernel is built without vsock loopback |
+| 1, "local" | A timeout | It goes out to Firecracker, which drops it |
+| 2, the host | A reset | It reaches the host's side, where nobody listens |
+
+None leads to the agent. And the agent hangs up on any caller that is not CID 2 ([`mayConnect`](https://github.com/hwennnn/hostbox/blob/main/agent/main.go)). Two locks, because this door leads to every user in the machine.
+
+## Exit codes, process groups and output limits
+
+```mermaid
+sequenceDiagram
+    participant C as hostbox exec
+    participant H as hostboxd
+    participant F as Firecracker (v.sock)
+    participant A as hostbox-agent, in the guest
+    participant P as the command
+
+    C->>H: POST .../exec
+    H->>F: CONNECT 52
+    F->>A: a vsock connection
+    H->>A: EXEC {argv, cwd, env, user, timeout}
+    A->>P: start, as user agent, in a process group of its own
+    P-->>A: bytes on two pipes
+    A-->>H: STDOUT, STDERR, STDOUT ...
+    P-->>A: it ends
+    A-->>H: EXIT 3
+    H-->>C: exit code 3
+```
+
+- **One connection for each command.** Nothing has to be sorted out between two commands. To end one, the host sends a `KILL` frame on its own connection.
+- **The agent is two processes.** Process 1 ([`becomeInit`](https://github.com/hwennnn/hostbox/blob/main/agent/guest_linux.go)) mounts, opens port 52, and collects orphans. A child of it serves the port. If the child dies, process 1 starts another on the same socket.
+- **The host's side** is one file: [`agent_client.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/agent_client.py).
+
+**Exit codes follow the shell's rules,** so a script sees what it would see at home:
+
+| The command | Exit code | Try |
+|---|---|---|
+| Ended by itself | Its own | `hostbox-lab exec demo -- 'exit 3'` gives 3 |
+| Was killed by signal N | 128 + N | `hostbox-lab exec demo -- 'kill -9 $$'` gives 137 |
+| Took too long | 124 | `hostbox-lab exec demo --timeout 2 -- 'sleep 60'` gives 124 |
+| Was not found | 127 | `hostbox-lab exec demo -- nosuch` gives 127 |
+
+**Killing a command kills its children too.** Each command gets [a process group](https://man7.org/linux/man-pages/man2/setpgid.2.html) of its own, and a timeout or a kill ends the whole group. Two things survive on purpose: a child that left the group with `setsid`, and any child of a command that ended by itself.
+
+**Output has a limit.** Ask for 3 MB, and you get 1 MiB and a note. Ask for a stream, and you get all of it, at the speed you read it:
+
+```console
+# hostbox-lab exec demo -- 'yes | head -c 3000000' | wc -c
+hostbox: output was cut at 1 MiB a stream; --stream gets all of it
+1048576
+# hostbox-lab exec demo --stream -- 'yes | head -c 3000000' | wc -c
+3000000
+```
+
+Otherwise one `yes` in a guest could fill hostboxd's memory. The limit protects the *host*, so it lives in the host ([`held_output.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/held_output.py)).
+
+**Files are commands.** There is no file protocol. `hostbox push` runs a small bash script in the guest that writes a temporary file, flushes it, and renames it into place ([`guest_files.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/guest_files.py)). So a file is there or it is not, never half, and it works the same on both runtimes:
+
+```console
+# echo "hello from the host" > note && hostbox-lab push demo note
+# hostbox-lab exec demo -- 'cat ~/note; ls -l ~/note'
+hello from the host
+-rw-r--r-- 1 agent agent 20 Dec 23 08:29 /data/home/note
+```
+
+## The same thing on Docker
+
+The engine has [an API for this](https://docs.docker.com/reference/api/engine/), and [`docker.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py) uses it. Look at what comes back over the wire, for the same command in a container:
+
+```console
+# api() { curl -s --unix-socket /var/run/docker.sock "$@"; }
+# docker run -d --name try busybox sleep 600
+# id=$(api http://d/v1.44/containers/try/exec -H 'Content-Type: application/json' -d \
+  '{"AttachStdout": true, "AttachStderr": true, "Cmd": ["sh", "-c", "echo hello; echo oops >&2; exit 3"]}' | jq -r .Id)
+# api http://d/v1.44/exec/$id/start -H 'Content-Type: application/json' -d '{}' | xxd
+00000000: 0100 0000 0000 0006 6865 6c6c 6f0a 0200  ........hello...
+00000010: 0000 0000 0005 6f6f 7073 0a              ......oops.
+# api http://d/v1.44/exec/$id/json | jq .ExitCode
+3
+# docker rm -f try
+```
+
+It is the same idea. One byte says which stream (1 or 2), four bytes say how long, and then the bytes. Two teams met the same problem and drew the same picture.
+
+| | Firecracker | Docker |
+|---|---|---|
+| Who starts the process | hostbox's agent, in the guest | The engine, from outside |
+| The way in | Vsock, as a Unix socket | The engine's API, on a Unix socket |
+| The exit code comes | As the last frame | From a second question |
+| Process 1 | `hostbox-agent`: mounts, orphans, the 5-minute lease, commands | `hostbox-init`: orphans, the 5-minute lease |
+| hostbox must keep up to date | A program inside every guest | Nothing |
+
+Everything above this line in hostbox, the API, the CLI, the tools, sees one interface with one `exec` ([`base.py`](https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/base.py)). [One set of tests](https://github.com/hwennnn/hostbox/blob/main/tests/conformance/test_runtime_contract.py) runs against every runtime, and that is what keeps the two columns telling the same story.
+
+## Missing files and commands that kept running
+
+**A plain bash trick failed, only on Firecracker.** `read a b < <(echo 1 2)` said `/dev/fd/63: No such file or directory`. `/dev/fd` is not made by the kernel. It is a link that a container engine quietly makes in every container. In a microVM nobody had, because the "engine" there is ours.
+
+| Before | Now |
+|---|---|
+| The same template worked on Docker and broke on Firecracker | Process 1 makes the four links, in [`makeDevLinks`](https://github.com/hwennnn/hostbox/blob/main/agent/main.go) |
+| No test compared the two | A contract test does this on every runtime |
+
+**A command was recorded as ended while it still ran.** hostboxd can die with commands running. The next one ends them, and to find them in a microVM, it searched for a secret word in each process's environment. A command started as `env -i ...` has an empty environment. The search found nothing, and "nothing found" was written down as "it has ended". Now the agent remembers which process belongs to which word, and answers only when that process is gone.
+
+**The command that would not end.** `sleep 30 & echo started` finishes at once, but the `sleep` keeps the output pipe open. Wait for the pipe to close, and a command that took 1 ms takes 30 s. The agent waits for the *process*, and then gives the pipes 0.1 s more:
+
+```console
+# time hostbox-lab exec demo -- 'sleep 30 & echo started'
+started
+
+real	0m0.144s
+```
+
+The `sleep` is still running in there, as it would be in your own shell.
+
+The lesson: "not found" and "finished" are different answers, and so are "the process ended" and "the pipe closed".
+
+## Why use vsock instead of SSH or a serial console?
+
+**Why not SSH into the guest?** It needs a network, keys, and a user account, and most machines have no network on purpose. It also puts a large program that parses hostile input on the host's side.
+
+**Why not put the agent's work in the serial console?** One byte at a time, as chapter 4 counted, and one stream for everything.
+
+**Why bash for files, and not three more frame types?** Because then Docker would need them as well. Built on `exec`, there is one version to get right.
+
+**What it costs.** The agent is inside every template's root. A new frame needs a new agent, and a machine that has been running for a week has the old one. So the host asks what an agent can do and has a fallback, and that code can never be deleted lightly.
+
+## Check yourself
+
+1. A machine has no network at all. How does `hostbox exec` reach it?
+2. Why does the exit frame have to be last, and what gets harder if stdout and stderr have a connection each?
+3. The agent child process crashes while three commands run. Does the machine die?
+
+<details>
+<summary>Answers</summary>
+
+1. Through vsock. It is a device, like the disk, and not a network card. The host's end is a Unix socket in the machine's jail.
+2. After it, the reader knows that nothing more will come, and can stop. With two connections, "is it over?" needs an answer from both, and one may stay open after the other says yes.
+3. No. Process 1 is a different process, and a second later it starts a new child on the same port. The three connections are lost, and the host records those commands as killed, 137.
+
+</details>
+
+**Next:** [6. Disks that share](/hostbox/guide/06-disks-that-share/): where the machine's files are, and why a 5 GiB disk can take 3 MB.
+38:[["$","$L3b","/guide/05-talking-to-a-guest/",{"slots":{"toc":{"provider":"$3c","main":"$3d","popover":"$3e"}},"toc":[{"url":"#who-starts-the-process-inside-the-guest","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Who starts the process inside the guest?"}}]},{"url":"#vsock-and-the-command-protocol","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Vsock and the command protocol"}}]},{"url":"#try-it-be-hostboxd-for-a-minute","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Try it: be hostboxd for a minute"}}]},{"url":"#exit-codes-process-groups-and-output-limits","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Exit codes, process groups and output limits"}}]},{"url":"#the-same-thing-on-docker","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"The same thing on Docker"}}]},{"url":"#missing-files-and-commands-that-kept-running","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Missing files and commands that kept running"}}]},{"url":"#why-use-vsock-instead-of-ssh-or-a-serial-console","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Why use vsock instead of SSH or a serial console?"}}]},{"url":"#check-yourself","depth":2,"title":["$","span",null,{"dangerouslySetInnerHTML":{"__html":"Check yourself"}}]}],"children":[["$","$L3f",null,{"children":"5. Talking to a guest"}],false,["$","div",null,{"className":"flex flex-row flex-wrap gap-2 items-center border-b pb-6","children":[["$","$L40",null,{"href":"/hostbox/md/guide/05-talking-to-a-guest.md","text":"$41"}],"$L42"]}],"$L43",false,"$L44","$L45","$L46"]}]]
+47:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"PageProgress"]
+48:I[98330,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"DocsBody"]
+49:I[47873,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"default"]
+4a:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Heading"]
+7e:I[27314,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ReadToggle"]
+42:["$","span",null,{"className":"ms-auto text-xs text-fd-muted-foreground","children":"Chapter 5 of 20 · about 12 minutes"}]
+43:["$","$L47",null,{"url":"/guide/05-talking-to-a-guest/","title":"5. Talking to a guest"}]
+44:["$","$L48",null,{"children":["\n",["$","p","p-0",{"children":["A command in a microVM prints ",["$","code","code-0",{"children":"hello"}]," to standard output, writes ",["$","code","code-1",{"children":"oops"}]," to standard error and exits with code 3. The microVM has no network card. How does ",["$","code","code-2",{"children":"hostbox exec"}]," get all three results back?"]}],"\n",["$","p","p-1",{"children":["The first process inside the guest starts the command and sends the results over a socket called a ",["$","em","em-0",{"children":"vsock"}],". You'll read the messages on that socket yourself and see why Docker can start the same command without a program listening inside the container."]}],"\n",["$","p","p-2",{"children":[["$","strong","strong-0",{"children":"Allow about 12 minutes."}]," You'll need ",["$","$L49","a-0",{"href":"/guide/04-what-a-microvm-is/","children":"chapter 4"}]," and the same Firecracker lab. Use ",["$","$L49","a-1",{"href":"/guide/01-one-machines-life/#which-hostbox-will-a-command-reach","children":["$","code","code-0",{"children":"hostbox-lab"}]}]," for lab commands. Plain ",["$","code","code-0",{"children":"hostbox"}]," can reach a real host. ",["$","$L49","a-2",{"href":"/guide/glossary/","children":"Glossary"}]]}],"\n",["$","$L4a","h2-0",{"id":"who-starts-the-process-inside-the-guest","children":"Who starts the process inside the guest?","as":"h2"}],"\n",["$","p","p-3",{"children":["On Docker, \"run ",["$","code","code-0",{"children":"ls"}]," in that machine\" is easy to say. The guest is a set of processes on your kernel, so your kernel can start one more and place it in the same namespaces."]}],"\n",["$","p","p-4",{"children":["A microVM has nothing to join. From the host it is one process, ",["$","code","code-0",{"children":"firecracker"}],", with a block of memory. The guest's processes are numbers in tables inside that memory, and only the guest's kernel knows how to add one."]}],"\n",["$","p","p-5",{"children":"So somebody inside must do it for you. That gives four new questions:"}],"\n",["$","div","table-0",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Question"}],["$","th","th-1",{"children":"Why it is not obvious"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"How do you reach somebody inside?"}],["$","td","td-1",{"children":"Most machines have no network at all"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Who may ask?"}],["$","td","td-1",{"children":"A guest process must not be able to pose as the host"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"How do two output streams and an exit code share one connection?"}],["$","td","td-1",{"children":"A connection is only bytes, in order"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"When is a command over?"}],["$","td","td-1",{"children":"It may leave children behind that still write"}]]}]]}]]}]}],"\n",["$","$L4a","h2-1",{"id":"vsock-and-the-command-protocol","children":"Vsock and the command protocol","as":"h2"}],"\n",["$","p","p-6",{"children":[["$","strong","strong-0",{"children":"Vsock: a socket with no network."}]," ",["$","$L49","a-0",{"href":"https://man7.org/linux/man-pages/man7/vsock.7.html","rel":"noreferrer","children":"Vsock"}]," is a socket family made for this. An address is a number for the machine, its ",["$","strong","strong-1",{"children":"CID"}],", and a port. The host is always CID 2. There are no IP addresses, no routes, and no network card, so a machine with no network can still be reached."]}],"\n",["$","p","p-7",{"children":[["$","strong","strong-0",{"children":"Firecracker's end is a file."}]," On the guest's side it is a real vsock. On the host's side Firecracker ",["$","$L49","a-0",{"href":"https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/vsock.md","rel":"noreferrer","children":"shows it as a Unix socket"}],", ","$L4b",". You connect, write ","$L4c",", read ","$L4d",", and from then on the bytes come out of port 52 in the guest. No host kernel module takes part."]}],"\n","$L4e","\n","$L4f","\n","$L50","\n","$L51","\n","$L52","\n","$L53","\n","$L54","\n","$L55","\n","$L56","\n","$L57","\n","$L58","\n","$L59","\n","$L5a","\n","$L5b","\n","$L5c","\n","$L5d","\n","$L5e","\n","$L5f","\n","$L60","\n","$L61","\n","$L62","\n","$L63","\n","$L64","\n","$L65","\n","$L66","\n","$L67","\n","$L68","\n","$L69","\n","$L6a","\n","$L6b","\n","$L6c","\n","$L6d","\n","$L6e","\n","$L6f","\n","$L70","\n","$L71","\n","$L72","\n","$L73","\n","$L74","\n","$L75","\n","$L76","\n","$L77","\n","$L78","\n","$L79","\n","$L7a","\n","$L7b","\n","$L7c","\n","$L7d"]}]
+45:["$","$L7e",null,{"url":"/guide/05-talking-to-a-guest/","title":"5. Talking to a guest"}]
+46:["$","p",null,{"className":"text-xs text-fd-muted-foreground","children":"hostbox is a toy project, built to learn how containers, microVMs and the systems around them work. It has not been fully tested in production, so do not use it as your daily driver."}]
+7f:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Sample"]
+82:I[5439,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"ConsoleBlock"]
+83:I[63508,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Mermaid"]
+85:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordions"]
+86:I[37010,["$2","$3","$4","$5","$6","$d","$e","$f","$34","$35","$36"],"Accordion"]
+4b:["$","code","code-0",{"children":"v.sock"}]
+4c:["$","code","code-1",{"children":"CONNECT 52"}]
+4d:["$","code","code-2",{"children":"OK"}]
+4e:["$","p","p-8",{"children":[["$","strong","strong-0",{"children":"Frames: many things on one connection."}]," Each message is one byte for its kind, four bytes for its length, and then the bytes. That is the whole trick behind keeping stdout, stderr, and the exit code apart:"]}]
+4f:[["$","$L7f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":{"--shiki-light":"#24292e","--shiki-dark":"#e1e4e8","--shiki-light-bg":"#fff","--shiki-dark-bg":"#24292e"},"tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span> kind   length        payload</span></span>\n<span class=\"line\"><span>+----+-------------+--------------------+</span></span>\n<span class=\"line\"><span>| 16 | 0 0 0 6     | h e l l o \\n       |     16 = stdout</span></span>\n<span class=\"line\"><span>+----+-------------+--------------------+</span></span>\n<span class=\"line\"><span>| 18 | 0 0 0 3     | code signal flags  |     18 = the exit, always last</span></span>\n<span class=\"line\"><span>+----+-------------+--------------------+</span></span>"}}]}]]
+50:["$","p","p-9",{"children":[["$","strong","strong-0",{"children":"Process 1 has a second job."}]," The first process in any Linux system is special. The kernel starts this one, and it starts everything else. It must mount ",["$","code","code-0",{"children":"/proc"}]," and the rest, and it must collect every orphan that dies, or they pile up as zombies. If it exits, the kernel panics. In a normal system that is systemd. In a microVM that only ever runs commands for somebody else, one small program can be both."]}]
+51:["$","$L4a","h2-2",{"id":"try-it-be-hostboxd-for-a-minute","children":"Try it: be hostboxd for a minute","as":"h2"}]
+52:["$","p","p-10",{"children":["You can speak this protocol yourself. In the lab, as root, with a machine named ",["$","code","code-0",{"children":"demo"}]," running, run ",["$","code","code-1",{"children":"work=$(mktemp -d) && cd \"$work\""}]," first. Stop if that fails. Save this as ",["$","code","code-2",{"children":"talk.py"}]," there and use the same directory for ",["$","code","code-3",{"children":"note"}],":"]}]
+80:T5c0,<svg viewBox="0 0 24 24"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z" fill="currentColor" /></svg>81:T1c13,<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> json, socket, struct, sys</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">s </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> socket.socket(socket.</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">AF_UNIX</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">s.connect(sys.argv[</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">])</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> s.makefile(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;rwb&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire.write(</span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">b</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;CONNECT 52</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">\n</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire.flush()</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;firecracker says&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, wire.readline())</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">ask </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> json.dumps({</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;argv&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: [</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;bash&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;-c&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;echo hello; echo oops &gt;&amp;2; exit 3&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">],</span></span>
+<span class="line"><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">                  &quot;cwd&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;/&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;user&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;agent&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;timeout_seconds&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">: </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">5</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">}).encode()</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire.write(struct.pack(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;&gt;BI&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">len</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(ask)) </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> ask)     </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># 1 = run this</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire.write(struct.pack(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;&gt;BI&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))                  </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># 2 = stdin, empty: no more</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">wire.flush()</span></span>
+<span class="line"></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">kind </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> None</span></span>
+<span class="line"><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">while</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> kind </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">!=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> 18</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">:                                     </span><span style="--shiki-light:#586069;--shiki-dark:#959da5"># 18 = the exit</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">    kind, length </span><span style="--shiki-light:#b31d28;--shiki-dark:#F97583">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8"> struct.unpack(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;&gt;BI&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, wire.read(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">5</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">))</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF">    print</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">(</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;kind&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, kind, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF">&quot;length&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8">, length, wire.read(length))</span></span>53:[["$","$L7f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$4f:0:props:style","tabIndex":"0","icon":"$80","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$81"}}]}]]
+54:["$","$L82","console-block-0",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">python3 talk.py /var/lib/hostbox/jail/firecracker/*/root/v.sock</span></span>\n<span class=\"line\">firecracker says b&#x27;OK 1073741871\\n&#x27;</span>\n<span class=\"line\">kind 16 length 6 b&#x27;hello\\n&#x27;</span>\n<span class=\"line\">kind 17 length 5 b&#x27;oops\\n&#x27;</span>\n<span class=\"line\">kind 18 length 3 b&#x27;\\x03\\x00\\x00&#x27;</span>"}}]}]
+55:["$","p","p-11",{"children":["No Docker, no network, no ",["$","code","code-0",{"children":"hostbox"}]," command: you ran a program inside another computer through one socket file. (The number after ",["$","code","code-1",{"children":"OK"}]," is only the host's port for this connection.) The last frame is three numbers: exit code 3, no signal, no flags. (With two machines running, name one jail in place of the ",["$","code","code-2",{"children":"*"}],".)"]}]
+56:["$","p","p-12",{"children":[["$","strong","strong-0",{"children":"Now try from the inside."}]," Could a guest process open port 52 and ask to run something as another user?"]}]
+57:["$","$L82","console-block-1",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec demo -- &#x27;python3 - &lt;&lt;P</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">import socket</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">for cid in (3, 1, 2):</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.settimeout(3)</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">    try: s.connect((cid, 52)); print(cid, &quot;connected&quot;)</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">    except OSError as e: print(cid, e)</span></span>\n<span class=\"line\"><span class=\"prompt\"></span><span class=\"typed\">P&#x27;</span></span>"}}]}]
+58:["$","p","p-13",{"children":"It answers one line for each:"}]
+59:[["$","$L7f","pre-0",{"className":"shiki shiki-themes github-light github-dark","style":"$4f:0:props:style","tabIndex":"0","icon":"<svg viewBox=\"0 0 24 24\"><path d=\"M 6,1 C 4.354992,1 3,2.354992 3,4 v 16 c 0,1.645008 1.354992,3 3,3 h 12 c 1.645008,0 3,-1.354992 3,-3 V 8 7 A 1.0001,1.0001 0 0 0 20.707031,6.2929687 l -5,-5 A 1.0001,1.0001 0 0 0 15,1 h -1 z m 0,2 h 7 v 3 c 0,1.645008 1.354992,3 3,3 h 3 v 11 c 0,0.564129 -0.435871,1 -1,1 H 6 C 5.4358712,21 5,20.564129 5,20 V 4 C 5,3.4358712 5.4358712,3 6,3 Z M 15,3.4140625 18.585937,7 H 16 C 15.435871,7 15,6.5641288 15,6 Z\" fill=\"currentColor\" /></svg>","children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span>3 [Errno 19] No such device</span></span>\n<span class=\"line\"><span>1 [Errno 110] Connection timed out</span></span>\n<span class=\"line\"><span>2 [Errno 104] Connection reset by peer</span></span>"}}]}]]
+5a:["$","div","table-1",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Asked for"}],["$","th","th-1",{"children":"Got"}],["$","th","th-2",{"children":"Because"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"3, the guest itself"}],["$","td","td-1",{"children":"No such device"}],["$","td","td-2",{"children":"Its kernel is built without vsock loopback"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"1, \"local\""}],["$","td","td-1",{"children":"A timeout"}],["$","td","td-2",{"children":"It goes out to Firecracker, which drops it"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"2, the host"}],["$","td","td-1",{"children":"A reset"}],["$","td","td-2",{"children":"It reaches the host's side, where nobody listens"}]]}]]}]]}]}]
+5b:["$","p","p-14",{"children":["None leads to the agent. And the agent hangs up on any caller that is not CID 2 (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/agent/main.go","rel":"noreferrer","children":["$","code","code-0",{"children":"mayConnect"}]}],"). Two locks, because this door leads to every user in the machine."]}]
+5c:["$","$L4a","h2-3",{"id":"exit-codes-process-groups-and-output-limits","children":"Exit codes, process groups and output limits","as":"h2"}]
+5d:["$","$L83","diagram-0",{"chart":"sequenceDiagram\n    participant C as hostbox exec\n    participant H as hostboxd\n    participant F as Firecracker (v.sock)\n    participant A as hostbox-agent, in the guest\n    participant P as the command\n\n    C->>H: POST .../exec\n    H->>F: CONNECT 52\n    F->>A: a vsock connection\n    H->>A: EXEC {argv, cwd, env, user, timeout}\n    A->>P: start, as user agent, in a process group of its own\n    P-->>A: bytes on two pipes\n    A-->>H: STDOUT, STDERR, STDOUT ...\n    P-->>A: it ends\n    A-->>H: EXIT 3\n    H-->>C: exit code 3"}]
+5e:["$","ul","ul-0",{"children":["\n",["$","li","li-0",{"children":[["$","strong","strong-0",{"children":"One connection for each command."}]," Nothing has to be sorted out between two commands. To end one, the host sends a ",["$","code","code-0",{"children":"KILL"}]," frame on its own connection."]}],"\n",["$","li","li-1",{"children":[["$","strong","strong-0",{"children":"The agent is two processes."}]," Process 1 (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/agent/guest_linux.go","rel":"noreferrer","children":["$","code","code-0",{"children":"becomeInit"}]}],") mounts, opens port 52, and collects orphans. A child of it serves the port. If the child dies, process 1 starts another on the same socket."]}],"\n",["$","li","li-2",{"children":[["$","strong","strong-0",{"children":"The host's side"}]," is one file: ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/agent_client.py","rel":"noreferrer","children":["$","code","code-0",{"children":"agent_client.py"}]}],"."]}],"\n"]}]
+5f:["$","p","p-15",{"children":[["$","strong","strong-0",{"children":"Exit codes follow the shell's rules,"}]," so a script sees what it would see at home:"]}]
+60:["$","div","table-2",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"The command"}],["$","th","th-1",{"children":"Exit code"}],["$","th","th-2",{"children":"Try"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Ended by itself"}],["$","td","td-1",{"children":"Its own"}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox-lab exec demo -- 'exit 3'"}]," gives 3"]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"Was killed by signal N"}],["$","td","td-1",{"children":"128 + N"}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox-lab exec demo -- 'kill -9 $$'"}]," gives 137"]}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"Took too long"}],["$","td","td-1",{"children":"124"}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox-lab exec demo --timeout 2 -- 'sleep 60'"}]," gives 124"]}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Was not found"}],["$","td","td-1",{"children":"127"}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox-lab exec demo -- nosuch"}]," gives 127"]}]]}]]}]]}]}]
+61:["$","p","p-16",{"children":[["$","strong","strong-0",{"children":"Killing a command kills its children too."}]," Each command gets ",["$","$L49","a-0",{"href":"https://man7.org/linux/man-pages/man2/setpgid.2.html","rel":"noreferrer","children":"a process group"}]," of its own, and a timeout or a kill ends the whole group. Two things survive on purpose: a child that left the group with ",["$","code","code-0",{"children":"setsid"}],", and any child of a command that ended by itself."]}]
+62:["$","p","p-17",{"children":[["$","strong","strong-0",{"children":"Output has a limit."}]," Ask for 3 MB, and you get 1 MiB and a note. Ask for a stream, and you get all of it, at the speed you read it:"]}]
+63:["$","$L82","console-block-2",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec demo -- &#x27;yes | head -c 3000000&#x27; | wc -c</span></span>\n<span class=\"line\">hostbox: output was cut at 1 MiB a stream; --stream gets all of it</span>\n<span class=\"line\">1048576</span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec demo --stream -- &#x27;yes | head -c 3000000&#x27; | wc -c</span></span>\n<span class=\"line\">3000000</span>"}}]}]
+64:["$","p","p-18",{"children":["Otherwise one ",["$","code","code-0",{"children":"yes"}]," in a guest could fill hostboxd's memory. The limit protects the ",["$","em","em-0",{"children":"host"}],", so it lives in the host (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/held_output.py","rel":"noreferrer","children":["$","code","code-0",{"children":"held_output.py"}]}],")."]}]
+65:["$","p","p-19",{"children":[["$","strong","strong-0",{"children":"Files are commands."}]," There is no file protocol. ",["$","code","code-0",{"children":"hostbox push"}]," runs a small bash script in the guest that writes a temporary file, flushes it, and renames it into place (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/guest_files.py","rel":"noreferrer","children":["$","code","code-0",{"children":"guest_files.py"}]}],"). So a file is there or it is not, never half, and it works the same on both runtimes:"]}]
+66:["$","$L82","console-block-3",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">echo &quot;hello from the host&quot; &gt; note &amp;&amp; hostbox-lab push demo note</span></span>\n<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">hostbox-lab exec demo -- &#x27;cat ~/note; ls -l ~/note&#x27;</span></span>\n<span class=\"line\">hello from the host</span>\n<span class=\"line\">-rw-r--r-- 1 agent agent 20 Dec 23 08:29 /data/home/note</span>"}}]}]
+67:["$","$L4a","h2-4",{"id":"the-same-thing-on-docker","children":"The same thing on Docker","as":"h2"}]
+68:["$","p","p-20",{"children":["The engine has ",["$","$L49","a-0",{"href":"https://docs.docker.com/reference/api/engine/","rel":"noreferrer","children":"an API for this"}],", and ",["$","$L49","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/docker.py","rel":"noreferrer","children":["$","code","code-0",{"children":"docker.py"}]}]," uses it. Look at what comes back over the wire, for the same command in a container:"]}]
+84:T552,<span class="line"><span class="prompt"># </span><span class="typed">api() { curl -s --unix-socket /var/run/docker.sock &quot;$@&quot;; }</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">docker run -d --name try busybox sleep 600</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">id=$(api http://d/v1.44/containers/try/exec -H &#x27;Content-Type: application/json&#x27; -d \</span></span>
+<span class="line"><span class="prompt"></span><span class="typed">  &#x27;{&quot;AttachStdout&quot;: true, &quot;AttachStderr&quot;: true, &quot;Cmd&quot;: [&quot;sh&quot;, &quot;-c&quot;, &quot;echo hello; echo oops &gt;&amp;2; exit 3&quot;]}&#x27; | jq -r .Id)</span></span>
+<span class="line"><span class="prompt"># </span><span class="typed">api http://d/v1.44/exec/$id/start -H &#x27;Content-Type: application/json&#x27; -d &#x27;{}&#x27; | xxd</span></span>
+<span class="line">00000000: 0100 0000 0000 0006 6865 6c6c 6f0a 0200  ........hello...</span>
+<span class="line">00000010: 0000 0000 0005 6f6f 7073 0a              ......oops.</span>
+<span class="line"><span class="prompt"># </span><span class="typed">api http://d/v1.44/exec/$id/json | jq .ExitCode</span></span>
+<span class="line">3</span>
+<span class="line"><span class="prompt"># </span><span class="typed">docker rm -f try</span></span>69:["$","$L82","console-block-4",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"$84"}}]}]
+6a:["$","p","p-21",{"children":"It is the same idea. One byte says which stream (1 or 2), four bytes say how long, and then the bytes. Two teams met the same problem and drew the same picture."}]
+6b:["$","div","table-3",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{}],["$","th","th-1",{"children":"Firecracker"}],["$","th","th-2",{"children":"Docker"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"Who starts the process"}],["$","td","td-1",{"children":"hostbox's agent, in the guest"}],["$","td","td-2",{"children":"The engine, from outside"}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"The way in"}],["$","td","td-1",{"children":"Vsock, as a Unix socket"}],["$","td","td-2",{"children":"The engine's API, on a Unix socket"}]]}],["$","tr","tr-2",{"children":[["$","td","td-0",{"children":"The exit code comes"}],["$","td","td-1",{"children":"As the last frame"}],["$","td","td-2",{"children":"From a second question"}]]}],["$","tr","tr-3",{"children":[["$","td","td-0",{"children":"Process 1"}],["$","td","td-1",{"children":[["$","code","code-0",{"children":"hostbox-agent"}],": mounts, orphans, the 5-minute lease, commands"]}],["$","td","td-2",{"children":[["$","code","code-0",{"children":"hostbox-init"}],": orphans, the 5-minute lease"]}]]}],["$","tr","tr-4",{"children":[["$","td","td-0",{"children":"hostbox must keep up to date"}],["$","td","td-1",{"children":"A program inside every guest"}],["$","td","td-2",{"children":"Nothing"}]]}]]}]]}]}]
+6c:["$","p","p-22",{"children":["Everything above this line in hostbox, the API, the CLI, the tools, sees one interface with one ",["$","code","code-0",{"children":"exec"}]," (",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/hostbox/runtime/base.py","rel":"noreferrer","children":["$","code","code-0",{"children":"base.py"}]}],"). ",["$","$L49","a-1",{"href":"https://github.com/hwennnn/hostbox/blob/main/tests/conformance/test_runtime_contract.py","rel":"noreferrer","children":"One set of tests"}]," runs against every runtime, and that is what keeps the two columns telling the same story."]}]
+6d:["$","$L4a","h2-5",{"id":"missing-files-and-commands-that-kept-running","children":"Missing files and commands that kept running","as":"h2"}]
+6e:["$","p","p-23",{"children":[["$","strong","strong-0",{"children":"A plain bash trick failed, only on Firecracker."}]," ",["$","code","code-0",{"children":"read a b < <(echo 1 2)"}]," said ",["$","code","code-1",{"children":"/dev/fd/63: No such file or directory"}],". ",["$","code","code-2",{"children":"/dev/fd"}]," is not made by the kernel. It is a link that a container engine quietly makes in every container. In a microVM nobody had, because the \"engine\" there is ours."]}]
+6f:["$","div","table-4",{"className":"relative overflow-auto prose-no-margin my-6","tabIndex":0,"children":["$","table",null,{"children":[["$","thead","thead-0",{"children":["$","tr","tr-0",{"children":[["$","th","th-0",{"children":"Before"}],["$","th","th-1",{"children":"Now"}]]}]}],["$","tbody","tbody-0",{"children":[["$","tr","tr-0",{"children":[["$","td","td-0",{"children":"The same template worked on Docker and broke on Firecracker"}],["$","td","td-1",{"children":["Process 1 makes the four links, in ",["$","$L49","a-0",{"href":"https://github.com/hwennnn/hostbox/blob/main/agent/main.go","rel":"noreferrer","children":["$","code","code-0",{"children":"makeDevLinks"}]}]]}]]}],["$","tr","tr-1",{"children":[["$","td","td-0",{"children":"No test compared the two"}],["$","td","td-1",{"children":"A contract test does this on every runtime"}]]}]]}]]}]}]
+70:["$","p","p-24",{"children":[["$","strong","strong-0",{"children":"A command was recorded as ended while it still ran."}]," hostboxd can die with commands running. The next one ends them, and to find them in a microVM, it searched for a secret word in each process's environment. A command started as ",["$","code","code-0",{"children":"env -i ..."}]," has an empty environment. The search found nothing, and \"nothing found\" was written down as \"it has ended\". Now the agent remembers which process belongs to which word, and answers only when that process is gone."]}]
+71:["$","p","p-25",{"children":[["$","strong","strong-0",{"children":"The command that would not end."}]," ",["$","code","code-0",{"children":"sleep 30 & echo started"}]," finishes at once, but the ",["$","code","code-1",{"children":"sleep"}]," keeps the output pipe open. Wait for the pipe to close, and a command that took 1 ms takes 30 s. The agent waits for the ",["$","em","em-0",{"children":"process"}],", and then gives the pipes 0.1 s more:"]}]
+72:["$","$L82","console-block-5",{"children":["$","code","code-0",{"dangerouslySetInnerHTML":{"__html":"<span class=\"line\"><span class=\"prompt\"># </span><span class=\"typed\">time hostbox-lab exec demo -- &#x27;sleep 30 &amp; echo started&#x27;</span></span>\n<span class=\"line\">started</span>\n<span class=\"line\"></span>\n<span class=\"line\">real\t0m0.144s</span>"}}]}]
+73:["$","p","p-26",{"children":["The ",["$","code","code-0",{"children":"sleep"}]," is still running in there, as it would be in your own shell."]}]
+74:["$","p","p-27",{"children":"The lesson: \"not found\" and \"finished\" are different answers, and so are \"the process ended\" and \"the pipe closed\"."}]
+75:["$","$L4a","h2-6",{"id":"why-use-vsock-instead-of-ssh-or-a-serial-console","children":"Why use vsock instead of SSH or a serial console?","as":"h2"}]
+76:["$","p","p-28",{"children":[["$","strong","strong-0",{"children":"Why not SSH into the guest?"}]," It needs a network, keys, and a user account, and most machines have no network on purpose. It also puts a large program that parses hostile input on the host's side."]}]
+77:["$","p","p-29",{"children":[["$","strong","strong-0",{"children":"Why not put the agent's work in the serial console?"}]," One byte at a time, as chapter 4 counted, and one stream for everything."]}]
+78:["$","p","p-30",{"children":[["$","strong","strong-0",{"children":"Why bash for files, and not three more frame types?"}]," Because then Docker would need them as well. Built on ",["$","code","code-0",{"children":"exec"}],", there is one version to get right."]}]
+79:["$","p","p-31",{"children":[["$","strong","strong-0",{"children":"What it costs."}]," The agent is inside every template's root. A new frame needs a new agent, and a machine that has been running for a week has the old one. So the host asks what an agent can do and has a fallback, and that code can never be deleted lightly."]}]
+7a:["$","$L4a","h2-7",{"id":"check-yourself","children":"Check yourself","as":"h2"}]
+7b:["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":["A machine has no network at all. How does ",["$","code","code-0",{"children":"hostbox exec"}]," reach it?"]}],"\n",["$","li","li-1",{"children":"Why does the exit frame have to be last, and what gets harder if stdout and stderr have a connection each?"}],"\n",["$","li","li-2",{"children":"The agent child process crashes while three commands run. Does the machine die?"}],"\n"]}]
+7c:["$","$L85","fold-0",{"children":["$","$L86",null,{"title":"Answers","children":["\n","\n",["$","ol","ol-0",{"children":["\n",["$","li","li-0",{"children":"Through vsock. It is a device, like the disk, and not a network card. The host's end is a Unix socket in the machine's jail."}],"\n",["$","li","li-1",{"children":"After it, the reader knows that nothing more will come, and can stop. With two connections, \"is it over?\" needs an answer from both, and one may stay open after the other says yes."}],"\n",["$","li","li-2",{"children":"No. Process 1 is a different process, and a second later it starts a new child on the same port. The three connections are lost, and the host records those commands as killed, 137."}],"\n"]}],"\n"]}]}]
+7d:["$","p","p-32",{"children":[["$","strong","strong-0",{"children":"Next:"}]," ",["$","$L49","a-0",{"href":"/guide/06-disks-that-share/","children":"6. Disks that share"}],": where the machine's files are, and why a 5 GiB disk can take 3 MB."]}]
+2e:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+87:I[27201,["$2","$3","$4","$5","$6"],"IconMark"]
+32:[["$","title","0",{"children":"5. Talking to a guest · hostbox"}],["$","meta","1",{"name":"referrer","content":"no-referrer"}],["$","meta","2",{"name":"robots","content":"noindex, nofollow"}],["$","link","3",{"rel":"icon","href":"/hostbox/favicon.ico?favicon.2ib3wl3i-41-j.ico","sizes":"48x48","type":"image/x-icon"}],["$","link","4",{"rel":"icon","href":"/hostbox/icon.svg?icon.23mgje9z6zzs7.svg","sizes":"any","type":"image/svg+xml"}],["$","link","5",{"rel":"apple-touch-icon","href":"/hostbox/apple-icon.png?apple-icon.31td5-vtubbfv.png","sizes":"180x180","type":"image/png"}],["$","$L87","6",{}]]
+3a:null
