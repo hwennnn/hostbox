@@ -76,7 +76,7 @@ def test_manual_mcp_setup_uses_the_paired_host(tmp_path, monkeypatch, capsys):
 
 
 def test_first_task_never_deletes_by_name():
-    setup = (ROOT / "SETUP.md").read_text().split("## 6. ")[1]
+    setup = (ROOT / "SETUP.md").read_text().split("## 5. Run a command")[1]
     assert "hostbox rm " not in README + setup
     for line in (
         "hostbox run -- echo hello",

@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -12,9 +13,10 @@ STAGES = ("install", "connect", "mcp", "task")
 
 
 def run(tmp_path, *more, fail=""):
-    (bin := tmp_path / "bin").mkdir(parents=True)
+    (bin := tmp_path / "test tools").mkdir(parents=True)
     for name in "hostbox", "ssh":
-        stand_in = f'exec {sys.executable} {STAND_IN} {name} "$@"'
+        command = shlex.join([sys.executable, str(STAND_IN), name])
+        stand_in = f'exec {command} "$@"'
         (bin / name).write_text(f"#!/bin/sh\n{stand_in}\n")
         (bin / name).chmod(0o755)
     log, out = tmp_path / "log", tmp_path / "runs.jsonl"
@@ -75,3 +77,21 @@ def test_a_failed_stage_is_named_cleaned_up_and_recorded_with_no_secret(tmp_path
         assert deleted == (["m-made"] if fail == "start_failed" else made)
         for said in "me@", "host.example", "hba_", "ssh -", "install.sh":
             assert said not in json.dumps(got), got
+
+
+def test_missing_ssh_records_the_install_failure(tmp_path):
+    config = tmp_path / "ssh.config"
+    config.write_text("Host *\n")
+    out = tmp_path / "runs.jsonl"
+    done = subprocess.run(
+        [sys.executable, SCRIPT, "--ssh-config", config, "--out", out,
+         "me@host.example", TARBALL],
+        env=os.environ | {"PATH": str(tmp_path)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert done.returncode == 1
+    assert out.read_text().splitlines() == [done.stdout.strip()]
+    got = json.loads(done.stdout)
+    assert got["failed"] == "install"
+    assert got["error"] == "ssh is required with --ssh-config"
+    assert "Traceback" not in done.stderr

@@ -86,12 +86,7 @@ class Run:
         self.nonce = f"{NAME}-{os.urandom(4).hex()}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOSTBOX_")}
         (home / "bin").mkdir()
-        if args.ssh_config:
-            # A saved ssh:// host opens its own tunnel: no shared ControlMaster.
-            flags = f"-F {shlex.quote(args.ssh_config)} -o ControlMaster=no"
-            wrapper = f'exec {shutil.which("ssh")} {flags} -o ControlPath=none "$@"'
-            (home / "bin/ssh").write_text(f"#!/bin/sh\n{wrapper}\n")
-            (home / "bin/ssh").chmod(0o755)
+        self.home = home
         path, state = f"{home / 'bin'}:{env.get('PATH', '')}", home / ".local/state"
         self.env = env | {"HOME": str(home), "XDG_STATE_HOME": str(state), "PATH": path}
 
@@ -99,6 +94,15 @@ class Run:
         return run(["ssh", self.args.target, command], self.env)
 
     def install(self, line: dict) -> None:
+        if self.args.ssh_config:
+            # A saved ssh:// host opens its own tunnel: no shared ControlMaster.
+            flags = f"-F {shlex.quote(self.args.ssh_config)} -o ControlMaster=no"
+            ssh = shutil.which("ssh")
+            if not ssh:
+                raise Failed("ssh is required with --ssh-config")
+            wrapper = f'exec {shlex.quote(ssh)} {flags} -o ControlPath=none "$@"'
+            (self.home / "bin/ssh").write_text(f"#!/bin/sh\n{wrapper}\n")
+            (self.home / "bin/ssh").chmod(0o755)
         tarball, runtime = self.args.tarball, self.args.runtime
         command = ["sudo", "sh", f"{os.path.dirname(tarball)}/install.sh"]
         command += ["--from", tarball, "--yes"] + ["--runtime", runtime] * bool(runtime)
