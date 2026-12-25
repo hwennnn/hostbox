@@ -1,0 +1,19 @@
+name: Bug
+description: Something in hostbox does not do what the docs say.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Your machine
+      description: The runtime you used and the output of `hostbox doctor`. Remove anything private.
+      render: text
+    validations:
+      required: true

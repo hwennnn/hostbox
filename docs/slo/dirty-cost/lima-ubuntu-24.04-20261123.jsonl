@@ -1,0 +1,48 @@
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 15804.611398, "p95_ms": 0.78, "p99_ms": 1.05}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 13653.079007, "p95_ms": 0.84, "p99_ms": 1.33}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 304.0, "longest_write_ms": 342.6, "longest_fsync_ms": 14706.0}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 425.6, "longest_write_ms": 1716.2, "longest_fsync_ms": 6714.4}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 13047.892236, "p95_ms": 0.83, "p99_ms": 1.46}
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 16052.866683, "p95_ms": 0.73, "p99_ms": 0.94}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 288.1, "longest_write_ms": 2032.9, "longest_fsync_ms": 14568.1}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 340.0, "longest_write_ms": 2944.4, "longest_fsync_ms": 11296.7}
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 17194.400006, "p95_ms": 0.76, "p99_ms": 1.00}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 12358.761417, "p95_ms": 0.87, "p99_ms": 1.50}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 361.2, "longest_write_ms": 3173.3, "longest_fsync_ms": 7979.8}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 374.2, "longest_write_ms": 6008.7, "longest_fsync_ms": 6267.8}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 12449.595222, "p95_ms": 0.86, "p99_ms": 1.51}
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 14953.691037, "p95_ms": 0.76, "p99_ms": 0.99}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 353.0, "longest_write_ms": 5320.4, "longest_fsync_ms": 5597.6}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 330.1, "longest_write_ms": 187.1, "longest_fsync_ms": 27009.7}
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 15992.639755, "p95_ms": 0.72, "p99_ms": 0.94}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 12638.574254, "p95_ms": 0.87, "p99_ms": 1.45}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 355.9, "longest_write_ms": 453.4, "longest_fsync_ms": 9959.6}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 426.8, "longest_write_ms": 6580.2, "longest_fsync_ms": 5013.8}
+{"setting": "B", "workload": "pgbench", "flood": "", "tps": 13159.075174, "p95_ms": 0.83, "p99_ms": 1.44}
+{"setting": "A", "workload": "pgbench", "flood": "", "tps": 17426.587949, "p95_ms": 0.71, "p99_ms": 0.92}
+{"setting": "B", "workload": "writer", "flood": "", "mib_s": 505.0, "longest_write_ms": 3531.1, "longest_fsync_ms": 6506.1}
+{"setting": "A", "workload": "writer", "flood": "", "mib_s": 352.4, "longest_write_ms": 3277.8, "longest_fsync_ms": 14678.9}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 12357.393220, "p95_ms": 1.02, "p99_ms": 1.94, "flood_files": 3}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 10147.981868, "p95_ms": 1.09, "p99_ms": 2.30, "flood_files": 3}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 326.7, "longest_write_ms": 1020.3, "longest_fsync_ms": 8382.3, "flood_files": 2}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 480.7, "longest_write_ms": 4209.0, "longest_fsync_ms": 9079.9, "flood_files": 1}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 10041.914252, "p95_ms": 1.22, "p99_ms": 2.51, "flood_files": 4}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 15862.715561, "p95_ms": 0.88, "p99_ms": 1.48, "flood_files": 3}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 494.7, "longest_write_ms": 2274.1, "longest_fsync_ms": 6733.2, "flood_files": 1}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 610.3, "longest_write_ms": 41.2, "longest_fsync_ms": 7655.2, "flood_files": 2}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 15074.435889, "p95_ms": 0.90, "p99_ms": 1.51, "flood_files": 4}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 7219.858253, "p95_ms": 1.20, "p99_ms": 2.30, "flood_files": 3}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 505.1, "longest_write_ms": 109.1, "longest_fsync_ms": 9628.0, "flood_files": 2}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 380.0, "longest_write_ms": 3022.2, "longest_fsync_ms": 9375.9, "flood_files": 1}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 9536.796503, "p95_ms": 1.07, "p99_ms": 2.40, "flood_files": 3}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 14592.324574, "p95_ms": 0.87, "p99_ms": 1.45, "flood_files": 3}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 530.8, "longest_write_ms": 2033.9, "longest_fsync_ms": 8000.2, "flood_files": 2}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 555.3, "longest_write_ms": 1076.0, "longest_fsync_ms": 8729.1, "flood_files": 2}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 15141.346756, "p95_ms": 0.77, "p99_ms": 1.22, "flood_files": 3}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 11621.899199, "p95_ms": 1.14, "p99_ms": 2.35, "flood_files": 4}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 475.1, "longest_write_ms": 1834.3, "longest_fsync_ms": 7938.0, "flood_files": 1}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 454.0, "longest_write_ms": 4467.1, "longest_fsync_ms": 6340.8, "flood_files": 2}
+{"setting": "B", "workload": "pgbench", "flood": "yes", "tps": 11842.188275, "p95_ms": 1.04, "p99_ms": 2.17, "flood_files": 3}
+{"setting": "A", "workload": "pgbench", "flood": "yes", "tps": 16985.415039, "p95_ms": 0.80, "p99_ms": 1.25, "flood_files": 4}
+{"setting": "B", "workload": "writer", "flood": "yes", "mib_s": 534.3, "longest_write_ms": 678.3, "longest_fsync_ms": 6078.9, "flood_files": 1}
+{"setting": "A", "workload": "writer", "flood": "yes", "mib_s": 494.2, "longest_write_ms": 361.3, "longest_fsync_ms": 8630.9, "flood_files": 2}
