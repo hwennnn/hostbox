@@ -1,0 +1,264 @@
+name: check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # The release workflow runs every gate on the tagged commit, whatever it changed.
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: ${{ inputs.release || false }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if [ "${RELEASE:-}" != true ] && git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md'; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        run: make gate
+
+  docker:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if [ "${RELEASE:-}" != true ] && git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/check.yml Makefile pyproject.toml sdk/python/pyproject.toml uv.lock \
+            agent hostbox templates tests/conftest.py tests/conformance tests/agent tests/api tests/cli \
+            tests/client tests/crash tests/egress tests/engine tests/host tests/mcp tests/perf \
+            tests/runtime tests/templates tests/web ':(glob)tests/test_*.py'; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        run: make test-docker
+      - if: steps.paths.outputs.changed == 'true'
+        run: make bench-ceilings
+
+  # Reports and does not block until docs/perf/calibration.md is committed.
+  bench:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/check.yml Makefile pyproject.toml sdk/python/pyproject.toml uv.lock \
+            hostbox templates agent scripts/bench-compare.sh; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        run: scripts/bench-compare.sh HEAD^1
+      - if: always() && steps.paths.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-compare
+          path: bench-compare.jsonl
+
+  isolation:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HOSTBOX_ISOLATION_CONTROLS: "1"
+      HOSTBOX_ISOLATION_LAB: '{"crowd": 4}'
+      HOSTBOX_ISOLATION_POOL: /var/lib/hostbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if [ "${RELEASE:-}" != true ] && git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/check.yml Makefile pyproject.toml sdk/python/pyproject.toml uv.lock \
+            hostbox/api hostbox/daemon.py hostbox/egress hostbox/engine hostbox/isolation hostbox/runtime templates \
+            tests/conftest.py tests/conformance tests/cli/cli_rig.py tests/isolation; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        name: Mount the disk pool, write the slice, and set the dirty limits
+        run: |
+          sudo apt-get install -y xfsprogs
+          sudo mkdir -p /var/lib/hostbox
+          sudo truncate -s 23G /opt/hostbox-pool.img
+          device=$(sudo losetup --direct-io=on -f --show /opt/hostbox-pool.img)
+          sudo mkfs.xfs -q "$device"
+          sudo mount -o prjquota,nosuid,nodev "$device" /var/lib/hostbox
+          printf '[Slice]\nMemoryMax=12G\nMemorySwapMax=0\nAllowedCPUs=0-2\n' | sudo tee /etc/systemd/system/hostbox.slice
+          sudo systemctl daemon-reload
+          sudo sysctl vm.dirty_bytes=67108864 vm.dirty_background_bytes=16777216
+      - if: steps.paths.outputs.changed == 'true'
+        run: sudo -E env "PATH=$PATH" make test-isolation
+
+  kvm:
+    # The dearest job: drafts wait until they're marked ready.
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HOSTBOX_AGENT: /tmp/kvm/agent
+      HOSTBOX_FIRECRACKER: /tmp/kvm/firecracker
+      HOSTBOX_ISOLATION_CONTROLS: "1"
+      HOSTBOX_ISOLATION_LAB: '{"crowd": 4}'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if [ "${RELEASE:-}" != true ] && git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/check.yml Makefile pyproject.toml sdk/python/pyproject.toml uv.lock \
+            agent hostbox/api hostbox/cli hostbox/daemon.py hostbox/egress hostbox/engine hostbox/isolation \
+            hostbox/runtime/agent_client.py hostbox/runtime/firecracker.py templates tests/conftest.py \
+            tests/conformance tests/api tests/cli/cli_rig.py tests/isolation tests/runtime tests/templates \
+            tests/web; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        id: kernel
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: out/kernel
+          key: kernel-${{ runner.arch }}-${{ hashFiles('templates/kernel/**', 'templates/base/snapshot.sh', 'Makefile') }}
+      - if: steps.paths.outputs.changed == 'true' && steps.kernel.outputs.cache-hit != 'true'
+        run: make kernel
+      - if: steps.paths.outputs.changed == 'true'
+        name: Fetch Firecracker and build the agent
+        run: |
+          . templates/kernel/pin
+          . templates/firecracker/pin
+          echo "HOSTBOX_KERNEL=$PWD/out/kernel/vmlinux-$KERNEL_VERSION" >> "$GITHUB_ENV"
+          mkdir -p /tmp/kvm
+          make agent AGENT_OUT="$HOSTBOX_AGENT"
+          cd /tmp/kvm
+          name="firecracker-$FIRECRACKER_VERSION-x86_64"
+          curl -fsSLO "https://github.com/firecracker-microvm/firecracker/releases/download/$FIRECRACKER_VERSION/$name.tgz"
+          echo "$FIRECRACKER_SHA256_x86_64  $name.tgz" | sha256sum -c
+          tar xzf "$name.tgz"
+          mv "release-$FIRECRACKER_VERSION-x86_64/$name" firecracker
+          mv "release-$FIRECRACKER_VERSION-x86_64/jailer-$FIRECRACKER_VERSION-x86_64" jailer
+          echo /tmp/kvm >> "$GITHUB_PATH"
+          sudo chmod a+rw /dev/kvm
+      - if: steps.paths.outputs.changed == 'true'
+        name: Write the slice
+        run: |
+          printf '[Slice]\nMemoryMax=12G\nMemorySwapMax=0\nAllowedCPUs=0-2\n' | sudo tee /etc/systemd/system/hostbox.slice
+          sudo systemctl daemon-reload
+          sudo systemctl start hostbox.slice
+      - if: steps.paths.outputs.changed == 'true'
+        run: make test-kvm
+
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: paths
+        name: Compare the PR with its base
+        run: |
+          if [ "${RELEASE:-}" != true ] && git diff --quiet HEAD^1 HEAD -- \
+            .github/workflows/check.yml Makefile pyproject.toml sdk/python/pyproject.toml uv.lock \
+            install.sh hostbox/cli hostbox/egress hostbox/host hostbox/store scripts/install-job.sh \
+            scripts/release-sums.sh scripts/release.sh scripts/snapshot-pin.sh templates \
+            tests/conftest.py tests/client tests/host tests/journey; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.paths.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.paths.outputs.changed == 'true'
+        run: uv run pytest -q -m install --ignore=tests/journey
+      - if: steps.paths.outputs.changed == 'true'
+        run: scripts/install-job.sh
+      - if: always() && steps.paths.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: install-timings
+          path: |
+            install.log
+            rerun.log
+            install-timings.md
