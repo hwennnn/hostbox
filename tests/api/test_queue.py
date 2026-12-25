@@ -2,18 +2,20 @@ import asyncio
 import json
 import threading
 import time
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 from test_lifecycle_contract import TEMPLATES, code, poll, serving
 
-from hostbox.api import routes
+from hostbox.api import routes, wire
 from hostbox.api.watch import frame
 from hostbox.bench.load import earliest, order
+from hostbox.domain import types as t
 from hostbox.domain.capabilities import Capabilities
 from hostbox.engine import converger
 from hostbox.runtime.fake import FakeRuntime
-from hostbox.store.store import Store
+from hostbox.store.store import Store, Transaction
 
 MILLISECOND = timedelta(milliseconds=1)
 
@@ -83,6 +85,65 @@ def test_position_is_null_once_the_operation_does_not_wait(store):
         assert queued(client, waiting)["queuePosition"] == 1
         client.post("/v1/machines/a/stop")
         assert done(client, waiting)["queuePosition"] is None
+
+
+def test_an_operation_that_does_not_wait_is_not_ranked(store, monkeypatch):
+    with serving(store, slots=1) as client:
+        succeeded = post(client, "a")
+        done(client, succeeded)
+        superseded, waiting = post(client, "b"), post(client, "c")
+        queued(client, superseded), queued(client, waiting)
+        client.delete("/v1/machines/b", headers={"X-Confirm-Delete": "b"})
+        assert ended(client, superseded)["error"]["code"] == "superseded"
+        state = client.app.state
+    ranked, rank = [], Transaction.queue_position
+
+    def counted(tx, id):
+        ranked.append(id)
+        return rank(tx, id)
+
+    monkeypatch.setattr(Transaction, "queue_position", counted)
+    with store.transaction() as tx:
+        gone, waiter = tx.operation(superseded), tx.operation(waiting)
+        assert gone.phase is t.OperationPhase.WAITING_FOR_SLOT
+        for op in (tx.operation(succeeded), gone):
+            assert wire.operation(state, tx, op)["queuePosition"] is None
+        for at in (t.OperationState.QUEUED, t.OperationState.RUNNING):
+            for phase in {None, *t.OperationPhase} - {gone.phase}:
+                op = replace(waiter, state=at, phase=phase)
+                assert tx.write_operation(op)
+                assert wire.operation(state, tx, op)["queuePosition"] is None
+    assert ranked == []
+
+
+@pytest.mark.parametrize("at", [t.OperationState.QUEUED, t.OperationState.RUNNING])
+def test_a_waiting_operation_is_ranked_until_its_slot_is_granted(store, at):
+    with serving(store, slots=1) as client:
+        done(client, post(client, "a"))
+        ids = [post(client, "b"), post(client, "c")]
+        for id in ids:
+            queued(client, id)
+        state = client.app.state
+
+    def positions(tx):
+        ops = [tx.operation(id) for id in ids]
+        assert {(op.state, op.phase) for op in ops} == {
+            (at, t.OperationPhase.WAITING_FOR_SLOT)
+        }
+        return [wire.operation(state, tx, op)["queuePosition"] for op in ops]
+
+    with store.transaction() as tx:
+        for id in ids:
+            tx.write_operation(replace(tx.operation(id), state=at))
+        assert positions(tx) == [1, 2]
+        first = tx.operation(ids[0])
+        slot = t.Slot(
+            machine_id=first.machine_id, instance_id=t.InstanceId("i_granted"),
+            vcpus=1, mem_mib=512, acquired_at=first.updated_at,
+        )  # fmt: skip
+        room = t.Budget(max_instances=2, mem_budget_mib=99_999, vcpu_budget=99)
+        assert tx.acquire_slot(slot, room)
+        assert positions(tx) == [None, 1]
 
 
 def test_interactive_is_first_in_the_queue(store):

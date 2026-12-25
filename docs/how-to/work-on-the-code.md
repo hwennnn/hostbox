@@ -1,6 +1,14 @@
 # Test a change
 
-This page is every check in the repo: which one to run, what it needs, and what it proves. Start with a focused check while you work. Run the gate once before submitting the change.
+If you know which test failed, pass its file to pytest. For example, to check that `CLAUDE.md` still points to `AGENTS.md`, run the following from the repository root.
+
+```sh
+uv run --locked pytest -q tests/repo/test_agents_md.py -k test_claude_md_imports_agents_md
+```
+
+Without the filename, pytest imports every test module before applying `-k`. If the result says all tests were deselected, check the spelling and the [markers](#the-gate). A full node ID such as `file.py::test_name` can select a test that starts a real guest. Use `--collect-only` to check what would run first.
+
+With the locked dependencies and Python already cached, add `--offline` after `uv run` to keep uv off the network. This only affects uv. The test itself can still use the network. Run the gate once before submitting the change.
 
 ## Which check to run
 

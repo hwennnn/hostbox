@@ -349,13 +349,19 @@ class Transaction:
         before: int | None, limit: int, mine: t.TokenId | None = None,
     ) -> list[t.Operation]:  # fmt: skip
         """Newest first, below the position before. A machine's page reads that
-        machine's operations, and a token's those of the machines it made."""
+        machine's operations, a token's those of the machines it made, and a page of
+        queued or running ones, of every machine, only the active rows."""
         of = "?1 IS NULL" if machine_id is None else "o.machine_id = ?1"
         # A machine's few rows beat walking every row its maker has.
         maker = "o.maker" if machine_id is None else "+o.maker"
         made = "?5 IS NULL" if mine is None else f"{maker} = ?5"
         below = "?3 IS NULL" if before is None else "o.rowid < ?3"  # a seek, not a walk
-        sql = f"""SELECT o.* FROM operations AS o WHERE {of} AND {made} AND {below}
+        source = "operations AS o"
+        if machine_id is None and state in ("queued", "running"):
+            # The index holds no ended row, so the history's length costs nothing.
+            source += " INDEXED BY operations_one_active"
+            below += f" AND {ACTIVE}"
+        sql = f"""SELECT o.* FROM {source} WHERE {of} AND {made} AND {below}
                   AND (?2 IS NULL OR o.state = ?2)
                   ORDER BY o.rowid DESC LIMIT ?4"""
         rows = self._conn.execute(sql, (machine_id, state, before, limit, mine))
@@ -638,10 +644,11 @@ class Transaction:
         sql = "SELECT * FROM execs WHERE exit_code IS NULL"
         return [_load(t.Exec, r) for r in self._conn.execute(sql)]
 
-    def execs(self, machine_id: t.MachineId) -> list[t.Exec]:
-        """Newest first."""
-        sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC"
-        return [_load(t.Exec, r) for r in self._conn.execute(sql, (machine_id,))]
+    def execs(self, machine_id: t.MachineId, limit: int = -1) -> list[t.Exec]:
+        """Newest first. A limit under 0 is none, as SQLite has it."""
+        sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC LIMIT ?"
+        rows = self._conn.execute(sql, (machine_id, limit))
+        return [_load(t.Exec, r) for r in rows]
 
     def keep_audit(self, rows: list[t.Audit], now: datetime) -> int:
         """Writes entries of the trail, and removes the oldest rows past its bounds,

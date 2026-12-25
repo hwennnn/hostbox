@@ -120,7 +120,11 @@ def test_the_path_step_sees_anything_but_docs(tmp_path, paths, changed):
 def test_the_install_job_runs_the_tests_marked_install():
     (job,) = [j for j in jobs_of(CHECK.read_text()) if j.startswith("  install:\n")]
     assert " tests/host " in job
-    assert not re.search(r"^    if:", job, re.MULTILINE)
+    # A ready PR runs the installer even when its last push was a draft.
+    assert "ready_for_review" in CHECK.read_text().split("workflow_call:", 1)[0]
+    assert re.findall(r"^    if: (.*)$", job, re.MULTILINE) == [
+        "${{ !github.event.pull_request.draft }}"
+    ]
     steps = re.split(r"^      - ", job, flags=re.MULTILINE)
     guard = "if: steps.paths.outputs.changed == 'true'"
     commands = [

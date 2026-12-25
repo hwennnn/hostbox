@@ -23,6 +23,7 @@ scripts/smoke.sh fake
 uv run hostbox up --runtime fake
 ```
 
+- For one test, give pytest the file before `-k`. With `-k` alone pytest imports the whole suite. A node ID can opt into a live test. Check its markers first.
 - **Which test to run, and what each needs:** [Test a change](docs/how-to/work-on-the-code.md).
 - **Benchmarks and load tests:** [Measure something](docs/how-to/measure.md).
 - **Releases and pinned inputs:** [Build a release](docs/how-to/build-a-release.md).

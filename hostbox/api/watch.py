@@ -61,7 +61,8 @@ def seen(state) -> Seen:
             if o.type not in lifecycle.HOLD_STILL
         }  # fmt: skip
         named = active | {slot.machine_id for slot in slots}
-        rows = [tx.machine(id) for id in sorted(named)]
+        unread = named - {m.id for m in machines}
+        rows = [tx.machine(id) for id in sorted(unread)]
         machines += [m for m in rows if m and m.state is S.DELETED]
         queue = [w.operation for w in tx.wanting(0, tx.count_wanting(), joined=True)]
         lost = tx.count_events("orphan_instance", now - ORPHAN_WINDOW)

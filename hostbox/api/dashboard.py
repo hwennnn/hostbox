@@ -46,7 +46,7 @@ async def open_session(request: Request) -> Response:
 
 def at_work(state, tx, m, ends, now) -> dict[str, object]:
     """The machine object, with what its row shows beside it."""
-    active, ran = tx.active_operation(m.id), tx.execs(m.id)[:1]
+    active, ran = tx.active_operation(m.id), tx.execs(m.id, limit=1)
     signals = Signals(
         active=active is not None, lease_ends=ends.get(m.id),
         draining=state.converger.draining,
