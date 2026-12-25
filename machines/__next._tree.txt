@@ -1,7 +1,7 @@
 :HL["/hostbox/_next/static/chunks/39fr1aaeme-gu.css","style"]
-:HL["/hostbox/_next/static/chunks/35p5zhbzohbo6.css","style"]
+:HL["/hostbox/_next/static/chunks/2hf-2tu7dyzfe.css","style"]
 :HC["/",""]
 3:[["children",{"s":"__PAGE__","h":160}]]
 2:[["children",{"s":{"n":"slug","t":"c","k":"machines","s":["md","notices.txt","search.json"]},"h":131136,"c":"$Q3"}]]
 1:[["children",{"s":"(docs)","h":262176,"c":"$Q2"}]]
-0:{"b":"qpgHvh6vFrxVxpNMuV0qE","t":{"t":{"s":"","h":262224,"c":"$Q1"}}}
+0:{"b":"IOuyTVxuzbI1EuXJ-NYtB","t":{"t":{"s":"","h":262224,"c":"$Q1"}}}
