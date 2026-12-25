@@ -231,6 +231,31 @@ def test_a_tombstone_that_holds_a_slot_still_breaks_i5(tmp_path):
         assert seen(pool_of(store)).violations["I5"] == 1
 
 
+def test_a_pool_read_looks_up_only_the_machines_that_are_not_live(tmp_path):
+    """A slot or an operation can name a tombstone or a machine with no row. Those
+    are looked up by id, in id order, and the live ones were read already."""
+    with closing(with_history(tmp_path / "db", 10)) as store:
+        with store.transaction() as tx:
+            for id in ("m_run_1", "m_run_2"):
+                tx.insert_machine(replace(machine(id), state="running"))
+            for id in ("m_run_2", "m_run_1", "m_gone_slot", "m_00007", "m_00003"):
+                held = Slot(machine_id=id, instance_id=f"i_{id}", vcpus=1, mem_mib=512,
+                            acquired_at=NOW)  # fmt: skip
+                tx.acquire_slot(held, ROOMY)
+            for id in ("m_00005", "m_gone_op"):
+                tx.insert_operation(operation(f"op_{id}", machine_id=id))
+        ran = []
+        store._reader.set_trace_callback(ran.append)
+        found = seen(pool_of(store))
+        store._reader.set_trace_callback(None)
+    by_id = [sql for sql in ran if sql.startswith("SELECT * FROM machines WHERE id")]
+    looked_up = [sql.split("'")[1] for sql in by_id]
+    assert looked_up == ["m_00003", "m_00005", "m_00007", "m_gone_op", "m_gone_slot"]
+    ids = [m.id for m in found.machines]
+    assert ids == [LIVE, "m_run_1", "m_run_2", "m_00003", "m_00005", "m_00007"]
+    assert found.violations == {"I5": 2, "I6": 1}
+
+
 BIG = ("machines", "operations", "idempotency", "execs", "events")
 PARTIAL = (
     "machines_live_name", "operations_one_active", "machines_deleted_at", "execs_open"
