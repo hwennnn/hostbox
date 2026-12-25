@@ -638,10 +638,11 @@ class Transaction:
         sql = "SELECT * FROM execs WHERE exit_code IS NULL"
         return [_load(t.Exec, r) for r in self._conn.execute(sql)]
 
-    def execs(self, machine_id: t.MachineId) -> list[t.Exec]:
-        """Newest first."""
-        sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC"
-        return [_load(t.Exec, r) for r in self._conn.execute(sql, (machine_id,))]
+    def execs(self, machine_id: t.MachineId, limit: int = -1) -> list[t.Exec]:
+        """Newest first. A limit under 0 is none, as SQLite has it."""
+        sql = "SELECT * FROM execs WHERE machine_id = ? ORDER BY id DESC LIMIT ?"
+        rows = self._conn.execute(sql, (machine_id, limit))
+        return [_load(t.Exec, r) for r in rows]
 
     def keep_audit(self, rows: list[t.Audit], now: datetime) -> int:
         """Writes entries of the trail, and removes the oldest rows past its bounds,
