@@ -106,6 +106,15 @@ READS = {
     "operation_page of a machine of its token": lambda tx: tx.operation_page(
         LIVE, None, None, 50, mine="t_live"
     ),
+    "operation_page of queued ones": lambda tx: (
+        tx.operation_page(None, "queued", None, 50)
+    ),
+    "operation_page of running ones, when none are": lambda tx: (
+        tx.operation_page(None, "running", None, 50)
+    ),
+    "operation_page of queued ones of a token with history": lambda tx: (
+        tx.operation_page(None, "queued", None, 50, mine="t_old")
+    ),
     "open_execs": lambda tx: tx.open_execs(),
     "purge with nothing old": lambda tx: (
         tx.purge_idempotency(NOW), tx.purge_tombstones(NOW)
