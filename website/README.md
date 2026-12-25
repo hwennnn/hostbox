@@ -67,5 +67,6 @@ On upgrade, match the lockfile integrity to the [npm provenance subject](https:/
 | `lib/reading.ts` | What the browser remembers of the reader, in local storage only |
 | `app/icon.svg` | The mark. After a change, `scripts/icons.sh` makes the other icons, and `components/mark.tsx` has the same drawing |
 | `components/mermaid.tsx` | Mermaid, in the colours of each theme |
+| `app/(home)/home.module.css` and `public/terminal.svg` | The landing page theme and its terminal illustration |
 | `app/global.css` | The look: Fumadocs neutral with a teal accent. `test/colors.test.mjs` measures its contrast |
 | `components/provider.tsx` | The theme: light until the reader picks dark |

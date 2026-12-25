@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 510" stroke="#292822" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+      <path d="M0 0V5" stroke-width="1.6"/>
+    </pattern>
+    <pattern id="vents" width="8" height="24" patternUnits="userSpaceOnUse">
+      <path d="M4 3v17" stroke-width="4"/>
+    </pattern>
+    <pattern id="raster" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path d="M0 0H4" stroke="#75766a" stroke-width="1"/>
+    </pattern>
+    <g id="screw" stroke-width="1.4">
+      <circle r="4.1" fill="#c6bfad"/><path d="M-1.7 1.7 1.7-1.7"/>
+    </g>
+    <g id="chassis">
+      <path fill="#fdf9eb" d="m105 234 153-80 282 98-153 80Z"/>
+      <path fill="#b3ad9d" d="m387 332 153-80v56l-153 80Z"/>
+      <path fill="url(#hatch)" opacity=".4" stroke="none" d="m387 332 153-80v56l-153 80Z"/>
+      <path fill="#ede8d9" d="m105 234 282 98v56l-282-98Z"/>
+      <path d="m109 240 273 95v47" stroke="#fffdf0" stroke-width="3" fill="none"/>
+      <g transform="matrix(1 -.523 0 1 387 332)">
+        <rect x="24" y="0" width="88" height="24" transform="translate(0 12)" fill="url(#vents)" stroke="none"/>
+        <use href="#screw" x="137" y="29"/>
+      </g>
+      <g transform="matrix(1 .3475 0 1 105 234)">
+        <use href="#screw" x="13" y="29"/><use href="#screw" x="268" y="29"/>
+        <rect x="30" y="12" width="148" height="33" rx="4" fill="#383934"/>
+        <path d="M38 19H169M38 25H169M38 31H169M38 37H169" stroke="#171914" stroke-width="3"/>
+        <path d="M46 15V42M161 15V42" stroke="#67675e" stroke-width="4"/>
+        <path d="M189 11V46" stroke-width="1.3"/>
+        <circle cx="204" cy="28" r="4" fill="#ff641e"/>
+        <circle cx="217" cy="28" r="4" fill="#bdc998"/>
+        <rect x="232" y="16" width="22" height="24" rx="3" fill="#b4ad99"/>
+        <path d="M237 20h12v11h-12Z" fill="#252720"/>
+        <path d="M238 36h10" stroke-width="2"/>
+      </g>
+    </g>
+    <path id="wire" d="M525 352c75 26 72 50 37 68-37 19-67 29-63 47 3 14 28 13 45 4l17-9"/>
+    <path id="lead" d="M145 312C-8 263 2 402 90 399c67-2 46-69 4-55-33 11-22 60 46 80l47 16"/>
+  </defs>
+  <!-- Contact shadows, leads and feet -->
+  <path fill="url(#hatch)" opacity=".52" stroke="none" d="M61 350 264 246l317 109-198 116Z"/>
+  <g fill="none">
+    <use href="#wire" stroke-width="14"/><use href="#wire" stroke="#ff6a24" stroke-width="8"/>
+    <use href="#lead" stroke-width="14"/><use href="#lead" stroke="#ff6a24" stroke-width="8"/>
+  </g>
+  <g transform="matrix(1 .35 0 1 177 427)">
+    <path fill="#e1dbc9" d="M24 2h18v13H24z"/><path d="M32 5v6m5-6v6" stroke-width="1.4"/>
+    <rect width="27" height="18" rx="3" fill="#373834"/><path d="M6 4v10m5-10v10" stroke="#aaa899" stroke-width="2"/>
+  </g>
+  <g transform="matrix(1 -.52 0 1 549 458)">
+    <path fill="#c4beae" d="M22 2h14v14H22z"/><rect width="25" height="18" rx="3" fill="#383833"/>
+    <path d="M6 4v10m5-10v10" stroke="#aaa899" stroke-width="2"/>
+  </g>
+  <path fill="#33332f" d="M128 357v13l30 11 12-7v-11m168 61v15l27 10 12-7v-15m95-43v18l22-12v-18"/>
+  <use href="#chassis" y="62"/>
+  <path fill="#31312c" d="m110 291 276 96 149-78v9l-149 79-276-96Z"/>
+  <use href="#chassis"/>
+  <path fill="#383831" d="m144 232 212 76 137-72v-13l-210-73-139 68Z"/>
+  <!-- Monitor housing and recessed glass -->
+  <path fill="#ffab65" d="M154 85 271 26q8-4 16-1l199 69q10 3 10 14l-123 65Z"/>
+  <path fill="#e45119" d="m373 165 119-64q6-2 6 8v113q0 11-9 16l-116 60Z"/>
+  <path fill="url(#hatch)" opacity=".38" stroke="none" d="m394 185 103-53v90q0 11-9 16l-94 48Z"/>
+  <g transform="matrix(1 -.523 0 1 375 165)">
+    <path d="M19-5V136M107-5V130" fill="none" stroke-width="1.6"/>
+    <rect x="32" y="0" transform="translate(0 17)" width="64" height="24" stroke="none" fill="url(#vents)"/>
+    <rect x="32" y="0" transform="translate(0 46)" width="64" height="24" stroke="none" fill="url(#vents)"/>
+    <rect x="32" y="100" width="52" height="19" rx="1" fill="#fbeac7" stroke-width="1.4"/>
+    <path d="M38 104v11m4-11v11m4-11v11m6-11v11m3-11v11m6-11v11m3-11v11m4-11v11m6-11v11m3-11v11" stroke-width="1.7"/>
+  </g>
+  <path d="m196 69 197 69m-145-96 198 69" stroke-width="1.4"/>
+  <path d="m290 47 76 26m-83-22 76 26m-83-22 76 26m-83-22 76 26m-83-22 76 26" stroke-width="3"/>
+  <g transform="matrix(1 .3475 0 1 146 80)">
+    <rect width="233" height="143" rx="12" fill="#ff722d"/>
+    <path d="M5 127V13q0-8 9-8h205" fill="none" stroke="#ffbd7c" stroke-width="3"/>
+    <rect x="14" y="14" width="163" height="115" rx="10" fill="#b74216"/>
+    <rect x="21" y="20" width="151" height="104" rx="11" fill="#252824"/>
+    <rect x="24" y="23" width="145" height="98" rx="9" fill="url(#raster)" stroke="none"/>
+    <path d="M31 66V39q0-9 10-9h45" fill="none" stroke="#626259" stroke-width="2.5"/>
+    <path d="m58 51 23 20-23 20m37-2h32" stroke="#fff4d7" stroke-width="9" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+    <path d="M192 23h27m-27 6h27m-27 6h27m-27 6h27m-27 6h27"/>
+    <circle cx="205" cy="78" r="14" fill="#282823"/>
+    <circle cx="203" cy="76" r="12" fill="#ede6ce"/>
+    <path d="M203 76l6-6" stroke-width="3"/>
+    <rect x="191" y="107" width="28" height="12" rx="3" fill="#2a2b26"/>
+    <circle cx="198" cy="113" r="3" fill="#c0ee99" stroke="none"/>
+    <path d="M125 135h37" stroke-width="1.7"/>
+  </g>
+  <!-- Signal marks -->
+  <g fill="none" stroke="#ef5818" stroke-width="4">
+    <path d="m98 73-25-11m39-7L99 30m-8 66-24 3"/>
+  </g>
+</svg>

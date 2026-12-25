@@ -104,19 +104,6 @@ figure .fd-scroll-container {
   background: var(--color-fd-primary);
 }
 
-/* The front page. */
-.hero-glow {
-  background: radial-gradient(60rem 30rem at 50% -10%, color-mix(in oklab, var(--color-fd-primary) 16%, transparent), transparent 70%);
-}
-
-.grid-bg {
-  background-image:
-    linear-gradient(to right, color-mix(in oklab, var(--color-fd-border) 70%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--color-fd-border) 70%, transparent) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at top, black 30%, transparent 75%);
-}
-
 [data-card] :is(.minutes, .needs) {
   display: block;
   margin-top: 0.25rem;

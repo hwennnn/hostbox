@@ -42,6 +42,9 @@ for (const page of pages) {
   const here = new URL(`${base}/${page.replace(/index\.html$/, '')}`, 'http://site.invalid');
 
   checkVisibility(page, html);
+  if (page === 'index.html' && !repoIsPrivate && !html.includes(`href="${repoUrl}"`)) {
+    problems.push('Home page has no link to the GitHub repository');
+  }
   for (const [, attrs, body] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
     if (repoIsPrivate && attrs.includes(`href="${repoUrl}/`) &&
         (!/class="[^"]*\bsource\b/.test(attrs) || !body.includes('Private repository'))) {
