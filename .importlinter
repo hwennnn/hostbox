@@ -1,0 +1,76 @@
+[importlinter]
+root_packages =
+    hostbox
+    hostbox_sdk
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Each layer imports only the layers below it
+type = layers
+layers =
+    (hostbox.cli)
+    (hostbox.daemon)
+    (hostbox.mcp) | (hostbox.isolation) | (hostbox.bench)
+    (hostbox.api) | (hostbox.client) | (hostbox.host)
+    (hostbox.web)
+    (hostbox.engine)
+    (hostbox.store) | (hostbox.runtime)
+    (hostbox.egress) | (hostbox.desktop)
+    (hostbox.domain)
+
+[importlinter:contract:client-stands-alone]
+name = The client speaks HTTP and imports nothing of the server
+type = forbidden
+source_modules = hostbox.client
+forbidden_modules =
+    hostbox.api
+    hostbox.daemon
+    hostbox.desktop
+    hostbox.domain
+    hostbox.engine
+    hostbox.host
+    hostbox.runtime
+    hostbox.store
+    hostbox.web
+    fastapi
+
+[importlinter:contract:mcp-is-a-client]
+name = The MCP server stands on the client and nothing else
+type = forbidden
+source_modules = hostbox.mcp
+forbidden_modules =
+    hostbox.api
+    hostbox.cli
+    hostbox.daemon
+    hostbox.desktop
+    hostbox.domain
+    hostbox.engine
+    hostbox.host
+    hostbox.runtime
+    hostbox.store
+    hostbox.web
+    fastapi
+
+[importlinter:contract:isolation-is-a-client]
+name = The attacks reach a machine the way an agent does
+type = forbidden
+source_modules = hostbox.isolation
+forbidden_modules =
+    hostbox.api
+    hostbox.cli
+    hostbox.daemon
+    hostbox.desktop
+    hostbox.domain
+    hostbox.engine
+    hostbox.host
+    hostbox.runtime
+    hostbox.store
+    hostbox.web
+    fastapi
+
+[importlinter:contract:sdk-is-a-client]
+name = The SDK and the server do not import each other
+type = independence
+modules =
+    hostbox
+    hostbox_sdk

@@ -1,0 +1,166 @@
+#!/bin/bash
+# Starts the screen as the desktop user: Xvnc on a Unix socket only, the window
+# manager, and Chromium. hostboxd runs it as desktop; nothing starts it at boot.
+# `status` prints the size of a running screen, `screenshot` writes a PNG, and
+# `stop` ends every process of desktop's; `browser` asks Chromium's broker.
+set -eu
+run=/run/hostbox-desktop home=/data/desktop x11=/tmp/.X11-unix
+broker=/usr/local/lib/hostbox/browser.py
+say() { echo "hostbox-desktop: $*" >&2; }
+[ "$(id -un)" = desktop ] || { say "run it as the desktop user"; exit 2; }
+export HOME=$home DISPLAY=:0 XAUTHORITY=$home/Xauthority
+signal_desktop() {
+    for pid in $(pgrep -U "$(id -u)"); do
+        [ "$pid" = "$$" ] || kill -"$1" "$pid" 2>/dev/null || :
+    done
+}
+# Chromium writes a new cookie to its profile up to 30 s after it gets it, and
+# SIGTERM ends it unwritten. Its windows closed through the window manager, it
+# writes and exits. One deadline of 5 s covers the search, every close, and the
+# wait, and each second Chromium works at its quit, a process of its ending or a
+# tenth of a CPU used, moves the deadline to 5 s after it, up to 60 s in all. A
+# page that holds its window open, or a slow X server, idles and holds no stop;
+# a guest slow to touch its memory, as a resumed microVM is, quits busy. There
+# each fork and exec is slow too, so the wait reads /proc and sleeps on a FIFO
+# with builtins alone, and asks pgrep for Chromium's processes once a second and
+# when those it knows have ended, so a child born during the quit is waited for.
+chromium_cpu() {
+    local pid comm stat
+    now=()
+    for pid in "${chromium[@]}"; do
+        { read -r comm <"/proc/$pid/comm" && read -ra stat <"/proc/$pid/stat"; } 2>/dev/null &&
+            [ "$comm" = chromium ] || continue
+        now[$pid]=$((stat[13] + stat[14]))
+    done
+    [ "${#now[@]}" -gt 0 ]
+}
+# Each second it asks pgrep again, and holds the stop where a process it knew has
+# ended or the processes it knows in both samples, and those born since, used a
+# tenth of a CPU: each process is counted by its pid, so one that ends with much
+# CPU time behind it hides no work of the others.
+chromium_worked() {
+    local pid spent=0
+    for pid in ${seen[@]+"${!seen[@]}"}; do [ -n "${now[$pid]-}" ] || return 0; done
+    for pid in ${now[@]+"${!now[@]}"}; do spent=$((spent + now[pid] - ${seen[$pid]:-0})); done
+    [ "$spent" -ge $((tenth * (SECONDS - at))) ]
+}
+quit_browser() {
+    local uid pid
+    uid=$(id -u)
+    chromium=($(pgrep -U "$uid" -x chromium)) || return 0
+    local began=$SECONDS tenth=$(($(getconf CLK_TCK) / 10)) at=$SECONDS end
+    end=$((began + 5)) seen=()
+    if chromium_cpu; then for pid in "${!now[@]}"; do seen[$pid]=${now[$pid]}; done; fi
+    rm -f "$run/nap"
+    { mkfifo -m 0600 "$run/nap" && exec 9<>"$run/nap"; } 2>/dev/null || exec 9</dev/null
+    rm -f "$run/nap"
+    timeout 5 bash -c 'for window in $(xdotool search --class chromium); do
+            wmctrl -i -c "$window" || :
+        done' || :
+    while chromium_cpu || { chromium=($(pgrep -U "$uid" -x chromium)) && chromium_cpu; }; do
+        if [ "$SECONDS" -gt "$at" ]; then
+            chromium=($(pgrep -U "$uid" -x chromium)) && chromium_cpu || break
+            ! chromium_worked || end=$((SECONDS + 5))
+            seen=() at=$SECONDS
+            for pid in "${!now[@]}"; do seen[$pid]=${now[$pid]}; done
+        fi
+        [ "$SECONDS" -lt "$end" ] && [ "$SECONDS" -lt $((began + 60)) ] || break
+        read -rt 0.1 -u 9 || [ $? -gt 128 ] || sleep 0.1
+    done
+    exec 9<&-
+}
+case ${1:-} in
+status)
+    pgrep -U "$(id -u)" -x Xvnc >/dev/null || exit 1
+    xdotool getdisplaygeometry || exit 2; exit 0 ;;
+screenshot) exec scrot - ;;
+browser) shift; exec python3 -I "$broker" ask "$@" ;;
+stop)
+    quit_browser
+    signal_desktop TERM
+    for _ in $(seq 30); do pgrep -U "$(id -u)" -x Xvnc >/dev/null || break; sleep 0.1; done
+    signal_desktop KILL
+    exec rm -f /tmp/.X0-lock "$x11/X0" "$run/vnc.sock" "$run/browser.sock" "$run/size" ;;
+esac
+width=${1:-1280} height=${2:-800} page=${3:-about:blank} given=$#
+# Chromium's profile lock names the hostname, which each start of a machine on
+# Docker changes, so a lock its stop left would keep the browser shut for good.
+# A graceful stop leaves the open tabs in the profile's session, and Chromium opens
+# them again; a first start opens the page. The start waits for the broker's
+# socket, so a browser call that finds none knows the browser has ended.
+start_browser() {
+    pgrep -U "$(id -u)" -x chromium >/dev/null || rm -f "$home/chromium/SingletonLock"
+    open=(-- "$page")
+    if [ "$given" -lt 3 ] && compgen -G "$home/chromium/Default/Sessions/Session_*" >/dev/null; then
+        open=(--restore-last-session)
+    fi
+    # After a kill Chromium restores tabs only with its bubble hidden (below). The
+    # marker of such a restore goes once its browser has lived a minute (after the
+    # launch), so one that ends unclean again with the marker there gets the page: a
+    # page that ends the browser as it loads cannot do so at every start.
+    if [ "$open" != -- ] && grep -qs '"exit_type":"Crashed"' "$home/chromium/Default/Preferences"; then
+        if [ -e "$run/restored" ]; then
+            say "the browser ended within a minute of opening its tabs again, so it opens $page"
+            open=(-- "$page")
+            rm -f "$run/restored"
+        else
+            : >"$run/restored"
+        fi
+    else
+        rm -f "$run/restored"
+    fi
+    rm -f "$run/browser.sock"
+    # --no-sandbox: Chromium's own sandbox needs a user namespace or a setuid
+    # helper, and a machine allows neither (docs/spec/desktop.md). The broker gives
+    # Chromium its debugging channel on two pipes only it holds, not a port.
+    # --disable-gpu: a machine has no GPU, and Mesa's software one costs a microVM 72 MiB
+    # of reads at each first start and gives no page WebGL.
+    setsid python3 -I "$broker" serve chromium --no-sandbox --user-data-dir="$home/chromium" --no-first-run \
+        --no-default-browser-check --password-store=basic --disable-dev-shm-usage --disable-gpu \
+        --start-maximized --hide-crash-restore-bubble "${open[@]}" </dev/null >"$home/chromium.log" 2>&1 &
+    if [ -e "$run/restored" ]; then  # The broker ends with Chromium.
+        setsid sh -c 'sleep 60; kill -0 "$1" 2>/dev/null && rm -f "$2"' - "$!" "$run/restored" \
+            </dev/null >/dev/null 2>&1 &
+    fi
+    for _ in $(seq 50); do [ -S "$run/browser.sock" ] && return 0; sleep 0.1; done
+    say "the browser did not start: $(tail -3 "$home/chromium.log")"
+    return 1
+}
+umask 077
+# A running screen whose browser has ended, killed or closed, gets it back alone.
+if pgrep -U "$(id -u)" -x Xvnc >/dev/null; then
+    pgrep -U "$(id -u)" -f "^python3 -I $broker serve " >/dev/null && exit 0
+    quit_browser
+    pkill -KILL -U "$(id -u)" -x chromium || :
+    start_browser || exit 1
+    exit 0
+fi
+[ ! -e /tmp/.X0-lock ] || { say "display :0 is taken: $(ls -l /tmp/.X0-lock)"; exit 3; }
+mkdir -p "$x11" "$home/chromium"
+for dir in "$run" "$home" "$x11"; do
+    [ "$(stat -c %U:%a "$dir")" = desktop:700 ] || { say "$dir is not desktop's alone"; exit 3; }
+done
+rm -f "$run/vnc.sock" "$x11/X0"
+: >"$XAUTHORITY"
+# The cookie goes through stdin: every user can read a process's arguments.
+echo "add :0 . $(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')" | xauth -q source -
+# Xvnc writes its display's number to fd 8 once it takes clients, and closes it. The
+# script keeps only a read end, so an Xvnc that ends unready ends the wait at once.
+rm -f "$run/display"
+mkfifo -m 0600 "$run/display"
+exec 8<>"$run/display"
+setsid Xvnc :0 -displayfd 8 -auth "$XAUTHORITY" -geometry "${width}x$height" -depth 24 \
+    -rfbunixpath "$run/vnc.sock" -rfbunixmode 0600 -rfbport -1 -SecurityTypes None \
+    -nolisten tcp -nolisten local -desktop hostbox </dev/null >"$home/xvnc.log" 2>&1 &
+exec 7<"$run/display" 8<&-
+rm -f "$run/display"
+read -rt 10 -u 7 shown || :
+exec 7<&-
+[ "${shown:-}" = 0 ] && [ -S "$run/vnc.sock" ] || { say "Xvnc did not start: $(tail -3 "$home/xvnc.log")"; exit 1; }
+# Xvnc makes its socket folder 1777 and the socket 0777: until these two lines,
+# only the cookie keeps agent out. The socket's own mode also stops a descriptor
+# taken in that window.
+chmod 0600 "$x11/X0"
+chmod 0700 "$x11"
+setsid openbox </dev/null >"$home/openbox.log" 2>&1 &
+start_browser || :  # A browser call says it has ended; a start brings it back.

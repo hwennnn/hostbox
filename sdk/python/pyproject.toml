@@ -1,0 +1,26 @@
+[project]
+name = "hostbox-sdk"
+version = "0.1.0"
+description = "Synchronous Python client for the hostbox HTTP API"
+authors = [{ name = "hwennnn" }]
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["httpx"]
+
+[project.urls]
+Homepage = "https://hwennnn.github.io/hostbox/"
+Repository = "https://github.com/hwennnn/hostbox"
+Documentation = "https://hwennnn.github.io/hostbox/"
+Issues = "https://github.com/hwennnn/hostbox/issues"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"

@@ -1,0 +1,18 @@
+{
+  "name": "hostbox-sdk",
+  "version": "0.1.0",
+  "description": "Node.js client for the hostbox HTTP API with TypeScript declarations",
+  "author": "hwennnn",
+  "homepage": "https://hwennnn.github.io/hostbox/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hwennnn/hostbox.git",
+    "directory": "sdk/typescript"
+  },
+  "files": ["src", "LICENSE"],
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
+  "engines": { "node": ">=20" }
+}

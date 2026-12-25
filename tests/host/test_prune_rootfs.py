@@ -1,0 +1,201 @@
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+from install_fakes import FACTS, vm_release_at
+
+from hostbox.host import boot
+from hostbox.host import install as host
+from hostbox.host.release import sha256
+
+BARE = replace(FACTS, docker_version="", quota_mount=False, data_mounted=False)
+MACHINE, SNAPSHOT, DELETED, NOTHING = ("1" * 64, "2" * 64, "3" * 64, "4" * 64)
+
+
+@pytest.fixture
+def templates(box, machine, tmp_path, monkeypatch):
+    """A Firecracker install with three rootfs versions besides its own, and a
+    database where a stopped machine names one, a snapshot one, and a deleted
+    machine the third."""
+    monkeypatch.setattr(boot, "failure", lambda release: None)
+    host.install(box, vm_release_at(tmp_path / "old"), BARE)
+    folder = machine.root / "var/lib/hostbox/templates"
+    for digest in (MACHINE, SNAPSHOT, DELETED, NOTHING):
+        (folder / f"base-{digest}.ext4").write_bytes(b"x" * 2**21)
+    (folder / "vmlinux-6.1.100").write_bytes(b"an older kernel")
+    with closing(sqlite3.connect(folder.parent / "hostbox.sqlite3")) as data, data:
+        data.execute("DROP TABLE machines")
+        data.execute("DROP TABLE snapshots")
+        data.execute("CREATE TABLE machines (template_id, template_version, state)")
+        data.execute("CREATE TABLE snapshots (template_id, template_version)")
+        data.executemany(
+            "INSERT INTO machines VALUES ('base', ?, ?)",
+            [(MACHINE[:12], "stopped"), (DELETED[:12], "deleted")],
+        )
+        data.execute("INSERT INTO snapshots VALUES ('base', ?)", (SNAPSHOT[:12],))
+    return folder
+
+
+@pytest.fixture
+def newer(tmp_path):
+    return vm_release_at(tmp_path / "newer", version="0.2.0", rootfs=b"newer")
+
+
+def names(folder):
+    return {path.name for path in folder.iterdir() if path.is_file()}
+
+
+def rootfs(release):
+    return f"base-{sha256(release.folder / 'templates/base.ext4')}.ext4"
+
+
+def test_a_rootfs_a_machine_or_a_snapshot_names_outlives_the_upgrade(
+    box, templates, newer
+):
+    host.upgrade(box, newer, FACTS)
+    assert {f"base-{MACHINE}.ext4", f"base-{SNAPSHOT}.ext4"} <= names(templates)
+
+
+def test_the_rootfs_and_kernel_a_rollback_returns_to_are_kept(
+    box, machine, templates, newer, tmp_path
+):
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    assert {old, rootfs(newer), "vmlinux-6.1.188"} <= names(templates)
+    assert host.rollback(box) == "0.1.0"
+    assert old in names(templates)
+
+
+def test_an_upgrade_removes_what_nothing_names_and_says_how_much(
+    box, templates, newer, capsys
+):
+    host.upgrade(box, newer, FACTS)
+    gone = {f"base-{DELETED}.ext4", f"base-{NOTHING}.ext4", "vmlinux-6.1.100"}
+    assert not gone & names(templates)
+    said = capsys.readouterr().out
+    assert f"base {DELETED[:12]} (2 MiB)" in said
+    assert f"base {NOTHING[:12]} (2 MiB)" in said
+    assert "vmlinux-6.1.100" in said
+    assert "gave back 4 MiB" in said
+
+
+def test_a_file_a_running_guest_still_links_gives_nothing_back_yet(
+    box, templates, newer, capsys, tmp_path
+):
+    (tmp_path / "jail").hardlink_to(templates / f"base-{NOTHING}.ext4")
+    host.upgrade(box, newer, FACTS)
+    assert "gave back 2 MiB" in capsys.readouterr().out
+
+
+class Killed(BaseException):
+    pass
+
+
+def test_an_upgrade_killed_while_it_removes_removes_the_rest_when_run_again(
+    box, templates, newer, monkeypatch
+):
+    real = host.remove
+
+    def dying(box, path):
+        real(box, path)
+        if path.endswith(".ext4"):
+            raise Killed
+
+    monkeypatch.setattr(host, "remove", dying)
+    with pytest.raises(Killed):
+        host.upgrade(box, newer, FACTS)
+    monkeypatch.setattr(host, "remove", real)
+    assert len({f"base-{DELETED}.ext4", f"base-{NOTHING}.ext4"} & names(templates)) == 1
+    host.upgrade(box, newer, FACTS)
+    assert host.installed_version(box) == "0.2.0"
+    assert f"base-{NOTHING}.ext4" not in names(templates)
+    assert {f"base-{MACHINE}.ext4", f"base-{SNAPSHOT}.ext4"} <= names(templates)
+
+
+def test_a_built_root_outlives_an_upgrade_and_a_rollback(box, templates, newer):
+    built = {f"dev-{NOTHING}.ext4", f"desktop-{DELETED}.ext4"}
+    for name in built:
+        (templates / name).write_bytes(b"x" * 2**20)
+    host.upgrade(box, newer, FACTS)
+    assert built <= names(templates)
+    assert host.rollback(box) == "0.1.0"
+    assert built <= names(templates)
+
+
+def newest(folder):
+    """The base root a create gets on Firecracker: the runtime lists them by mtime."""
+    return max(folder.glob("base-*.ext4"), key=lambda path: path.stat().st_mtime).name
+
+
+def test_a_rollback_gives_a_create_the_old_releases_root_again(
+    box, templates, newer, tmp_path
+):
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    assert newest(templates) == rootfs(newer)
+    assert host.rollback(box) == "0.1.0"
+    assert newest(templates) == old
+
+
+def test_an_upgrade_again_after_a_rollback_gives_a_create_its_root_again(
+    box, templates, newer
+):
+    host.upgrade(box, newer, FACTS)
+    host.rollback(box)
+    host.upgrade(box, newer, FACTS)
+    assert newest(templates) == rootfs(newer)
+
+
+def test_an_upgrade_that_stops_gives_the_old_version_its_root_again(
+    box, templates, newer, tmp_path, monkeypatch
+):
+    old = rootfs(vm_release_at(tmp_path / "again"))
+
+    def torn(*_):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(host, "migrate", torn)
+    with pytest.raises(host.Failed, match="0.1.0 still runs"):
+        host.upgrade(box, newer, FACTS)
+    assert newest(templates) == old
+
+
+def test_a_rollback_gives_the_old_root_though_the_newer_one_is_dated_ahead(
+    box, templates, newer, tmp_path
+):
+    """A clock set back since the upgrade leaves the newer release's files dated in
+    the future: now is not after them."""
+    old = rootfs(vm_release_at(tmp_path / "again"))
+    host.upgrade(box, newer, FACTS)
+    ahead = (templates / rootfs(newer)).stat().st_mtime + 3600
+    os.utime(templates / rootfs(newer), (ahead, ahead))
+    assert host.rollback(box) == "0.1.0"
+    assert newest(templates) == old
+    assert (templates / old).stat().st_mtime >= ahead + 1
+
+
+def booted(folder):
+    """The kernel the runtime boots: the newest by mtime."""
+    return max(folder.glob("vmlinux-*"), key=lambda path: path.stat().st_mtime)
+
+
+def test_a_rollback_boots_the_old_kernel_though_the_newer_names_its_version_alike(
+    box, templates, tmp_path
+):
+    """Two builds of one kernel version: the release before keeps its own through the
+    upgrade, a rollback boots it, and the upgrade again boots the newer one."""
+    newer = vm_release_at(tmp_path / "newer", "0.2.0", b"newer", kernel=b"rebuilt")
+    host.upgrade(box, newer, FACTS)
+    assert booted(templates).read_bytes() == b"rebuilt"
+    assert (templates / "vmlinux-6.1.188").read_bytes() == b"kernel"
+    host.rollback(box)
+    assert booted(templates).read_bytes() == b"kernel"
+    host.upgrade(box, newer, FACTS)
+    assert booted(templates).read_bytes() == b"rebuilt"
+    newest = vm_release_at(tmp_path / "newest", "0.3.0", b"newest", kernel=b"newest")
+    host.upgrade(box, newest, FACTS)
+    assert booted(templates).read_bytes() == b"newest"
+    kept = {path.read_bytes() for path in templates.glob("vmlinux-*")}
+    assert kept == {b"rebuilt", b"newest"}

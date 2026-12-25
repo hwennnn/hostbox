@@ -1,0 +1,65 @@
+# What each control costs, on the fake runtime. tests/perf/test_cost_counts.py checks this.
+# writes: commits that changed a row on the durable connection, none of them synced
+# on the event loop. fsyncs: at most this many syncs of the WAL on the sync thread,
+# for an answer or a removal that waits for them. frames: pages every commit appended
+# to the WAL, whole, on a fresh database where each table and index is one page.
+
+[create]
+transactions = 15
+writes = 7
+frames = 47
+fsyncs = 1
+
+[create.runtime]
+ensure_disk = 1
+ensure_instance = 1
+list_disks = 5
+list_images = 5
+list_instances = 5
+list_templates = 1
+
+[exec]
+transactions = 3
+writes = 0
+frames = 8
+fsyncs = 0
+
+[exec.runtime]
+exec = 1
+
+[stop]
+transactions = 7
+writes = 3
+frames = 26
+fsyncs = 1
+
+[stop.runtime]
+destroy_instance = 1
+list_disks = 2
+list_images = 2
+list_instances = 2
+
+[start]
+transactions = 11
+writes = 5
+frames = 35
+fsyncs = 1
+
+[start.runtime]
+ensure_instance = 1
+list_disks = 3
+list_images = 3
+list_instances = 3
+
+[delete]
+transactions = 9
+writes = 4
+frames = 28
+fsyncs = 2
+
+[delete.runtime]
+destroy_instance = 1
+list_disks = 3
+list_images = 3
+list_instances = 3
+remove_disk = 1

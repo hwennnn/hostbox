@@ -1,0 +1,5 @@
+#!/bin/sh
+. /etc/profile.d/toolchains.sh
+# rustup does what the name it runs by says, so it runs by its own.
+[ "${0##*/}" != rustup ] || exec /opt/cargo/bin/rustup "$@"
+exec "/usr/local/bin/.${0##*/}" "$@"

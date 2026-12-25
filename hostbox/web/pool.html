@@ -1,0 +1,126 @@
+<!-- page -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>hostbox · {name}</title>
+<style>
+{css}</style>
+</head>
+<body>
+<header class="bar"><div class="logo"><span class="mark"><i></i></span>hostbox</div><div class="host"><b>{name}</b>{about}</div><div class="grow"></div>{counts}</header>
+{body}
+<script>
+{script}</script>
+</body>
+</html>
+<!-- signin -->
+<form class="signin" id="signin"><div class="box"><h2>Sign in to {name}</h2>
+<p>{how} and type the code it prints.</p>
+<input name="code" maxlength="9" placeholder="7K3M-Q9XA" autocomplete="off" autofocus>
+<p class="said" id="said"></p><button class="btn">Continue</button></div></form>
+<!-- ashost -->
+Run <code>sudo hostbox pair</code> on the host, or <code>hostbox pair</code> on a computer connected to it as its owner,
+<!-- asself -->
+Run <code>hostbox pair</code> on the host
+<!-- consent -->
+<form class="signin consent" method="post" action="/authorize"><div class="box"><h2>Let {client} make machines on <span class="nw">{host}</span>?</h2>
+<p>{who} Approve only if you started this from <code class="to">{back}</code>.</p>
+<dl><dt>It can</dt><dd>Make up to {machines} machines, and see and use only the ones it makes.</dd>
+<dt>It cannot</dt><dd>See your other machines, your secrets, or your tokens.</dd>
+<dt>Lasts</dt><dd>{days} days, until {until}. <code>hostbox token ls</code> lists it as <code>oauth-{slug}-…</code>, and <code>hostbox token revoke</code> ends it.</dd>
+<dt>Returns you to</dt><dd><code class="to">{back}</code>{local}</dd></dl>
+<label for="pairing">On a computer connected to <span class="nw">{host}</span> as its owner, run <code>hostbox pair</code> and type the 8-character code it prints.</label>
+<input id="pairing" name="pairing" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="said" required autofocus{invalid}>
+<p class="said" id="said" role="alert">{said}</p>{fields}
+<div class="two"><button class="btn" name="decision" value="approve">Approve</button><button class="btn no" name="decision" value="deny" formnovalidate>Deny</button></div></div></form>
+<!-- chosen -->
+The app chose the name {client}, and hostbox has not checked it.
+<!-- read -->
+hostbox read this app's details from <code>{at}</code>, which vouches for where it sends you. The name {name} is the app's own.
+<!-- local -->
+<span class="warn">This sends access to whatever program listens on port {port} of the computer this browser runs on. Approve only if you started this sign-in from a program on this computer.</span>
+<!-- wrong -->
+That code is wrong or has expired. Run <code>hostbox pair</code> again and type the new code.
+<!-- stopped -->
+<div class="signin"><div class="box"><h2>Sign-in refused</h2><p>{said}</p><p>Nothing was approved and no token was made. Close this tab and start again from the app. If this keeps happening, the app is misconfigured or something is posing as it.</p></div></div>
+<!-- about -->
+<span class="v"> · <button class="linkish" title="{statement}">{word}</button> · {runtime} · {release}</span>
+<!-- count -->
+<span class="{hide}"><b class="{lit}">{n}</b> {word}</span>
+<!-- pool -->
+<main id="pool"><div id="banner" data-live>{banner}</div><section class="cards" data-live>{cards}</section>
+<div class="lower"><div class="panel"><div class="ph"><div class="seg"><button class="on" data-tab="machines">Machines <span class="num muted" data-live>{machine_count}</span></button><button data-tab="tokens">Tokens <span class="num muted" data-live>{token_count}</span></button></div><input class="search" id="filter" placeholder="Filter by name, state, token" autocomplete="off"><div class="grow"></div><span class="acts" data-live>{host_acts}</span></div>
+<div class="ask" id="ask" role="group" aria-labelledby="asked" hidden><span id="asked" role="status"></span><div class="grow"></div><button class="btn" id="no">Cancel</button><button class="btn yes" id="also" hidden></button><button class="btn yes" id="yes"></button></div>
+<div id="machines" data-live>{machines}</div><div id="tokens" data-live hidden>{tokens}</div></div>
+<aside class="side"><div class="panel" id="needs" data-live>{needs}</div><div class="panel"><div class="ph"><h2>activity</h2></div>
+<div class="feed" id="feed"><div class="quiet">No activity since this page opened.</div></div></div></aside></div></main>
+<!-- draining -->
+<div class="banner"><span class="dot a pulse"></span><span><b>Draining.</b> New starts are refused and running machines are stopping.</span><div class="grow"></div>{resume}</div>
+<!-- public -->
+<div class="banner bad"><span class="dot r"></span><span><b>Public address.</b> hostbox answers on the internet at {url}, not only your tailnet.</span></div>
+<!-- card -->
+<div class="card {kind}"><h3>{title}</h3>{body}</div>
+<!-- big -->
+<div class="big num"><span{id}>{value}</span><small>{unit}</small></div><div class="sub">{sub}</div>
+<!-- spark -->
+<div class="spark" id="s-{id}" data-most="{most}"></div><div class="axis">2m · 0–{most} {unit}</div>
+<!-- needs -->
+<div class="ph"><h2>needs you</h2><span class="num muted">{n}</span></div>{items}
+<!-- need -->
+<div class="need"><span class="dot {dot}"></span><div><b>{what}</b><p>{why}</p></div><div class="do"><code>{command}</code><button class="btn" data-copy="{command}">Copy</button></div></div>
+<!-- kv -->
+<div class="kv">{label} <b class="{lit}"{id}>{value}</b></div>
+<!-- slot -->
+<div class="slot {empty}"><div class="nm"><span>{name}</span><em>{mem}</em></div><div class="meter">{bar}</div></div>
+<!-- disk -->
+<div class="meter disk"><i style="width:{used}%"></i></div><div class="axis split"><span>{used}% used</span><span>{free} GiB free</span></div>
+<!-- state -->
+<span class="st {lit}"><span class="dot {dot}"></span>{state}</span>
+<!-- exit -->
+<span class="exit {bad}">{code}</span>
+<!-- machine -->
+<tr data-machine="{id}" data-find="{find}"><td class="name"><a href="/m/{id}">{name}</a><span class="tpl">{template}</span></td><td class="c-st">{state}</td><td class="n c-mem">{mem}<span class="muted"> / {limit}</span></td><td class="n c-cpu">{cpu}</td><td class="c-exec">{command}</td><td class="n c-exit">{exit}</td><td class="n c-idle">{idle}</td><td class="n c-stops">{stops}</td><td class="c-by muted">{by}</td><td class="c-act">{act}</td></tr>
+<!-- broken -->
+<tr class="errline{past}" data-find="{find}"><td colspan="10">{said}</td></tr>
+<!-- asks -->
+<tr class="errline asking" data-find="{find}"><td colspan="10"><b>Asks for a person</b> {reason} <span class="muted ago">{ago} ago</span> · <a href="/m/{id}">open {name}</a></td></tr>
+<!-- machines -->
+<table class="machines"><thead><tr><th>Machine</th><th>State</th><th class="n">Memory MiB</th><th class="n">CPU</th><th>Last exec</th><th class="n">Exit</th><th class="n">Idle</th><th class="n">Stops in</th><th>By</th><th></th></tr></thead><tbody>{rows}</tbody></table>
+<!-- one -->
+<div class="line"><a href="/">pool</a><i>/</i><b title="{name}">{name}</b></div>
+<main id="machine"><div class="lower{solo}"><div class="side">{first}</div>
+{side}</div></main>
+<!-- facts -->
+<div class="panel"><div class="ph"><h2>machine</h2></div><div class="facts">{facts}</div></div>
+<!-- failed -->
+<div class="panel errline{past}"><div class="ph"><h2>last error</h2></div><p class="facts">{error}</p></div>
+<!-- framed -->
+<div class="panel shot"><iframe class="frame{asks}" src="/m/{id}/screen?framed=1" title="{name} screen"></iframe></div>
+<!-- crumb -->
+<a href="/" target="_top">pool</a><i>/</i><b title="{name}">{name}</b><i>·</i>
+<!-- token -->
+<tr data-token="{id}" data-find="{find}"><td class="name">{name}</td><td class="muted">{scope}</td><td class="n">{machines} / {limit}</td><td class="n">{used}</td><td class="n">{expires}</td><td class="c-act">{act}</td></tr>
+<!-- tokens -->
+<table><thead><tr><th>Token</th><th>Scope</th><th class="n">Machines</th><th class="n">Last used</th><th class="n">Expires</th><th></th></tr></thead><tbody>{rows}</tbody></table>
+<!-- empty -->
+<div class="empty-state">{said}<br><code>{command}</code></div>
+<!-- screen -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{name} screen · hostbox</title>
+<style>
+{css}</style>
+<script type="module" src="/web/screen.js"></script>
+</head>
+<body class="screen{framed}" data-machine="{id}" data-name="{name}">
+<div class="line">{crumb}<span id="mode">view only</span><span class="sized" id="size" hidden><i>·</i><span class="num"></span></span><div class="grow"></div><span class="st" id="said" role="status"><span class="dot a pulse"></span>connecting</span></div>
+<div class="holds"><span id="holds" role="status">The agent has control.</span><div class="grow"></div><button class="btn" id="back" type="button" hidden>Hand back</button><button class="btn" id="take" type="button" disabled>Take control</button></div>
+<div class="asked" id="asked" hidden></div>
+<main class="view"><canvas id="screen" role="img" aria-label="{name} screen, view only" tabindex="0" hidden></canvas><div class="empty-state" id="why" hidden></div></main>
+</body>
+</html>
