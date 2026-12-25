@@ -410,10 +410,15 @@ def snapshot(s: t.Snapshot, gone: Collection[str] = ()) -> dict[str, object]:
 
 def operation(state, tx, op: t.Operation) -> dict[str, object]:
     code = op.error_code
+    # An ended operation keeps its last phase, so the phase alone does not say it waits.
+    waits = (
+        op.state in (t.OperationState.QUEUED, t.OperationState.RUNNING)
+        and op.phase is t.OperationPhase.WAITING_FOR_SLOT
+    )
     body = {
         "id": op.id, "machineId": op.machine_id, "type": op.type, "state": op.state,
         "phase": op.phase, "trigger": op.trigger,
-        "queuePosition": tx.queue_position(op.id),
+        "queuePosition": tx.queue_position(op.id) if waits else None,
         "error": code and {"code": code, "message": op.error_message or code,
                            "retryable": code.retryable, "retryAfterSeconds": None},
         "createdAt": stamp(op.created_at), "updatedAt": stamp(op.updated_at),
