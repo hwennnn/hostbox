@@ -36,6 +36,11 @@ ENDED = "hostbox.ended"
 BODY_SECONDS = 30
 
 
+def retry_seconds(left: float) -> int:
+    # A float deadline minus its start can exceed a minute by a fraction of a tick.
+    return min(MINUTE, ceil(left))
+
+
 class Window:
     """At most `most` marks in any minute."""
 
@@ -47,7 +52,7 @@ class Window:
         """Seconds until there is room for one more mark, 0 when there is."""
         full = len(self.marks) == self.marks.maxlen
         left = self.marks[0] + MINUTE - now if full else 0
-        return ceil(left) if left > 0 else 0
+        return retry_seconds(left) if left > 0 else 0
 
     def mark(self, now: float) -> None:
         """Marks a failure, and bars for a minute once a minute holds too many."""
@@ -84,7 +89,9 @@ class Limits:
         if left <= 0:
             return error
         said = "too many token checks failed; send a good token"
-        return ApiError(Http.QUOTA_EXCEEDED, said, True, retry_after=ceil(left))
+        return ApiError(
+            Http.QUOTA_EXCEEDED, said, True, retry_after=retry_seconds(left)
+        )
 
     def forget(self, now: float) -> None:
         """Drops each address whose last failure is a minute old, and each token

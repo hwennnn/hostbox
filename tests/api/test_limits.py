@@ -166,6 +166,26 @@ def wrong_from(limits, n):
     return limits.failed(request, ApiError(Http.INVALID_KEY, "wrong"))
 
 
+def test_a_new_failure_ban_never_reports_more_than_a_minute():
+    now = [200.1]  # Adding 60 then subtracting 200.1 gives 60.00000000000003.
+    limiter = Limits(lambda: now[0])
+    for _ in range(limits.FAILS_PER_ADDRESS):
+        assert wrong_from(limiter, 1).code is Http.INVALID_KEY
+    assert wrong_from(limiter, 1).retry_after == MINUTE
+    now[0] += MINUTE - 0.25
+    assert wrong_from(limiter, 1).retry_after == 1
+    now[0] += 0.25
+    assert wrong_from(limiter, 1).code is Http.INVALID_KEY
+
+
+def test_a_full_window_never_reports_more_than_a_minute():
+    window = limits.Window(1)
+    window.mark(200.1)
+    assert window.wait(200.1) == MINUTE
+    assert window.wait(200.1 + MINUTE - 0.25) == 1
+    assert window.wait(200.1 + MINUTE) == 0
+
+
 def test_the_addresses_kept_are_bounded_by_the_count_over_all():
     now = [0.0]
     limits = Limits(lambda: now[0])
