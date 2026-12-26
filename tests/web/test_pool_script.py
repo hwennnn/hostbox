@@ -44,8 +44,8 @@ AUTH = {"Authorization": "Bearer hbo_t"}
 SOON = "t => ms => t.call(AbortSignal, ms / 1000)"
 
 
-def until(check, what):
-    deadline = monotonic() + 10
+def until(check, what, *, timeout=10):
+    deadline = monotonic() + timeout
     while not check():
         assert monotonic() < deadline, what
         sleep(0.05)
@@ -95,11 +95,24 @@ def chrome(tmp_path_factory):
         [CHROME, *flags, f"--user-data-dir={profile}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )  # fmt: skip
-    told = profile / "DevToolsActivePort"
-    until(lambda: told.exists() and told.read_text().strip(), "Chrome's DevTools port")
-    yield f"http://127.0.0.1:{told.read_text().split()[0]}"
-    process.terminate()
-    process.wait(10)
+    try:
+        told = profile / "DevToolsActivePort"
+        until(
+            lambda: process.poll() is not None
+            or (told.exists() and told.read_text().strip()),
+            "Chrome's DevTools port",
+            timeout=30,
+        )
+        if (status := process.poll()) is not None:
+            pytest.fail(f"Chrome exited with status {status} before opening DevTools")
+        yield f"http://127.0.0.1:{told.read_text().split()[0]}"
+    finally:
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(10)
 
 
 @pytest.fixture
