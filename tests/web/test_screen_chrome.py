@@ -224,6 +224,20 @@ def narrow(tab, name: str) -> None:
             shot(tab, f"{name}-390")
 
 
+def check_control_style(tab, *, focused: bool) -> None:
+    style = "solid" if focused else "dashed"
+    for theme, amber in (("dark", "rgb(251, 191, 36)"), ("light", "rgb(180, 83, 9)")):
+        themed(tab, theme)
+        assert tab.js(OUTLINE) == f"3px {style} {amber}"
+        background = tab.js(f"getComputedStyle({ROW}).backgroundColor")
+        if focused:
+            assert background != tab.js(PANEL)
+            assert tab.js(f"getComputedStyle({LINE}.firstChild).color") == amber
+        else:
+            assert background == tab.js(PANEL)
+    themed(tab, "")
+
+
 def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa: F811
     desk = f"/v1/machines/{made(page, 'desk')}/desktop"
     page.owner.post(desk, json={"action": "start", "width": 1024, "height": 768})
@@ -271,9 +285,7 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     assert page.js(f"document.activeElement === {CANVAS}")
     assert page.js(f"{TAKE}.textContent") == "Hand back" and page.js(f"{BACK}.hidden")
     assert page.js(f"{TAKE}.title").startswith("The agent gets control back.")
-    assert page.js(OUTLINE) == "3px solid rgb(251, 191, 36)", "the dark theme's --amber"
-    assert page.js(f"getComputedStyle({ROW}).backgroundColor") != page.js(PANEL)
-    assert page.js(f"getComputedStyle({LINE}.firstChild).color") == "rgb(251, 191, 36)"
+    check_control_style(page, focused=True)
     assert page.js(MODE) == "you control" and page.js(RECT) == box
     assert page.js("document.title") == "you control · desk screen · hostbox"
     heard = typed(page, "hi")
@@ -284,8 +296,7 @@ def test_a_person_takes_control_types_and_hands_back(page, monkeypatch):  # noqa
     page.click(".line b")
     page.until(f"{HOLDS}.startsWith('You have control, but the screen is not')")
     assert page.js(HOLDS).endswith("not selected. Click the screen to type.")
-    assert page.js(OUTLINE) == "3px dashed rgb(251, 191, 36)"
-    assert page.js(f"getComputedStyle({ROW}).backgroundColor") == page.js(PANEL)
+    check_control_style(page, focused=False)
     assert typed(page, "x") == b""
     shot(page, "control-yours-not-focused")
     page.click("#screen")
