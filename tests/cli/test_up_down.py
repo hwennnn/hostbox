@@ -290,6 +290,9 @@ def install(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(path))
     monkeypatch.setenv("HOSTBOX_PORT", "0")
     monkeypatch.setattr("hostbox.daemon.INSTALL", where)
+    # In-process up() would leave the worker's root logger bound to a closed
+    # capture stream. tests/api/test_logs.py exercises logging in a subprocess.
+    monkeypatch.setattr("hostbox.daemon.logs", lambda level: None)
     return where
 
 
