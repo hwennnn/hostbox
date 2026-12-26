@@ -73,10 +73,14 @@ def test_no_workflow_runs_on_pull_request_target(workflow):
     assert "pull_request_target" not in workflow.read_text()
 
 
-def test_no_required_job_sits_behind_a_workflow_path_filter():
+def test_main_skips_docs_but_pr_checks_have_no_path_filter():
     trigger = CHECK.read_text().split("\njobs:\n", 1)[0]
     assert steps_of_check()
-    assert not re.search(r"^\s*paths(-ignore)?:", trigger, re.MULTILINE)
+    push = "  push:\n    branches: [main]\n    paths-ignore: ['docs/**', '**/*.md']"
+    assert push in trigger
+    pr = re.search(r"^  pull_request:\n(?:    .*\n)+", trigger, re.MULTILINE)
+    assert pr and "paths" not in pr[0]
+    assert "group: check-${{ github.workflow }}-${{ github.ref }}" in trigger
 
 
 def test_a_docs_only_change_runs_nothing_after_the_path_step():
@@ -117,13 +121,37 @@ def test_the_path_step_sees_anything_but_docs(tmp_path, paths, changed):
     assert output.read_text() == f"changed={changed}\n"
 
 
+def test_main_checks_a_push_that_ends_with_docs(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    pull_request_merge(repo, ["hostbox/app.py"])
+    (repo / "README.md").write_text("docs")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "docs")
+    output = tmp_path / "output"
+    script = dedent(steps_of_check()[1].split("run: |\n", 1)[1])
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        cwd=repo,
+        check=True,
+        env={
+            "GITHUB_OUTPUT": str(output),
+            "PATH": "/usr/bin:/bin",
+            "GITHUB_EVENT_NAME": "push",
+        },
+        timeout=10,
+    )
+    assert output.read_text() == "changed=true\n"
+
+
 def test_the_install_job_runs_the_tests_marked_install():
     (job,) = [j for j in jobs_of(CHECK.read_text()) if j.startswith("  install:\n")]
     assert " tests/host " in job
     # A ready PR runs the installer even when its last push was a draft.
     assert "ready_for_review" in CHECK.read_text().split("workflow_call:", 1)[0]
     assert re.findall(r"^    if: (.*)$", job, re.MULTILINE) == [
-        "${{ !github.event.pull_request.draft }}"
+        "${{ !github.event.pull_request.draft && "
+        "(github.event_name != 'push' || inputs.release) }}"
     ]
     steps = re.split(r"^      - ", job, flags=re.MULTILINE)
     guard = "if: steps.paths.outputs.changed == 'true'"

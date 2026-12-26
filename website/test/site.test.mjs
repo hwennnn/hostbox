@@ -85,6 +85,15 @@ test('public source links and external links open without a lock', async () => {
   assert.doesNotMatch(html, /class="source"|Private repository|which is private/);
 });
 
+test('the GitHub README icon stays out of the manual and downloadable text', async () => {
+  const icon = '<img src="website/app/icon.svg" width="72" height="72" alt="">';
+  const library = readLibrary(repository({ 'README.md': icon + '\n\n# hostbox\n\nHello.\n' }));
+  const { html } = await render(library, 'README.md');
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /Hello\./);
+  assert.doesNotMatch(library.byFile.get('README.md').text, /icon\.svg/);
+});
+
 test('a badge from another host is left out', async () => {
   const { html } = await render(readLibrary(repository()), 'README.md');
   assert.doesNotMatch(html, /badges\.example|<img/);

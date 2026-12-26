@@ -3,7 +3,7 @@ import re
 from contextlib import nullcontext
 from unittest.mock import Mock
 
-from repo_docs import ROOT
+from repo_docs import OWN_PATH, ROOT
 
 from hostbox.cli import connect
 from hostbox.cli.parser import build
@@ -28,7 +28,9 @@ SECTIONS = [
 
 def test_opens_with_the_name_the_pitch_and_the_warning():
     head = README.split("## ")[0]
-    assert head.startswith("# hostbox\n")
+    icon = '<img src="website/app/icon.svg" width="72" height="72" alt="">'
+    assert head.startswith(f"{icon}\n\n# hostbox\n")
+    assert (ROOT / "website/app/icon.svg").is_file()
     warning = (
         "hostbox is a toy project, built to learn how containers, microVMs and the "
         "systems around them work. It has not been fully tested in production, "
@@ -46,6 +48,9 @@ def test_sections_are_in_order():
 
 def test_badges_are_ci_and_license_only():
     assert re.findall(r"\[!\[([^\]]+)\]", README) == ["CI", "License"]
+    workflow = f"https://github.com/{OWN_PATH}/actions/workflows/check.yml"
+    badge = f"{workflow}/badge.svg?branch=main"
+    assert f"[![CI]({badge})]({workflow}?query=branch%3Amain)" in README
 
 
 def test_offers_no_piped_root_install():

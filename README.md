@@ -1,6 +1,8 @@
+<img src="website/app/icon.svg" width="72" height="72" alt="">
+
 # hostbox
 
-[![CI](https://github.com/hwennnn/hostbox/actions/workflows/check.yml/badge.svg)](https://github.com/hwennnn/hostbox/actions/workflows/check.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![CI](https://github.com/hwennnn/hostbox/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/hwennnn/hostbox/actions/workflows/check.yml?query=branch%3Amain) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Hostbox runs Linux machines for agents on your own hardware. Use a fresh machine for a single command, or keep a workspace on disk between sessions.
 

@@ -128,6 +128,8 @@ export function published(file: string, text: string): string {
   let fence = '';
   let hiddenFrom = 0;
   const lines = text.split('\n').map((line, index) => {
+    // The site already has a mark. Keep the repository-relative icon out of every export.
+    if (file === 'README.md' && index === 0 && line === '<img src="website/app/icon.svg" width="72" height="72" alt="">') return '';
     const fail = (why: string) => new Error(`${file}:${index + 1}: ${why}`);
     const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (mark && !fence) fence = mark[1];
